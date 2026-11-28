@@ -1,0 +1,66 @@
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+import api from '@/utils/api'
+import { configureSounds } from '@/utils/sound'
+
+export const useSiteStore = defineStore('site', () => {
+  // 安全设置由后端公开下发：注册/接单验证码开关与同时在线设备上限。
+  // 默认值与后端 SiteSettingResponse 保持一致，避免首次请求返回前闪错。
+  const settings = ref({
+    site_name: '游戏服务平台',
+    site_description: '',
+    site_logo_url: null,
+    favicon_url: null,
+    registration_captcha_enabled: true,
+    accept_captcha_enabled: false,
+    // 注册权限默认值（与后端 SiteSettingResponse 一致）：生产站默认可发单，
+    // 新站可由管理员关闭注册默认发单并开启自助申请。
+    registration_default_can_publish: true,
+    registration_default_can_accept: true,
+    publish_permission_apply_enabled: true,
+    // 全站发单权限管控总开关：true=按个人发单权限管控；false=全站开放
+    // （个人封禁仍然生效）。默认与后端一致，未拉到设置时按管控开启处理。
+    publish_permission_required: true,
+    // 大厅排序模式：NEWEST=最新发布优先（默认），OLDEST=最早发布优先。
+    // 仅影响公开大厅的订单排序，不改变「我的派单」「我的接单」和后台派单管理。
+    hall_sort_mode: 'NEWEST',
+    max_online_devices: 2,
+    // 登录保持天数（刷新令牌/设备会话有效期），与后端默认值一致
+    login_session_days: 7,
+    order_title_replacements: [
+      { original: '名牌', replacement: '【MP】' },
+      { original: '明牌', replacement: '【MP】' },
+    ],
+    // 页脚最底部自定义 HTML（备案号）；空串表示不显示
+    footer_html: '',
+    // 通知提示音配置：后台按槽位下发（url=null 表示使用内置默认音频）。
+    // 空对象=尚未拉到配置，sound.js 按内置默认播放。
+    notification_sounds: {},
+  })
+  const loading = ref(false)
+  const fetched = ref(false)
+  // force=true 绕过已拉取缓存：站点设置可能在后台被改（验证码开关），
+  // 注册页挂载时必须重新确认一次，不能沿用启动时缓存的旧值。
+  async function fetchSettings(force = false) {
+    if (fetched.value && !force) {
+      // 已拉过也要保证音效配置生效（首次挂载可能在本 store 之外先读 settings）
+      configureSounds(settings.value.notification_sounds)
+      return { success: true, data: settings.value }
+    }
+    loading.value = true
+    try {
+      const r = await api.get('/site/settings')
+      settings.value = { ...settings.value, ...(r.data || {}) }
+      // 站点设置里带通知提示音配置：交给 sound.js 合并（缺字段按默认补齐）
+      configureSounds(settings.value.notification_sounds)
+      fetched.value = true
+      return { success: true, data: settings.value }
+    }
+    catch (e) { return { success: false, error: e.message || '加载站点设置失败' } }
+    finally { loading.value = false }
+  }
+  async function updateSettings(payload) { try { const r = await api.put('/admin/site/settings', payload); settings.value = { ...settings.value, ...r.data }; return { success: true, data: settings.value } } catch (e) { return { success: false, error: e.message || '保存失败' } } }
+  async function uploadLogo(file) { const form = new FormData(); form.append('logo', file); try { const r = await api.put('/admin/site/logo', form, { headers: { 'Content-Type': 'multipart/form-data' } }); settings.value = { ...settings.value, ...r.data }; return { success: true, data: settings.value } } catch (e) { return { success: false, error: e.message || '上传失败' } } }
+  async function removeLogo() { try { await api.delete('/admin/site/logo'); settings.value = { ...settings.value, site_logo_url: null, favicon_url: null }; return { success: true } } catch (e) { return { success: false, error: e.message || '删除失败' } } }
+  return { settings, loading, fetchSettings, updateSettings, uploadLogo, removeLogo }
+})
