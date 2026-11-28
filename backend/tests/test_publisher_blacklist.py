@@ -29,7 +29,7 @@ from app.services.blacklist_service import (
 )
 from app.services import captcha_service
 from app.services.connection_manager import connection_manager
-from tests.conftest import auth_header
+from tests.conftest import auth_header, promote_to_booster
 
 PASSWORD = "BlacklistPass1"
 ITEM_KEYS = {"id", "blocked_user_id", "username", "avatar_url", "reason", "created_at"}
@@ -59,7 +59,10 @@ async def _register(
         },
     )
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()
+    data = resp.json()
+    # 老板端拆分后注册默认是老板；本文件的参与者既发单也接单，统一升为打手
+    await promote_to_booster(data["user"]["id"])
+    return data
 
 
 async def _set_can_publish(db_session, user_id: int, value: bool) -> None:

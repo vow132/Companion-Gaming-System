@@ -1,0 +1,302 @@
+/* ════════════════════════════════════════════════════════════════════
+   老板端设计层（2026-11-29，见 docs/ROADMAP.md 第六节）
+   视觉参考 Unicorn Studio：近黑底、细衬线大标题、流体渐变、颗粒质感、
+   细描边卡片、克制的强调色。所有样式都挂在 .bx 作用域下，不影响打手端 /
+   管理端的旧设计（第二阶段再迁移）。
+   亮色 = .bx；暗色 = html.dark .bx（沿用全站 ThemeToggle 的 html.dark 机制）
+   ════════════════════════════════════════════════════════════════════ */
+
+  .bx {
+    /* 表面 */
+    --bx-bg: #f4f2ee;
+    --bx-bg-rgb: 244 242 238;
+    --bx-surface: #ffffff;
+    --bx-surface-2: #faf8f5;
+    --bx-raised: #ffffff;
+    --bx-line: rgba(20, 18, 16, 0.08);
+    --bx-line-strong: rgba(20, 18, 16, 0.16);
+    /* 文字 */
+    --bx-ink: #141210;
+    --bx-ink-2: #5f5b55;
+    --bx-ink-3: #9a958d;
+    /* 主按钮：亮色下是墨色胶囊，暗色下是暖白胶囊（Unicorn 的浅色主按钮） */
+    --bx-cta: #141210;
+    --bx-cta-ink: #f7f5f1;
+    /* 唯一强调色：珊瑚橘，只用于价格、选中态和关键提示 */
+    --bx-accent: #e4572e;
+    --bx-accent-rgb: 228 87 46;
+    --bx-accent-soft: rgba(228, 87, 46, 0.10);
+    /* 状态 */
+    --bx-ok: #1f9d63;
+    --bx-ok-soft: rgba(31, 157, 99, 0.12);
+    --bx-busy: #c27c0e;
+    --bx-busy-soft: rgba(194, 124, 14, 0.12);
+    --bx-rest: #8a857e;
+    --bx-rest-soft: rgba(138, 133, 126, 0.14);
+    --bx-danger: #d23b3b;
+    /* 质感 */
+    --bx-glass: rgba(255, 255, 255, 0.72);
+    --bx-shadow: 0 1px 0 rgba(20, 18, 16, 0.03), 0 12px 32px -18px rgba(20, 18, 16, 0.22);
+    --bx-shadow-pop: 0 30px 80px -30px rgba(20, 18, 16, 0.45);
+    --bx-grain-opacity: 0.05;
+    /* 字体 */
+    --bx-font-display: 'Instrument Serif', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
+    --bx-font-body: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+    --bx-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    background: var(--bx-bg);
+    color: var(--bx-ink);
+    font-family: var(--bx-font-body);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html.dark .bx {
+    --bx-bg: #0b0b0c;
+    --bx-bg-rgb: 11 11 12;
+    --bx-surface: #131315;
+    --bx-surface-2: #18181b;
+    --bx-raised: #1c1c20;
+    --bx-line: rgba(255, 255, 255, 0.07);
+    --bx-line-strong: rgba(255, 255, 255, 0.14);
+    --bx-ink: #f2efe9;
+    --bx-ink-2: #a9a59e;
+    --bx-ink-3: #6e6a64;
+    --bx-cta: #f2efe9;
+    --bx-cta-ink: #0b0b0c;
+    --bx-accent: #ff7a50;
+    --bx-accent-rgb: 255 122 80;
+    --bx-accent-soft: rgba(255, 122, 80, 0.14);
+    --bx-ok: #5fd99a;
+    --bx-ok-soft: rgba(95, 217, 154, 0.12);
+    --bx-busy: #f2b84b;
+    --bx-busy-soft: rgba(242, 184, 75, 0.12);
+    --bx-rest: #77736d;
+    --bx-rest-soft: rgba(119, 115, 109, 0.18);
+    --bx-danger: #ff6b6b;
+    --bx-glass: rgba(14, 14, 16, 0.72);
+    --bx-shadow: 0 1px 0 rgba(255, 255, 255, 0.02) inset, 0 20px 40px -24px rgba(0, 0, 0, 0.8);
+    --bx-shadow-pop: 0 40px 100px -30px rgba(0, 0, 0, 0.9);
+    --bx-grain-opacity: 0.07;
+  }
+
+  /* ── 排版 ─────────────────────────────────────────────── */
+  .bx-display {
+    font-family: var(--bx-font-display);
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    line-height: 1.02;
+  }
+  .bx-eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--bx-ink-3);
+  }
+  .bx-num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+  .bx-price {
+    font-family: var(--bx-font-display);
+    font-variant-numeric: tabular-nums;
+    color: var(--bx-accent);
+    letter-spacing: -0.01em;
+    line-height: 1;
+  }
+  .bx-muted { color: var(--bx-ink-2); }
+  .bx-faint { color: var(--bx-ink-3); }
+
+  /* ── 容器 ─────────────────────────────────────────────── */
+  .bx-container {
+    width: 100%;
+    max-width: 1200px;
+    margin-inline: auto;
+    padding-inline: 16px;
+  }
+  @media (min-width: 768px) {
+    .bx-container { padding-inline: 32px; }
+  }
+
+  .bx-card {
+    background: var(--bx-surface);
+    border: 1px solid var(--bx-line);
+    border-radius: 20px;
+    box-shadow: var(--bx-shadow);
+  }
+  .bx-card-flat {
+    background: var(--bx-surface);
+    border: 1px solid var(--bx-line);
+    border-radius: 16px;
+  }
+  .bx-hairline { border-color: var(--bx-line); }
+  .bx-divider { height: 1px; background: var(--bx-line); }
+
+  /* ── 按钮 ─────────────────────────────────────────────── */
+  .bx-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 22px;
+    border-radius: 999px;
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: transform 0.25s var(--bx-ease), background-color 0.2s, color 0.2s, border-color 0.2s, opacity 0.2s;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .bx-btn:active { transform: scale(0.97); }
+  .bx-btn:disabled { opacity: 0.45; pointer-events: none; }
+  .bx-btn:focus-visible { outline: 2px solid var(--bx-accent); outline-offset: 2px; }
+  .bx-btn-primary { background: var(--bx-cta); color: var(--bx-cta-ink); }
+  .bx-btn-primary:hover { opacity: 0.88; }
+  .bx-btn-accent { background: var(--bx-accent); color: #fff; }
+  .bx-btn-accent:hover { opacity: 0.9; }
+  .bx-btn-ghost { border: 1px solid var(--bx-line-strong); color: var(--bx-ink); background: transparent; }
+  .bx-btn-ghost:hover { background: var(--bx-surface-2); }
+  .bx-btn-sm { min-height: 34px; padding: 0 14px; font-size: 13px; }
+  .bx-btn-block { width: 100%; }
+
+  /* ── 胶囊 / 标签 ─────────────────────────────────────── */
+  .bx-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid var(--bx-line);
+    color: var(--bx-ink-2);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition: all 0.2s var(--bx-ease);
+  }
+  .bx-chip:hover { color: var(--bx-ink); border-color: var(--bx-line-strong); }
+  .bx-chip-active,
+  .bx-chip-active:hover {
+    background: var(--bx-cta);
+    color: var(--bx-cta-ink);
+    border-color: transparent;
+  }
+  .bx-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--bx-accent-soft);
+    color: var(--bx-accent);
+  }
+  .bx-tag-quiet { background: var(--bx-surface-2); color: var(--bx-ink-2); border: 1px solid var(--bx-line); }
+
+  /* ── 表单 ─────────────────────────────────────────────── */
+  .bx-field-label {
+    display: block;
+    margin-bottom: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--bx-ink-2);
+  }
+  .bx-input {
+    width: 100%;
+    min-height: 48px;
+    padding: 12px 16px;
+    border-radius: 14px;
+    border: 1px solid var(--bx-line-strong);
+    background: var(--bx-surface-2);
+    color: var(--bx-ink);
+    font-size: 15px;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  .bx-input::placeholder { color: var(--bx-ink-3); }
+  .bx-input:focus {
+    outline: none;
+    border-color: var(--bx-accent);
+    box-shadow: 0 0 0 4px var(--bx-accent-soft);
+  }
+
+  /* ── 状态点 ───────────────────────────────────────────── */
+  .bx-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .bx-status::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+  }
+  .bx-status-AVAILABLE { color: var(--bx-ok); background: var(--bx-ok-soft); }
+  .bx-status-AVAILABLE::before { box-shadow: 0 0 0 3px var(--bx-ok-soft); animation: bx-pulse 2.4s ease-in-out infinite; }
+  .bx-status-BUSY { color: var(--bx-busy); background: var(--bx-busy-soft); }
+  .bx-status-RESTING { color: var(--bx-rest); background: var(--bx-rest-soft); }
+
+  /* ── 颗粒噪点（Unicorn 式质感）────────────────────────── */
+  .bx-grain {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: var(--bx-grain-opacity);
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  /* ── 骨架屏 ───────────────────────────────────────────── */
+  .bx-skeleton {
+    background: linear-gradient(90deg, var(--bx-surface-2) 0%, var(--bx-line) 50%, var(--bx-surface-2) 100%);
+    background-size: 220% 100%;
+    animation: bx-shimmer 1.6s ease-in-out infinite;
+    border-radius: 12px;
+  }
+
+  /* ── 进场动效 ─────────────────────────────────────────── */
+  .bx-reveal {
+    opacity: 0;
+    transform: translateY(18px);
+    transition: opacity 0.9s var(--bx-ease), transform 0.9s var(--bx-ease);
+    transition-delay: var(--bx-delay, 0ms);
+  }
+  .bx-reveal.is-visible { opacity: 1; transform: none; }
+
+  .bx-scroll-x {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .bx-scroll-x::-webkit-scrollbar { display: none; }
+
+  /* 富文本详情（管理员录入，已在后端清洗） */
+  .bx-prose { font-size: 15px; line-height: 1.85; color: var(--bx-ink-2); }
+  .bx-prose p { margin: 0 0 0.75em; }
+  .bx-prose strong { color: var(--bx-ink); }
+  .bx-prose img { max-width: 100%; border-radius: 12px; margin: 12px 0; }
+
+  @keyframes bx-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 var(--bx-ok-soft); }
+    50% { box-shadow: 0 0 0 5px transparent; }
+  }
+  @keyframes bx-shimmer {
+    0% { background-position: 160% 0; }
+    100% { background-position: -60% 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .bx-reveal { opacity: 1; transform: none; transition: none; }
+    .bx-status-AVAILABLE::before, .bx-skeleton { animation: none; }
+    .bx-btn { transition: none; }
+  }

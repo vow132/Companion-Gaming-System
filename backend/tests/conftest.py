@@ -364,6 +364,43 @@ async def admin_user(client: AsyncClient, db_session: AsyncSession, make_captcha
     return login_resp.json()
 
 
+@pytest.fixture
+def registered_users_are_boosters(monkeypatch):
+    """让注册接口直接创建打手（BOOSTER）账号，仅供旧测试文件按需启用。
+
+    2026-11-29 老板端拆分前，「注册用户既能发单也能接单」；大量结算 / 托管 /
+    大厅测试按这个前提编写，测的是资金与状态流转而非角色。这些文件用
+    ``pytestmark = pytest.mark.usefixtures("registered_users_are_boosters")``
+    保留原有前提，断言不变。老板不能接单 / 看大厅的新规则由
+    ``test_boss_catalog.py`` 等文件覆盖，那里不要启用本 fixture。
+    """
+    from app.models.user import UserRole
+    from app.services.user_service import UserService
+
+    original = UserService.register_user
+
+    async def register_as_booster(self, *args, **kwargs):
+        user = await original(self, *args, **kwargs)
+        user.role = UserRole.BOOSTER
+        await self._db.flush()
+        return user
+
+    monkeypatch.setattr(UserService, "register_user", register_as_booster)
+
+
+async def promote_to_booster(user_id: int) -> None:
+    """把注册用户升级为打手（2026-11-29 老板端拆分后注册默认是老板 USER）。
+
+    角色每次请求都从数据库读取，已签发的令牌无需重新登录。
+    """
+    from app.models.user import User, UserRole
+
+    async with _session_factory() as session:
+        user = await session.get(User, user_id)
+        user.role = UserRole.BOOSTER
+        await session.commit()
+
+
 def auth_header(user_data: dict) -> dict:
     """Build Authorization header from login/register response."""
     return {"Authorization": f"Bearer {user_data['access_token']}"}

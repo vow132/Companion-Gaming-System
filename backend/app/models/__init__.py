@@ -36,6 +36,13 @@ from app.models.publish_permission_request import (
     PublishPermissionRequest,
     PublishPermissionStatus,
 )
+from app.models.product import (
+    BoosterLevel,
+    BoosterProduct,
+    Product,
+    ProductCategory,
+    ProductSku,
+)
 from app.models.publisher_blacklist import PublisherBlacklist
 from app.models.push_subscription import PushSubscription
 from app.models.order import Order, OrderStatus, PaymentStatus
@@ -63,6 +70,11 @@ from app.models.withdrawal_payout_batch import (
 from app.models.withdrawal_rule import WithdrawalRefreshMode, WithdrawalRuleSetting
 
 __all__ = [
+    "BoosterLevel",
+    "BoosterProduct",
+    "Product",
+    "ProductCategory",
+    "ProductSku",
     "Base",
     "Announcement",
     "AnnouncementFrequency",

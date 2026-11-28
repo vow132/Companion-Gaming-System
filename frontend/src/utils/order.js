@@ -76,7 +76,7 @@ export function isClaimCancelPending(claim) {
 
 export const USER_ROLE_META = {
   USER: {
-    label: '用户',
+    label: '老板',
     badgeClass: 'badge-review',
   },
   BOOSTER: {

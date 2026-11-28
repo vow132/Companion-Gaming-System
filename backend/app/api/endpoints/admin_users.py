@@ -257,8 +257,8 @@ async def update_admin_user(
     if data.get("role") is not None:
         if user_id == current_admin.id and data["role"] != UserRole.ADMIN:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能降级自己的管理员角色")
-        if data["role"] not in (UserRole.ADMIN, UserRole.BOOSTER):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="角色仅支持 管理员/打手 两种")
+        if data["role"] not in (UserRole.ADMIN, UserRole.BOOSTER, UserRole.USER):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="角色仅支持 管理员/打手/老板 三种")
     new_username = data.get("username")
     if new_username is not None and new_username != user.username:
         duplicate = await db.execute(

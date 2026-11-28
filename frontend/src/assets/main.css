@@ -4,6 +4,8 @@
 
 /* ════════════════════════════════════════════════
    Design System v2 · 主题变量（docs/DESIGN.md 2.1）
+   2026-11-29：色值改为与老板端设计层（assets/boss.css）一致的暖纸色 / 近黑 + 珊瑚橘，
+   打手端与管理端沿用这套 token 即可统一视觉（docs/ROADMAP.md 第二阶段）
    :root = 亮色（默认） · html.dark = 暗色覆盖
    ════════════════════════════════════════════════ */
 @layer base {
@@ -11,42 +13,42 @@
     color-scheme: light;
 
     /* ── 文档 2.1 全表（可直接引用的色值变量，与 rgb 三元组成对出现）── */
-    --bg: #f5f5f7;
+    --bg: #f4f2ee;
     --surface: #ffffff;
-    --surface-2: #fbfbfd;
-    --surface-3: #f2f2f7;
+    --surface-2: #faf8f5;
+    --surface-3: #efece6;
     --elevated: #ffffff;
-    --text-1: #1d1d1f;
-    --text-2: #6e6e73;
-    --text-3: #aeaeb2;
-    --primary: #0071e3;
-    --price: #e8003a;
+    --text-1: #141210;
+    --text-2: #5f5b55;
+    --text-3: #9a958d;
+    --primary: #d9532b;
+    --price: #d9532b;
     --success: #248a3d;
     --warning: #b25000;
     --danger: #d70015;
     --info: #0071e3;
 
     /* ── 表面 ── */
-    --bg-rgb: 245 245 247;            /* #f5f5f7 页面底 */
+    --bg-rgb: 244 242 238;            /* #f4f2ee 页面底（暖纸色） */
     --surface-rgb: 255 255 255;       /* #ffffff 卡片 */
-    --surface-2-rgb: 251 251 253;     /* #fbfbfd 卡内分区/表格头 */
-    --surface-3-rgb: 242 242 247;     /* #f2f2f7 输入框底/胶囊底 */
+    --surface-2-rgb: 250 248 245;     /* #faf8f5 卡内分区/表格头 */
+    --surface-3-rgb: 239 236 230;     /* #efece6 输入框底/胶囊底 */
     --elevated-rgb: 255 255 255;      /* #ffffff 弹窗/浮层 */
 
     /* ── 文字 ── */
-    --text-1-rgb: 29 29 31;           /* #1d1d1f 主文字 */
-    --text-2-rgb: 110 110 115;        /* #6e6e73 次文字 */
-    --text-3-rgb: 174 174 178;        /* #aeaeb2 弱文字/占位 */
+    --text-1-rgb: 20 18 16;           /* #141210 主文字 */
+    --text-2-rgb: 95 91 85;           /* #5f5b55 次文字 */
+    --text-3-rgb: 154 149 141;       /* #9a958d 弱文字/占位 */
 
     /* ── 线 ── */
-    --line-1: rgba(0, 0, 0, 0.06);
-    --line-2: rgba(0, 0, 0, 0.12);
+    --line-1: rgba(20, 18, 16, 0.08);
+    --line-2: rgba(20, 18, 16, 0.16);
 
     /* ── 语义色 ── */
-    --primary-rgb: 0 113 227;         /* #0071e3 */
-    --primary-soft: rgba(0, 113, 227, 0.10);
-    --price-rgb: 232 0 58;            /* #e8003a 价格（全站唯一大数字强调色） */
-    --price-soft: rgba(232, 0, 58, 0.10);
+    --primary-rgb: 217 83 43;         /* #d9532b 珊瑚橘（与老板端 --bx-accent 同色系） */
+    --primary-soft: rgba(217, 83, 43, 0.10);
+    --price-rgb: 217 83 43;           /* #d9532b 价格 */
+    --price-soft: rgba(217, 83, 43, 0.10);
     --success-rgb: 36 138 61;         /* #248a3d */
     --success-soft: rgba(36, 138, 61, 0.12);
     --warning-rgb: 178 80 0;          /* #b25000 */
@@ -59,10 +61,10 @@
     /* ── 衍生：实底上的文字 / 控件 ── */
     --on-primary: #ffffff;
     --knob: #ffffff;
-    --surface-3-hover: #e9e9ef;
+    --surface-3-hover: #e7e3dc;
     --scrollbar-thumb: rgba(0, 0, 0, 0.22);
     --scrollbar-thumb-hover: rgba(0, 0, 0, 0.36);
-    --header-bg: rgba(255, 255, 255, 0.82);
+    --header-bg: rgba(255, 255, 255, 0.72);
     --font-body: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
     --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
 
@@ -85,45 +87,45 @@
     --hero-glass-border: rgba(0, 0, 0, 0.08);
 
     /* ── 品牌强调（Home 页随游戏主题内联覆盖，逗号三元组）── */
-    --brand-rgb: 0, 113, 227;
+    --brand-rgb: 217, 83, 43;
   }
 
   html.dark {
     color-scheme: dark;
 
     /* ── 文档 2.1 全表（暗色覆盖）── */
-    --bg: #000000;
-    --surface: #1c1c1e;
-    --surface-2: #2c2c2e;
-    --surface-3: #3a3a3c;
-    --elevated: #2c2c2e;
-    --text-1: #f5f5f7;
-    --text-2: #98989d;
-    --text-3: #636366;
-    --primary: #0a84ff;
-    --price: #ff453a;
+    --bg: #0b0b0c;
+    --surface: #131315;
+    --surface-2: #18181b;
+    --surface-3: #222226;
+    --elevated: #1c1c20;
+    --text-1: #f2efe9;
+    --text-2: #a9a59e;
+    --text-3: #6e6a64;
+    --primary: #ff7a50;
+    --price: #ff7a50;
     --success: #30d158;
     --warning: #ff9f0a;
     --danger: #ff453a;
     --info: #64d2ff;
 
-    --bg-rgb: 0 0 0;                  /* #000000 */
-    --surface-rgb: 28 28 30;          /* #1c1c1e */
-    --surface-2-rgb: 44 44 46;        /* #2c2c2e */
-    --surface-3-rgb: 58 58 60;        /* #3a3a3c */
-    --elevated-rgb: 44 44 46;
+    --bg-rgb: 11 11 12;               /* #0b0b0c */
+    --surface-rgb: 19 19 21;          /* #131315 */
+    --surface-2-rgb: 24 24 27;        /* #18181b */
+    --surface-3-rgb: 34 34 38;        /* #222226 */
+    --elevated-rgb: 28 28 32;
 
-    --text-1-rgb: 245 245 247;        /* #f5f5f7 */
-    --text-2-rgb: 152 152 157;        /* #98989d */
-    --text-3-rgb: 99 99 102;          /* #636366 */
+    --text-1-rgb: 242 239 233;        /* #f2efe9 */
+    --text-2-rgb: 169 165 158;        /* #a9a59e */
+    --text-3-rgb: 110 106 100;        /* #6e6a64 */
 
-    --line-1: rgba(255, 255, 255, 0.10);
-    --line-2: rgba(255, 255, 255, 0.18);
+    --line-1: rgba(255, 255, 255, 0.07);
+    --line-2: rgba(255, 255, 255, 0.14);
 
-    --primary-rgb: 10 132 255;        /* #0a84ff */
-    --primary-soft: rgba(10, 132, 255, 0.16);
-    --price-rgb: 255 69 58;           /* #ff453a */
-    --price-soft: rgba(255, 69, 58, 0.16);
+    --primary-rgb: 255 122 80;        /* #ff7a50 */
+    --primary-soft: rgba(255, 122, 80, 0.14);
+    --price-rgb: 255 122 80;          /* #ff7a50 */
+    --price-soft: rgba(255, 122, 80, 0.14);
     --success-rgb: 48 209 88;         /* #30d158 */
     --success-soft: rgba(48, 209, 88, 0.16);
     --warning-rgb: 255 159 10;        /* #ff9f0a */
@@ -133,12 +135,12 @@
     --info-rgb: 100 210 255;          /* #64d2ff */
     --info-soft: rgba(100, 210, 255, 0.16);
 
-    --on-primary: #ffffff;
+    --on-primary: #0b0b0c;
     --knob: #ffffff;
-    --surface-3-hover: #48484a;
+    --surface-3-hover: #2a2a2f;
     --scrollbar-thumb: rgba(255, 255, 255, 0.22);
     --scrollbar-thumb-hover: rgba(255, 255, 255, 0.38);
-    --header-bg: rgba(28, 28, 30, 0.82);
+    --header-bg: rgba(14, 14, 16, 0.72);
 
     /* 暗色：阴影收敛为“边框发光感”，不用大面积投影（文档 4 节） */
     --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.05);
@@ -152,11 +154,11 @@
     --scrim-faint: rgba(9, 10, 14, 0.30);
     --cover-scrim: linear-gradient(180deg, var(--scrim-faint), rgba(9, 10, 14, 0.88) 82%);
 
-    --hero-glass: rgba(28, 28, 30, 0.62);
-    --hero-glass-strong: rgba(44, 44, 46, 0.82);
+    --hero-glass: rgba(19, 19, 21, 0.62);
+    --hero-glass-strong: rgba(28, 28, 32, 0.82);
     --hero-glass-border: rgba(255, 255, 255, 0.12);
 
-    --brand-rgb: 10, 132, 255;
+    --brand-rgb: 255, 122, 80;
   }
 
   /* 主题切换过渡：仅底色/文字色，200ms（文档 2.2 / 8 节） */
@@ -359,6 +361,23 @@
 
   .order-attachment img { @apply h-full w-full object-cover; }
   .order-hall-shell .catalog-card { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  /* 2026-11-29 第二阶段：大厅卡片与老板端统一——衬线价格、悬停上浮（结构与类名不变） */
+  .hall-order-card {
+    transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.25s, box-shadow 0.45s;
+  }
+  .hall-order-card:hover { transform: translateY(-2px); border-color: var(--line-2); box-shadow: var(--shadow-pop); }
+  .hall-order-card .text-price {
+    font-family: 'Instrument Serif', 'Noto Serif SC', 'Songti SC', serif;
+    font-weight: 400;
+    font-size: 32px;
+    letter-spacing: -0.01em;
+  }
+  .hall-head__title {
+    font-family: 'Instrument Serif', 'Noto Serif SC', 'Songti SC', serif;
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    line-height: 1.02;
+  }
   .hall-order-card--full { opacity: .52; }
   .hall-order-card--full .btn-primary { pointer-events: none; opacity: .6; }
 

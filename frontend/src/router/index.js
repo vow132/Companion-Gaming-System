@@ -8,12 +8,81 @@ import { useSiteStore } from '@/stores/site'
 import { isChunkLoadError } from '@/utils/appVersion'
 
 const routes = [
+  // ── 老板端（2026-11-29，docs/ROADMAP.md 第五节）：layout=boss 使用新设计外壳 ──
+  // 另外：带 meta.bossShell（标题）的旧页面，老板 / 游客访问时由 App.vue 包进 BossShell，
+  // 打手和管理员仍用工作台外壳。
   {
-    // IA v2：/ = 订单大厅（产品心脏，路由名保持 home）
     path: '/',
     name: 'home',
+    component: () => import('@/views/boss/BossHomeView.vue'),
+    meta: { title: '首页', layout: 'boss' },
+  },
+  {
+    path: '/category',
+    name: 'boss-category',
+    component: () => import('@/views/boss/BossCategoryView.vue'),
+    meta: { title: '分类', layout: 'boss' },
+  },
+  {
+    path: '/boosters',
+    name: 'boss-boosters',
+    component: () => import('@/views/boss/BossBoostersView.vue'),
+    meta: { title: '达人', layout: 'boss' },
+  },
+  {
+    path: '/boosters/:id',
+    name: 'boss-booster',
+    component: () => import('@/views/boss/BossBoosterView.vue'),
+    meta: { title: '达人主页', layout: 'boss' },
+  },
+  {
+    path: '/products/:id',
+    name: 'boss-product',
+    component: () => import('@/views/boss/BossProductView.vue'),
+    meta: { title: '服务详情', layout: 'boss' },
+  },
+  {
+    path: '/checkout/:id',
+    name: 'boss-checkout',
+    component: () => import('@/views/boss/BossCheckoutView.vue'),
+    meta: { title: '确认下单', layout: 'boss', requiresAuth: true },
+  },
+  {
+    path: '/me',
+    name: 'boss-me',
+    component: () => import('@/views/boss/BossMeView.vue'),
+    meta: { title: '我的', layout: 'boss' },
+  },
+  {
+    path: '/me/orders',
+    name: 'boss-orders',
+    component: () => import('@/views/boss/BossOrdersView.vue'),
+    meta: { title: '我的订单', layout: 'boss', requiresAuth: true },
+  },
+  {
+    path: '/apply',
+    name: 'boss-apply',
+    component: () => import('@/views/boss/BossApplyView.vue'),
+    meta: { title: '陪玩入驻', layout: 'boss', requiresAuth: true },
+  },
+  {
+    path: '/rank',
+    name: 'boss-rank',
+    component: () => import('@/views/boss/BossRankView.vue'),
+    meta: { title: '排行榜', layout: 'boss' },
+  },
+  {
+    path: '/booster-desk',
+    name: 'booster-desk',
+    component: () => import('@/views/boss/BoosterDeskView.vue'),
+    meta: { title: '达人资料', layout: 'boss', requiresAuth: true, boosterOnly: true },
+  },
+  // ── 打手端：订单大厅（原 /，2026-11-29 起移到 /hall，只对打手和管理员开放）──
+  {
+    path: '/hall',
+    name: 'hall',
     component: () => import('@/views/OrderHallView.vue'),
-    meta: { title: '订单大厅' },
+    meta: { title: '订单大厅', requiresAuth: true, boosterOnly: true },
   },
   {
     // 旧访问路径兼容：/home 301 到 /
@@ -24,20 +93,20 @@ const routes = [
     path: '/login',
     name: 'login',
     component: () => import('@/views/LoginView.vue'),
-    meta: { title: '登录', guest: true },
+    meta: { title: '登录', guest: true, layout: 'boss' },
   },
   {
     path: '/register',
     name: 'register',
     component: () => import('@/views/RegisterView.vue'),
-    meta: { title: '注册', guest: true },
+    meta: { title: '注册', guest: true, layout: 'boss' },
   },
   {
     // “我的订单”入口（不在主导航，从用户区 /profile 进入）
     path: '/orders',
     name: 'orders',
     component: () => import('@/views/OrderList.vue'),
-    meta: { title: '我的订单', requiresAuth: true },
+    meta: { title: '我的订单', requiresAuth: true, bossShell: '我的订单' },
   },
   {
     path: '/my-order-analytics',
@@ -57,7 +126,7 @@ const routes = [
     path: '/games',
     name: 'games',
     component: () => import('@/views/GameCategoryView.vue'),
-    meta: { title: '游戏专区' },
+    meta: { title: '游戏专区', bossShell: '游戏专区' },
   },
   {
     path: '/games/:id',
@@ -70,46 +139,46 @@ const routes = [
     path: '/services',
     name: 'services',
     component: () => import('@/views/ServiceListView.vue'),
-    meta: { title: '陪玩服务' },
+    meta: { title: '陪玩服务', bossShell: '陪玩服务' },
   },
   {
     path: '/services/:id',
     name: 'service-detail',
     component: () => import('@/views/ServiceDetailView.vue'),
-    meta: { title: '服务详情' },
+    meta: { title: '服务详情', bossShell: '服务详情' },
     props: true,
   },
   {
     path: '/booster/:id',
     name: 'booster-profile',
     component: () => import('@/views/BoosterProfileView.vue'),
-    meta: { title: '代练主页' },
+    meta: { title: '代练主页', bossShell: '代练主页' },
     props: true,
   },
   {
     path: '/search',
     name: 'search',
     component: () => import('@/views/SearchResultView.vue'),
-    meta: { title: '搜索结果' },
+    meta: { title: '搜索结果', bossShell: '搜索结果' },
   },
   {
     // 发单权限自助申请 / 查询（无发单权限的用户也可访问）
     path: '/publish-permission',
     name: 'publish-permission',
     component: () => import('@/views/PublishPermissionView.vue'),
-    meta: { title: '发单权限', requiresAuth: true },
+    meta: { title: '发单权限', requiresAuth: true, bossShell: '发单权限' },
   },
   {
     path: '/orders/create',
     name: 'order-create',
     component: () => import('@/views/OrderCreate.vue'),
-    meta: { title: '发布订单', requiresAuth: true, requiresPublishPermission: true },
+    meta: { title: '发布订单', requiresAuth: true, requiresPublishPermission: true, bossShell: '自定义发单' },
   },
   {
     path: '/orders/:id',
     name: 'order-detail',
     component: () => import('@/views/OrderDetail.vue'),
-    meta: { title: '订单详情', requiresAuth: true },
+    meta: { title: '订单详情', requiresAuth: true, bossShell: '订单详情' },
     props: true,
   },
   {
@@ -117,14 +186,14 @@ const routes = [
     path: '/orders/:id/after-sale/apply',
     name: 'afterSaleApply',
     component: () => import('@/views/AfterSaleApplyView.vue'),
-    meta: { title: '售后申请', requiresAuth: true },
+    meta: { title: '售后申请', requiresAuth: true, bossShell: '售后申请' },
     props: true,
   },
   {
     path: '/messages',
     name: 'message-center',
     component: () => import('@/views/MessageCenterView.vue'),
-    meta: { title: '消息中心', requiresAuth: true },
+    meta: { title: '消息中心', requiresAuth: true, bossShell: '消息' },
   },
   {
     path: '/chat',
@@ -147,19 +216,19 @@ const routes = [
     path: '/settings',
     name: 'settings',
     component: () => import('@/views/SettingsView.vue'),
-    meta: { title: '设置', requiresAuth: true },
+    meta: { title: '设置', requiresAuth: true, bossShell: '设置' },
   },
   {
     path: '/profile',
     name: 'profile',
     component: () => import('@/views/ProfileView.vue'),
-    meta: { title: '个人中心', requiresAuth: true },
+    meta: { title: '个人中心', requiresAuth: true, bossShell: '个人资料' },
   },
   {
     path: '/wallet',
     name: 'wallet',
     component: () => import('@/views/WalletView.vue'),
-    meta: { title: '我的钱包', requiresAuth: true },
+    meta: { title: '我的钱包', requiresAuth: true, bossShell: '我的钱包' },
   },
   {
     path: '/deposit',
@@ -250,6 +319,18 @@ router.beforeEach(async (to, from, next) => {
   if (to.meta.adminOnly && !authStore.isAdmin) {
     next({ name: 'home' })
     return
+  }
+
+  // 打手页面（大厅等）：老板访问时引导去申请入驻；身份未就绪时先拉一次 /auth/me
+  if (to.meta.boosterOnly) {
+    if (!authStore.user && !userRefreshedForNavigation) {
+      await authStore.fetchCurrentUser()
+      userRefreshedForNavigation = true
+    }
+    if (!authStore.isBooster && !authStore.isAdmin) {
+      next({ name: 'boss-apply', query: { from: to.fullPath } })
+      return
+    }
   }
 
   if (to.meta.requiresPublishPermission) {

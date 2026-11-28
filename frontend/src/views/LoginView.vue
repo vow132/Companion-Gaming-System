@@ -69,7 +69,8 @@ async function handleLogin() {
   if (result.success) {
     // 重新登录成功后清掉失效提示，避免下次再进登录页时重复显示
     authStore.clearLogoutReason()
-    const redirect = route.query.redirect || '/'
+    // 没有指定回跳时：打手进大厅，管理员和老板进首页
+    const redirect = route.query.redirect || (authStore.isBooster ? '/hall' : '/')
     router.push(redirect)
     return
   }

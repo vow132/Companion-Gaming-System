@@ -28,6 +28,11 @@ class UserRole(str, PyEnum):
     ADMIN = "ADMIN"         # Platform administrator
 
 
+# 老板端拆分（2026-11-29）：只有打手（BOOSTER）能看公开大厅、接单。
+BOOSTER_ONLY_DETAIL = "只有打手可以接单，请先申请入驻成为打手"
+HALL_FORBIDDEN_DETAIL = "订单大厅仅对打手开放，请先申请入驻成为打手"
+
+
 class BoosterApplicationStatus(str, PyEnum):
     """Status for a normal user's booster application."""
 
@@ -153,6 +158,18 @@ class User(Base):
     bio: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
+    )
+
+    # 打手资料（老板端达人页展示，2026-11-29）
+    # gender: MALE / FEMALE，NULL=未填
+    gender: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    # booster_level: BoosterLevel（NORMAL 普通 / ACE 王牌），由管理员设置
+    booster_level: Mapped[str] = mapped_column(
+        String(20), default="NORMAL", server_default="NORMAL", nullable=False
+    )
+    # work_status: AVAILABLE 可接单 / BUSY 忙碌 / RESTING 休息，由打手自己切换
+    work_status: Mapped[str] = mapped_column(
+        String(20), default="AVAILABLE", server_default="AVAILABLE", nullable=False, index=True
     )
 
     # Booster application workflow
@@ -286,11 +303,11 @@ class User(Base):
     def display_role(self) -> UserRole:
         """Effective role shown to users and the client UI.
 
-        Publicly registered USER records retain their customer role for
-        backwards-compatible order ownership and creation rules, but they
-        are also eligible to act as boosters. ADMIN remains distinct.
+        2026-11-29 老板端拆分：USER=老板（只下单），BOOSTER=打手（经管理员
+        审核或手动升级），ADMIN=管理员。三种角色原样展示，不再把 USER
+        映射成 BOOSTER。
         """
-        return UserRole.ADMIN if self.role == UserRole.ADMIN else UserRole.BOOSTER
+        return self.role
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, email={self.email!r}, role={self.role.value})>"

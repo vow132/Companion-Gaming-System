@@ -15,10 +15,15 @@
 2. 接单侧口径：多名额订单只有真正被冻结提现的打手命中，其他打手不应看到「售后中」。
 """
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.conftest import auth_header
+
+# 本文件按「注册用户即可接单」的旧前提编写（测资金 / 状态流转，不测角色），
+# 2026-11-29 老板端拆分后显式保留该前提，见 conftest.registered_users_are_boosters
+pytestmark = pytest.mark.usefixtures("registered_users_are_boosters")
 
 
 async def _register(

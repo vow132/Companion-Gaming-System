@@ -19,7 +19,7 @@ from app.models.order import Order
 from app.models.publisher_blacklist import PublisherBlacklist
 from app.models.site_setting import SiteSetting
 from app.models.user import User
-from tests.conftest import auth_header
+from tests.conftest import auth_header, promote_to_booster
 
 ACCEPT_OTHER = "该订单已指定给其他用户，无法接单"
 CONSULT_OTHER = "该订单已指定给其他用户，暂无法发起订单咨询"
@@ -41,7 +41,10 @@ async def _register(
         },
     )
     assert resp.status_code in (200, 201), resp.text
-    return resp.json()
+    data = resp.json()
+    # 老板端拆分后注册默认是老板；本文件的参与者既发单也接单，统一升为打手
+    await promote_to_booster(data["user"]["id"])
+    return data
 
 
 async def _fund(client: AsyncClient, admin_user: dict, user: dict, amount=500) -> None:
@@ -235,20 +238,22 @@ async def test_designated_visibility_for_target_third_party_publisher_admin(
     # 发布人/管理员的大厅不再因为「自己的单 / 不过滤」而列出指定单）
     assert order["id"] in await _list_ids(client, target)
     assert order["id"] not in await _list_ids(client, third)
-    assert order["id"] not in await _list_ids(client, publisher)
+    # 老板端拆分：发布人是老板（USER），大厅整体不可访问
+    hall_resp = await client.get("/orders/", headers=auth_header(publisher))
+    assert hall_resp.status_code == 403
     assert order["id"] not in await _list_ids(client, admin_user)
 
     # 大厅摘要（含顶部统计：只有目标能把这单算进自己的「待接单」）
     target_digest = await _digest(client, target)
     third_digest = await _digest(client, third)
-    publisher_digest = await _digest(client, publisher)
+    publisher_digest_resp = await client.get("/orders/hall-digest", headers=auth_header(publisher))
+    assert publisher_digest_resp.status_code == 403
     admin_digest = await _digest(client, admin_user)
     assert target_digest["count"] == 1
     assert target_digest["pending_count"] == 1
     assert third_digest["count"] == 0
     assert third_digest["pending_count"] == 0
-    # 指定单对发布人/管理员同样不可抢 → 不进他们的大厅口径
-    assert publisher_digest["count"] == 0
+    # 指定单对管理员同样不可抢 → 不进管理员的大厅口径（老板发布人见上方 403）
     assert admin_digest["count"] == 0
 
     # 详情

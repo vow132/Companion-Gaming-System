@@ -7,11 +7,16 @@
 from datetime import timedelta
 from decimal import Decimal
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import text, update
 
 from app.models.order import ClaimLifecycleStatus, OrderClaim
 from tests.conftest import auth_header
+
+# 本文件按「注册用户即可接单」的旧前提编写（测资金 / 状态流转，不测角色），
+# 2026-11-29 老板端拆分后显式保留该前提，见 conftest.registered_users_are_boosters
+pytestmark = pytest.mark.usefixtures("registered_users_are_boosters")
 
 
 async def _register(client: AsyncClient, email: str, username: str) -> dict:

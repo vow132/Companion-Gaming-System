@@ -1,0 +1,207 @@
+"""
+老板端：平台商品、达人、客户点单榜（2026-11-29）。
+
+- 浏览类接口免登录（老板先逛再登录，与参考站一致）
+- 下单需登录；打手修改资料 / 勾选可接商品需 BOOSTER
+"""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query, Request, status
+
+from app.api.chat_utils import send_order_system_message
+from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser, get_current_booster
+from app.api.endpoints.orders import broadcast_new_order
+from app.models.user import User
+from app.schemas.order import OrderResponse
+from app.schemas.product import (
+    BoosterListResponse,
+    BoosterProductSelection,
+    BoosterProductSelectionResponse,
+    BoosterProfileDetail,
+    BoosterSelfProfileUpdate,
+    CustomerRankResponse,
+    ProductCategoryResponse,
+    ProductDetail,
+    ProductListResponse,
+    ProductOrderCreate,
+)
+from app.services.chat_service import get_chat_service
+from app.services.product_service import ProductSort, get_product_service
+from app.services.url_signing import sign_urls_in_payload
+
+router = APIRouter(tags=["老板端"])
+
+
+# ── 商品 ─────────────────────────────────────────────────────────────────
+
+
+@router.get(
+    "/products/categories",
+    response_model=list[ProductCategoryResponse],
+    summary="商品分类列表",
+)
+async def list_product_categories(db: DatabaseSession) -> list[ProductCategoryResponse]:
+    return await get_product_service(db).list_categories(active_only=True)
+
+
+@router.get("/products", response_model=ProductListResponse, summary="商品列表")
+async def list_products(
+    db: DatabaseSession,
+    category_id: Annotated[int | None, Query(ge=1)] = None,
+    game_id: Annotated[int | None, Query(ge=1)] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    featured: bool | None = None,
+    sort: ProductSort = "default",
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> ProductListResponse:
+    response = await get_product_service(db).list_products(
+        category_id=category_id,
+        game_id=game_id,
+        q=q,
+        featured=featured,
+        sort=sort,
+        page=page,
+        page_size=page_size,
+    )
+    return await sign_urls_in_payload(db, response)
+
+
+@router.get(
+    "/products/leaderboard/customers",
+    response_model=CustomerRankResponse,
+    summary="客户点单榜",
+)
+async def customer_leaderboard(
+    db: DatabaseSession,
+    period: Literal["day", "week", "all"] = "week",
+) -> CustomerRankResponse:
+    return await sign_urls_in_payload(db, await get_product_service(db).customer_rank(period))
+
+
+@router.get("/products/{product_id}", response_model=ProductDetail, summary="商品详情")
+async def get_product(
+    product_id: int,
+    db: DatabaseSession,
+    viewer: OptionalCurrentUser,
+) -> ProductDetail:
+    service = get_product_service(db)
+    product = await service.get_product(product_id)
+    return await sign_urls_in_payload(db, await service.product_detail(product, viewer))
+
+
+@router.post(
+    "/products/{product_id}/order",
+    response_model=OrderResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="购买平台商品",
+    description="按规格下单，从余额托管扣款；指定达人则直接派给该达人，否则进入大厅",
+)
+async def order_product(
+    product_id: int,
+    payload: ProductOrderCreate,
+    current_user: CurrentUser,
+    db: DatabaseSession,
+    request: Request,
+) -> OrderResponse:
+    service = get_product_service(db)
+    product = await service.get_product(product_id)
+    order = await service.create_product_order(product, payload, current_user)
+
+    if order.designated_booster_id is not None:
+        await get_chat_service(db).create_or_get_conversation(
+            current_user=current_user,
+            target_user_id=order.designated_booster_id,
+            order_id=order.id,
+        )
+        await send_order_system_message(
+            db=db,
+            order_id=order.id,
+            content="老板已购买平台商品，并指定由该达人接单",
+            meta_json={
+                "event": "product_order_created",
+                "order_id": order.id,
+                "product_id": product.id,
+                "user_id": current_user.id,
+                "booster_id": order.designated_booster_id,
+            },
+        )
+    await broadcast_new_order(db, order=order, publisher=current_user, request=request)
+    return await sign_urls_in_payload(db, OrderResponse.model_validate(order))
+
+
+# ── 达人 ─────────────────────────────────────────────────────────────────
+
+
+@router.get("/boosters", response_model=BoosterListResponse, summary="达人列表")
+async def list_boosters(
+    db: DatabaseSession,
+    work_status: Literal["AVAILABLE", "BUSY", "RESTING"] | None = None,
+    level: Literal["NORMAL", "ACE"] | None = None,
+    category_id: Annotated[int | None, Query(ge=1)] = None,
+    product_id: Annotated[int | None, Query(ge=1)] = None,
+    q: Annotated[str | None, Query(max_length=50)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> BoosterListResponse:
+    response = await get_product_service(db).list_boosters(
+        work_status=work_status,
+        level=level,
+        category_id=category_id,
+        product_id=product_id,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+    return await sign_urls_in_payload(db, response)
+
+
+@router.get(
+    "/boosters/me/products",
+    response_model=BoosterProductSelectionResponse,
+    summary="我可接的平台商品",
+)
+async def get_my_products(
+    db: DatabaseSession,
+    booster: Annotated[User, Depends(get_current_booster)],
+) -> BoosterProductSelectionResponse:
+    ids = await get_product_service(db).get_selected_product_ids(booster.id)
+    return BoosterProductSelectionResponse(product_ids=ids)
+
+
+@router.put(
+    "/boosters/me/products",
+    response_model=BoosterProductSelectionResponse,
+    summary="设置我可接的平台商品",
+)
+async def set_my_products(
+    payload: BoosterProductSelection,
+    db: DatabaseSession,
+    booster: Annotated[User, Depends(get_current_booster)],
+) -> BoosterProductSelectionResponse:
+    ids = await get_product_service(db).set_selected_products(booster, payload.product_ids)
+    return BoosterProductSelectionResponse(product_ids=ids)
+
+
+@router.put(
+    "/boosters/me/profile",
+    response_model=BoosterProfileDetail,
+    summary="修改我的达人资料与接单状态",
+)
+async def update_my_booster_profile(
+    payload: BoosterSelfProfileUpdate,
+    db: DatabaseSession,
+    booster: Annotated[User, Depends(get_current_booster)],
+) -> BoosterProfileDetail:
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(booster, key, value)
+    await db.flush()
+    profile = await get_product_service(db).get_booster_profile(booster.id)
+    return await sign_urls_in_payload(db, profile)
+
+
+@router.get("/boosters/{booster_id}", response_model=BoosterProfileDetail, summary="达人主页")
+async def get_booster_profile(booster_id: int, db: DatabaseSession) -> BoosterProfileDetail:
+    profile = await get_product_service(db).get_booster_profile(booster_id)
+    return await sign_urls_in_payload(db, profile)

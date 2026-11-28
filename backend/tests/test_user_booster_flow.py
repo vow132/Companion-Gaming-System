@@ -1,8 +1,8 @@
-"""Regression tests for default booster eligibility of registered users."""
+"""Regression tests for the boss / booster role split of registered users."""
 
 from httpx import AsyncClient
 
-from tests.conftest import auth_header
+from tests.conftest import auth_header, promote_to_booster
 
 
 async def _admin_order(client: AsyncClient, admin_user: dict) -> dict:
@@ -21,13 +21,24 @@ async def _admin_order(client: AsyncClient, admin_user: dict) -> dict:
     return response.json()
 
 
-async def test_new_registered_user_can_browse_and_accept_order(
+async def test_new_registered_user_is_boss_until_promoted_to_booster(
     client: AsyncClient,
     admin_user: dict,
     registered_user: dict,
 ):
-    """A new USER account can use the order hall and accept without approval."""
+    """老板端拆分（2026-11-29）：新注册账号是老板，不能看大厅、不能接单；
+    管理员升级为打手后才能浏览大厅并接单（无需重新登录）。"""
     order = await _admin_order(client, admin_user)
+
+    response = await client.get("/orders/", headers=auth_header(registered_user))
+    assert response.status_code == 403
+    response = await client.put(
+        f"/orders/{order['id']}/accept",
+        headers=auth_header(registered_user),
+    )
+    assert response.status_code == 403
+
+    await promote_to_booster(registered_user["user"]["id"])
 
     response = await client.get("/orders/", headers=auth_header(registered_user))
     assert response.status_code == 200

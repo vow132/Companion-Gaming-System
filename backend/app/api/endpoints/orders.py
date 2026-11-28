@@ -22,6 +22,7 @@ from app.api.order_events import broadcast_order_state_changed
 from app.api.deps import (
     CurrentUser,
     DatabaseSession,
+    ensure_hall_access,
     get_current_booster,
 )
 from app.api.notification_utils import notify_boosters_new_order, notify_user
@@ -512,6 +513,39 @@ async def analyze_requirement(
     )
 
 
+async def broadcast_new_order(db, *, order: Order, publisher: User, request: Request) -> None:
+    """新单广播：自定义发单与平台商品下单共用（老板端，2026-11-29 抽出）。"""
+    # 任何人发单：向所有活跃非管理员广播"新订单"通知（批量、单事务，排除自己）。
+    # 卡片一律按「其他打手视角」构建：game_account/boss_contact 强制置空，
+    # 不能把发布方（可能是管理员）视角的敏感字段推给全站打手。
+    # 等待字段此时尚未按收件人档位计算：先显式标记 pending，由
+    # notify_boosters_new_order 对在线收件人补出按档位分组后的卡片变体。
+    card_response = OrderResponse.model_validate(order).model_copy(
+        update={
+            "game_account": None,
+            "boss_contact": None,
+            "accept_window_pending": True,
+            "accept_wait_seconds": None,
+            "accept_available_at": None,
+        }
+    )
+    # 指定派单的卡片也要带上指定人 brief（只含 id/用户名/头像）。
+    await attach_designated_booster_briefs(db, [card_response])
+    # COS 模式：WS 新单卡片里的附件缩略图也要签名（所有可接单用户都能看
+    # 公开单的附件，签名一次全站复用同一串 URL）。
+    card_response = await sign_urls_in_payload(db, card_response)
+    order_card = _apply_slim_list_payload(card_response).model_dump(mode="json")
+
+    async with measure_stage(request, STAGE_ORDER_NOTIFICATIONS):
+        await notify_boosters_new_order(
+            db,
+            order=order,
+            exclude_user_id=publisher.id,
+            request=request,
+            order_card=order_card,
+        )
+
+
 @router.post(
     "/create",
     response_model=OrderResponse,
@@ -544,35 +578,7 @@ async def create_order(
     async with measure_stage(request, STAGE_ORDER_SERVICE):
         order = await order_service.create_order(order_data, current_user)
 
-    # 任何人发单：向所有活跃非管理员广播"新订单"通知（批量、单事务，排除自己）。
-    # 卡片一律按「其他打手视角」构建：game_account/boss_contact 强制置空，
-    # 不能把发布方（可能是管理员）视角的敏感字段推给全站打手。
-    # 等待字段此时尚未按收件人档位计算：先显式标记 pending，由
-    # notify_boosters_new_order 对在线收件人补出按档位分组后的卡片变体。
-    card_response = OrderResponse.model_validate(order).model_copy(
-        update={
-            "game_account": None,
-            "boss_contact": None,
-            "accept_window_pending": True,
-            "accept_wait_seconds": None,
-            "accept_available_at": None,
-        }
-    )
-    # 指定派单的卡片也要带上指定人 brief（只含 id/用户名/头像）。
-    await attach_designated_booster_briefs(db, [card_response])
-    # COS 模式：WS 新单卡片里的附件缩略图也要签名（所有可接单用户都能看
-    # 公开单的附件，签名一次全站复用同一串 URL）。
-    card_response = await sign_urls_in_payload(db, card_response)
-    order_card = _apply_slim_list_payload(card_response).model_dump(mode="json")
-
-    async with measure_stage(request, STAGE_ORDER_NOTIFICATIONS):
-        await notify_boosters_new_order(
-            db,
-            order=order,
-            exclude_user_id=current_user.id,
-            request=request,
-            order_card=order_card,
-        )
+    await broadcast_new_order(db, order=order, publisher=current_user, request=request)
 
     response = OrderResponse.model_validate(order)
     await attach_designated_booster_briefs(db, [response])
@@ -642,6 +648,9 @@ async def list_orders(
     - **page**: Page number (default: 1)
     - **page_size**: Items per page (default: 20, max: 100)
     """
+    # 老板端拆分：公开大厅只对打手和管理员开放，老板只能看「我的派单」。
+    if not mine_published:
+        ensure_hall_access(current_user)
     order_service = get_order_service(db)
 
     # 大厅轮询限流：脚本以 0.8 秒一轮拉全量列表，正常前端是 10 秒对账、
@@ -754,6 +763,7 @@ async def get_hall_digest(
             _HALL_DIGEST_RATE[1],
             code="hall_digest_rate_limited",
         )
+    ensure_hall_access(current_user)
     order_service = get_order_service(db)
     count, max_updated_at, earliest_deadline = await order_service.hall_digest(current_user)
     # 排序模式并入摘要：管理员切换 NEWEST/OLDEST 后，即使可见订单集合与

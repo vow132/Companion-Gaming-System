@@ -773,6 +773,13 @@ onUnmounted(() => {
 
 <template>
   <div class="page-shell order-hall-shell space-y-4 sm:space-y-5">
+    <header class="hall-head hidden items-end justify-between sm:flex">
+      <div>
+        <p class="text-[11px] font-semibold uppercase tracking-[0.18em] text-ink-3">Order hall</p>
+        <h1 class="hall-head__title mt-2 text-5xl text-ink-1">订单大厅</h1>
+      </div>
+      <router-link v-if="authStore.isBooster" :to="{ name: 'booster-desk' }" class="btn-ghost !px-4 text-sm">达人资料与可接服务</router-link>
+    </header>
     <!-- 发布按钮与统计卡同排：节省纵向空间（统计卡可横向滚动，按钮固定右侧） -->
     <section class="flex items-stretch gap-2 sm:gap-3">
       <div class="hall-summary min-w-0 flex-1" aria-label="大厅统计">

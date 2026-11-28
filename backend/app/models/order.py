@@ -147,6 +147,20 @@ class Order(Base):
         index=True,
     )
 
+    # 订单来源（2026-11-29 老板端）：PRODUCT 平台商品 / SERVICE 打手服务卡 /
+    # CUSTOM 自定义发单（存量订单全部是 CUSTOM）
+    order_source: Mapped[str] = mapped_column(
+        String(20), default="CUSTOM", server_default="CUSTOM", nullable=False, index=True
+    )
+    product_id: Mapped[int | None] = mapped_column(
+        ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    sku_id: Mapped[int | None] = mapped_column(
+        ForeignKey("product_skus.id", ondelete="SET NULL"), nullable=True
+    )
+    # 下单时的商品/规格快照：{product_title, sku_name, unit_price, quantity, required_level}
+    sku_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
     # Game information
     game_name: Mapped[str] = mapped_column(
         String(100),

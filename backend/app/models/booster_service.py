@@ -77,6 +77,13 @@ class BoosterService(TimestampMixin, Base):
         nullable=False,
     )
 
+    # 计价单位（2026-11-29）：HOUR 按小时 / ORDER 按单。存量服务卡都是按小时。
+    # 字段名 price_per_hour 保留以兼容旧接口，语义为「单价」。
+    price_unit: Mapped[str] = mapped_column(
+        String(10), default="HOUR", server_default="HOUR", nullable=False
+    )
+    cover_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
     booster: Mapped["User"] = relationship(
         "User",
         foreign_keys=[booster_id],

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AppNavIcon from '@/components/AppNavIcon.vue'
+import BossShell from '@/components/boss/BossShell.vue'
 import AnnouncementModal from '@/components/AnnouncementModal.vue'
 import AppUpdateBanner from '@/components/AppUpdateBanner.vue'
 import ChatUnreadBadge from '@/components/chat/ChatUnreadBadge.vue'
@@ -209,7 +210,16 @@ const copy = {
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const isAdmin = computed(() => authStore.isAdmin)
 const user = computed(() => authStore.user)
-const roleMeta = computed(() => getUserRoleMeta(isAdmin.value ? 'ADMIN' : 'BOOSTER'))
+const roleMeta = computed(() => getUserRoleMeta(authStore.userRole || 'USER'))
+// 带 meta.bossShell 的旧页面：老板 / 游客访问时包进老板端外壳（标题即 bossShell 值），
+// 打手和管理员仍走工作台外壳
+const bossShellTitle = computed(() => (
+  route.meta.bossShell && !authStore.isBooster && !authStore.isAdmin ? route.meta.bossShell : ''
+))
+// 老板端页面（route.meta.layout === 'boss'）自带顶栏和底部导航，隐藏旧版外壳
+const bossLayout = computed(() => route.meta.layout === 'boss' || !!bossShellTitle.value)
+// 订单大厅只对打手和管理员开放；老板在旧版外壳里看到的是「首页」
+const canSeeHall = computed(() => authStore.isBooster || authStore.isAdmin)
 const unreadTotal = computed(() => Number(chatStore.unreadTotal || 0))
 const notifUnread = computed(() => Number(notificationsStore.unreadCount || 0))
 const messageBadge = computed(() => unreadTotal.value)
@@ -227,18 +237,18 @@ siteStore.fetchSettings()
 
 // 沉浸式页面（登录/注册/聊天详情）不显示底部 Tab，其余页面固定 5 Tab
 const immersiveRoutes = ['login', 'register', 'chat-detail']
-const showTabBar = computed(() => !immersiveRoutes.includes(route.name))
+const showTabBar = computed(() => !immersiveRoutes.includes(route.name) && !bossLayout.value)
 
 // 桌面顶栏主导航（IA v2）：大厅 · 游戏 · 钱包 · 消息 · 运营(仅管理员)
 // 桌面顶部导航：与移动端底部 Tab 同款五项（大厅 · 订单 · 钱包 · 消息 · 我的），管理员追加运营
 const primaryNavItems = computed(() => [
   {
     key: 'hall',
-    label: copy.hall,
+    label: canSeeHall.value ? copy.hall : '首页',
     icon: 'hall',
     show: true,
-    active: ['home', 'order-detail'].includes(route.name),
-    action: () => router.push({ name: 'home' }),
+    active: ['hall', 'order-detail'].includes(route.name),
+    action: () => router.push({ name: canSeeHall.value ? 'hall' : 'home' }),
     badge: 0,
   },
   {
@@ -269,12 +279,23 @@ const primaryNavItems = computed(() => [
     badge: messageBadge.value,
   },
   {
+    // 老板端拆分后「我的」统一进新版个人页（含打手工作台 / 达人资料 / 钱包入口）
     key: 'profile',
     label: '我的',
     icon: 'profile',
     show: isAuthenticated.value,
     active: ['profile', 'settings'].includes(route.name),
-    action: () => router.push({ name: 'profile' }),
+    action: () => router.push({ name: 'boss-me' }),
+    badge: 0,
+  },
+  {
+    // 打手 / 管理员的工作台外壳里回到老板端商城首页
+    key: 'market',
+    label: '商城',
+    icon: 'market',
+    show: canSeeHall.value,
+    active: false,
+    action: () => router.push({ name: 'home' }),
     badge: 0,
   },
   {
@@ -292,9 +313,9 @@ const primaryNavItems = computed(() => [
 const mobileTabItems = computed(() => [
   {
     key: 'hall',
-    label: copy.hall,
-    to: { name: 'home' },
-    active: ['home', 'order-detail'].includes(route.name),
+    label: canSeeHall.value ? copy.hall : '首页',
+    to: { name: canSeeHall.value ? 'hall' : 'home' },
+    active: ['hall', 'order-detail'].includes(route.name),
     badge: 0,
     icon: 'hall',
   },
@@ -325,7 +346,7 @@ const mobileTabItems = computed(() => [
   {
     key: 'mine',
     label: copy.mine,
-    to: { name: 'profile' },
+    to: { name: 'boss-me' },
     active: ['profile', 'settings'].includes(route.name),
     badge: 0,
     icon: 'profile',
@@ -518,12 +539,12 @@ onBeforeUnmount(() => {
 <template>
   <!-- main-with-tabbar 挂在包住 main+footer 的外层：移动端固定 Tab 栏不再盖住页脚内容 -->
   <div class="min-h-screen" :class="{ 'main-with-tabbar': showTabBar }">
-    <nav class="app-header">
+    <nav v-if="!bossLayout" class="app-header">
       <!-- 桌面顶栏 -->
       <div class="shell-container hidden min-h-16 items-center justify-between gap-4 py-3 md:flex">
         <button type="button" class="brand-lockup text-left" @click="router.push({ name: 'home' })">
           <img v-if="siteLogo" :src="siteLogo" class="brand-mark !h-9 !w-9 object-cover" alt="" /><span v-else class="brand-mark !h-9 !w-9 !text-sm" aria-hidden="true">◆</span>
-          <p class="brand-lockup__title text-base text-ink-1">{{ siteName }}</p>
+          <p class="brand-lockup__title whitespace-nowrap text-base text-ink-1">{{ siteName }}</p>
         </button>
 
         <div class="flex items-center justify-center gap-1">
@@ -532,10 +553,13 @@ onBeforeUnmount(() => {
             :key="item.key"
             type="button"
             :class="item.active ? 'app-nav-link app-nav-link-active' : 'app-nav-link'"
+            :title="item.label"
+            :aria-label="item.label"
             @click="item.action"
           >
             <AppNavIcon :name="item.icon" />
-            <span>{{ item.label }}</span>
+            <!-- md–lg 只显示图标，避免导航项过多时品牌名折行 -->
+            <span class="hidden lg:inline">{{ item.label }}</span>
             <ChatUnreadBadge v-if="item.badge" :count="item.badge" />
           </button>
         </div>
@@ -632,7 +656,10 @@ onBeforeUnmount(() => {
     <main class="relative">
       <router-view v-slot="{ Component }">
         <transition name="page-fade" mode="out-in">
-          <component :is="Component" />
+          <BossShell v-if="bossShellTitle" :key="route.name" :title="bossShellTitle">
+            <component :is="Component" />
+          </BossShell>
+          <component :is="Component" v-else />
         </transition>
       </router-view>
 
@@ -675,7 +702,7 @@ onBeforeUnmount(() => {
       />
     </main>
 
-    <footer v-if="!hideFooter" class="mt-4 border-t border-line-1 bg-surface/60">
+    <footer v-if="!hideFooter && !bossLayout" class="mt-4 border-t border-line-1 bg-surface/60">
       <div class="shell-container flex flex-col gap-8 py-10 lg:flex-row lg:items-start lg:justify-between">
         <div class="max-w-sm space-y-3">
           <div class="brand-lockup">

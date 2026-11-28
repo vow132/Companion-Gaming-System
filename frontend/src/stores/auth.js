@@ -66,8 +66,10 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Getters
   const isAuthenticated = computed(() => !!accessToken.value && !!user.value)
-  // 平台模型：管理员（老板）发单，其余注册用户一律视为打手，可抢单/交付/提现
-  const isBooster = computed(() => !!user.value && user.value.role !== 'ADMIN')
+  // 老板端拆分（2026-11-29，见 docs/ROADMAP.md）：USER=老板（只下单），
+  // BOOSTER=打手（经管理员审核/升级，可抢单/交付/提现），ADMIN=管理员
+  const isBooster = computed(() => user.value?.role === 'BOOSTER')
+  const isBoss = computed(() => user.value?.role === 'USER')
   const isAdmin = computed(() => user.value?.role === 'ADMIN')
   const userRole = computed(() => user.value?.role || null)
   // 发单/接单权限：管理员不受限。发单以后端快照 can_publish_effective 为准
@@ -362,6 +364,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Getters
     isAuthenticated,
     isBooster,
+    isBoss,
     isAdmin,
     userRole,
     canPublish,

@@ -5,7 +5,7 @@ import logging
 import time
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Query, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel
 from sqlalchemy import select
 

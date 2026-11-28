@@ -9,12 +9,17 @@
 - hall 作用域（非 mine_published）保持字面状态匹配不变。
 """
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.models.order import Order, OrderStatus
 from tests.conftest import auth_header
 from tests.test_escrow import _adjust_balance, _register
+
+# 本文件按「注册用户即可接单」的旧前提编写（测资金 / 状态流转，不测角色），
+# 2026-11-29 老板端拆分后显式保留该前提，见 conftest.registered_users_are_boosters
+pytestmark = pytest.mark.usefixtures("registered_users_are_boosters")
 
 
 async def _create_order(client: AsyncClient, user: dict) -> dict:

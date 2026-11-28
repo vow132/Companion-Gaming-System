@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import token_session_version, verify_token
 from app.db.session import get_async_session
-from app.models.user import User, UserRole
+from app.models.user import BOOSTER_ONLY_DETAIL, HALL_FORBIDDEN_DETAIL, User, UserRole
 from app.models.user_session import UserSession
 from app.services import user_session_service
 
@@ -222,13 +222,27 @@ def require_role(*allowed_roles: UserRole):
 async def get_current_booster(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> User:
-    """Allow every active non-admin account to act as a booster."""
+    """Only BOOSTER accounts act as boosters (老板 USER 需先申请入驻)."""
     if current_user.role == UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="管理员请通过管理端处理订单，不能作为打手接单",
         )
+    if current_user.role != UserRole.BOOSTER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=BOOSTER_ONLY_DETAIL,
+        )
     return current_user
+
+
+def ensure_hall_access(user: User) -> None:
+    """老板（USER）不能浏览公开大厅；打手和管理员可以。"""
+    if user.role not in (UserRole.BOOSTER, UserRole.ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=HALL_FORBIDDEN_DETAIL,
+        )
 
 
 get_current_admin = require_role(UserRole.ADMIN)

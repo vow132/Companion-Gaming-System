@@ -615,6 +615,11 @@ class OrderResponse(BaseModel):
     """Complete order response schema."""
 
     id: int = Field(description="订单ID")
+    # 订单来源（老板端，2026-11-29）：PRODUCT 平台商品 / SERVICE 服务卡 / CUSTOM 自定义发单
+    order_source: str = "CUSTOM"
+    product_id: int | None = None
+    sku_id: int | None = None
+    sku_snapshot: dict[str, Any] | None = None
     title: str | None = None
     intro: str | None = None
     description: str | None = None

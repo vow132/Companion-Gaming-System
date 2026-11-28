@@ -1,0 +1,267 @@
+<script setup>
+/**
+ * 老板端首页：流体主视觉 + 搜索 + 入口卡片 + 公告 + 精选商品 + 在线达人 + 全部商品。
+ * 参考站（dl.anaaa.cn）的信息结构，视觉参考 Unicorn Studio。
+ */
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+
+import BossShell from '@/components/boss/BossShell.vue'
+import BoosterCard from '@/components/boss/BoosterCard.vue'
+import BxIcon from '@/components/boss/BxIcon.vue'
+import FluidHero from '@/components/boss/FluidHero.vue'
+import ProductCard from '@/components/boss/ProductCard.vue'
+import { bossApi } from '@/api/boss'
+import { vReveal } from '@/composables/useReveal'
+import { useAuthStore } from '@/stores/auth'
+import { useSettingsStore } from '@/stores/settings'
+import { useSiteStore } from '@/stores/site'
+
+const router = useRouter()
+const authStore = useAuthStore()
+const settingsStore = useSettingsStore()
+const siteStore = useSiteStore()
+
+const keyword = ref('')
+const categories = ref([])
+const featured = ref([])
+const products = ref([])
+const boosters = ref([])
+const activeCategory = ref(null)
+const loading = ref(true)
+const loadingMore = ref(false)
+const page = ref(1)
+const pages = ref(1)
+
+const isDark = computed(() => settingsStore.resolvedTheme === 'dark')
+const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
+const notice = computed(() => siteStore.settings.announcement || '下单后资金由平台托管，完成确认后才结算给打手')
+
+const entries = computed(() => [
+  authStore.isBooster
+    ? { key: 'desk', title: '打手工作台', sub: '去大厅接单', icon: 'briefcase', to: { name: 'hall' } }
+    : { key: 'apply', title: '陪玩入驻', sub: '成为大神赚取收益', icon: 'spark', to: { name: 'boss-apply' } },
+  { key: 'rank-b', title: '陪玩榜', sub: '本周人气 TOP', icon: 'trophy', to: { name: 'boss-rank', query: { tab: 'booster' } } },
+  { key: 'rank-c', title: '客户点单榜', sub: '点单贡献 TOP', icon: 'crown', to: { name: 'boss-rank', query: { tab: 'customer' } } },
+  { key: 'boosters', title: '找达人', sub: '按状态与等级挑选', icon: 'users', to: { name: 'boss-boosters' } },
+])
+
+async function loadProducts(reset = true) {
+  if (reset) { page.value = 1 } else { loadingMore.value = true }
+  try {
+    const data = await bossApi.products({ category_id: activeCategory.value, page: page.value, page_size: 12 })
+    products.value = reset ? data.items : [...products.value, ...data.items]
+    pages.value = data.pages
+  } finally {
+    loadingMore.value = false
+  }
+}
+
+function selectCategory(id) {
+  activeCategory.value = id
+  loadProducts(true)
+}
+
+function loadMore() {
+  if (page.value >= pages.value) return
+  page.value += 1
+  loadProducts(false)
+}
+
+function search() {
+  router.push({ name: 'boss-category', query: { q: keyword.value.trim() || undefined } })
+}
+
+onMounted(async () => {
+  try {
+    const [cats, feat, list, online] = await Promise.all([
+      bossApi.categories(),
+      bossApi.products({ featured: true, page_size: 8 }),
+      bossApi.products({ page_size: 12 }),
+      bossApi.boosters({ work_status: 'AVAILABLE', page_size: 4 }),
+    ])
+    categories.value = cats
+    featured.value = feat.items
+    products.value = list.items
+    pages.value = list.pages
+    boosters.value = online.items
+  } finally {
+    loading.value = false
+  }
+})
+</script>
+
+<template>
+  <BossShell overlay>
+    <!-- ── 主视觉 ─────────────────────────────────────── -->
+    <section class="relative min-h-[560px] overflow-hidden md:min-h-[680px]">
+      <FluidHero :dark="isDark" />
+      <div class="bx-container relative flex min-h-[560px] flex-col justify-end pb-10 pt-28 md:min-h-[680px] md:pb-16">
+        <p v-reveal class="bx-reveal bx-eyebrow !text-[color:var(--bx-ink-2)]">{{ siteName }} · 专业电竞护航</p>
+        <h1 v-reveal class="bx-reveal bx-display mt-4 max-w-4xl text-[52px] md:text-[96px]" style="--bx-delay: 80ms">
+          挑一位大神，<br /><em class="not-italic" style="color: var(--bx-accent)">今晚</em>就上分。
+        </h1>
+        <p v-reveal class="bx-reveal mt-5 max-w-lg text-[15px] leading-relaxed bx-muted md:text-lg" style="--bx-delay: 160ms">
+          平台统一定价、资金托管、完成后才结算。选好服务，指定达人或交给大厅里最快接单的那一位。
+        </p>
+        <form v-reveal class="bx-reveal search-bar mt-8" style="--bx-delay: 240ms" role="search" @submit.prevent="search">
+          <BxIcon name="search" :size="20" class="ml-1 shrink-0 bx-faint" />
+          <input v-model="keyword" type="search" class="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[color:var(--bx-ink-3)]" placeholder="搜索服务、项目或玩法" aria-label="搜索服务" />
+          <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ── 入口卡片 ───────────────────────────────────── -->
+    <section class="bx-container -mt-2 md:mt-4">
+      <div class="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
+        <router-link
+          v-for="(entry, index) in entries"
+          :key="entry.key"
+          v-reveal
+          :to="entry.to"
+          class="bx-reveal entry-card group"
+          :style="{ '--bx-delay': `${index * 70}ms` }"
+        >
+          <span class="entry-card__icon"><BxIcon :name="entry.icon" :size="20" /></span>
+          <span class="mt-6 block text-[17px] font-semibold md:mt-10 md:text-xl">{{ entry.title }}</span>
+          <span class="mt-1 flex items-center justify-between text-xs bx-muted md:text-sm">
+            {{ entry.sub }}
+            <BxIcon name="arrow" :size="16" class="transition-transform duration-300 group-hover:translate-x-1" />
+          </span>
+        </router-link>
+      </div>
+
+      <div class="notice mt-4">
+        <span class="bx-tag shrink-0">公告</span>
+        <p class="truncate text-sm bx-muted">{{ notice }}</p>
+      </div>
+    </section>
+
+    <!-- ── 精选 ───────────────────────────────────────── -->
+    <section v-if="featured.length" class="bx-container mt-16 md:mt-24">
+      <div v-reveal class="bx-reveal flex items-end justify-between">
+        <div>
+          <p class="bx-eyebrow">Featured</p>
+          <h2 class="bx-display mt-2 text-4xl md:text-5xl">本周精选</h2>
+        </div>
+        <router-link :to="{ name: 'boss-category' }" class="hidden items-center gap-1 text-sm bx-muted hover:underline md:inline-flex">
+          全部服务 <BxIcon name="arrow" :size="16" />
+        </router-link>
+      </div>
+      <div class="bx-scroll-x -mx-4 mt-6 gap-3 px-4 pb-2 md:mx-0 md:grid md:grid-cols-4 md:gap-4 md:px-0">
+        <div v-for="product in featured" :key="product.id" class="w-[68vw] shrink-0 md:w-auto">
+          <ProductCard :product="product" />
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 在线达人 ───────────────────────────────────── -->
+    <section v-if="boosters.length" class="bx-container mt-16 md:mt-24">
+      <div v-reveal class="bx-reveal flex items-end justify-between">
+        <div>
+          <p class="bx-eyebrow">Online now</p>
+          <h2 class="bx-display mt-2 text-4xl md:text-5xl">此刻可接单</h2>
+        </div>
+        <router-link :to="{ name: 'boss-boosters' }" class="inline-flex items-center gap-1 text-sm bx-muted hover:underline">
+          全部达人 <BxIcon name="arrow" :size="16" />
+        </router-link>
+      </div>
+      <div class="mt-6 grid gap-3 md:grid-cols-2 md:gap-4">
+        <BoosterCard v-for="booster in boosters" :key="booster.id" :booster="booster" />
+      </div>
+    </section>
+
+    <!-- ── 全部服务 ───────────────────────────────────── -->
+    <section class="bx-container mt-16 md:mt-24">
+      <div v-reveal class="bx-reveal">
+        <p class="bx-eyebrow">All services</p>
+        <h2 class="bx-display mt-2 text-4xl md:text-5xl">全部服务</h2>
+      </div>
+      <div class="bx-scroll-x -mx-4 mt-6 px-4 md:mx-0 md:px-0">
+        <button type="button" class="bx-chip" :class="{ 'bx-chip-active': activeCategory === null }" @click="selectCategory(null)">全部</button>
+        <button
+          v-for="category in categories"
+          :key="category.id"
+          type="button"
+          class="bx-chip"
+          :class="{ 'bx-chip-active': activeCategory === category.id }"
+          @click="selectCategory(category.id)"
+        >{{ category.name }}</button>
+      </div>
+
+      <div v-if="loading" class="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
+        <div v-for="n in 8" :key="n" class="bx-skeleton aspect-[3/4]" />
+      </div>
+      <div v-else class="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
+        <ProductCard v-for="product in products" :key="product.id" :product="product" />
+      </div>
+      <p v-if="!loading && !products.length" class="py-16 text-center bx-muted">该分类下暂时没有服务</p>
+      <div v-if="page < pages" class="mt-8 flex justify-center">
+        <button type="button" class="bx-btn bx-btn-ghost" :disabled="loadingMore" @click="loadMore">
+          {{ loadingMore ? '加载中…' : '加载更多' }}
+        </button>
+      </div>
+    </section>
+  </BossShell>
+</template>
+
+<style scoped>
+.search-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 560px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 999px;
+  background: var(--bx-glass);
+  border: 1px solid var(--bx-line-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+.entry-card {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  padding: 16px;
+  border-radius: 22px;
+  background: var(--bx-surface);
+  border: 1px solid var(--bx-line);
+  transition: border-color 0.3s, transform 0.5s var(--bx-ease);
+}
+.entry-card:hover { border-color: var(--bx-line-strong); transform: translateY(-2px); }
+.entry-card::after {
+  content: '';
+  position: absolute;
+  right: -30%;
+  top: -40%;
+  width: 70%;
+  aspect-ratio: 1;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgb(var(--bx-accent-rgb) / 0.16), transparent 70%);
+  pointer-events: none;
+}
+.entry-card__icon {
+  display: inline-flex;
+  height: 40px;
+  width: 40px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--bx-surface-2);
+  box-shadow: inset 0 0 0 1px var(--bx-line);
+}
+@media (min-width: 768px) {
+  .entry-card { padding: 22px; }
+}
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bx-surface);
+  border: 1px solid var(--bx-line);
+}
+</style>

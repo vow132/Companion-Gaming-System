@@ -193,6 +193,9 @@ async def test_search_marks_self_and_blacklisted_but_excludes_admin_inactive(
     viewer = await _register(
         client, make_captcha, "cand.filter.viewer@example.com", "CandViewer"
     )
+    # 老板端拆分：只有打手是候选人；发单的打手能看到自己（打标 is_self）
+    await _set_user_flags(db_session, viewer["user"]["id"], role=UserRole.BOOSTER)
+    boss = await _make_user(db_session, username="CandBoss", role=UserRole.USER)
     eligible = await _make_user(db_session, username="CandEligible")
     stopped = await _make_user(db_session, username="CandStopped", can_accept=False)
     admin = await _make_user(
@@ -215,6 +218,7 @@ async def test_search_marks_self_and_blacklisted_but_excludes_admin_inactive(
     assert len(ids) == 4
     assert admin.id not in ids
     assert inactive.id not in ids
+    assert boss.id not in ids
     stopped_item = next(item for item in items if item["id"] == stopped.id)
     assert stopped_item["can_accept"] is False
     viewer_item = next(item for item in items if item["id"] == viewer["user"]["id"])
@@ -325,6 +329,8 @@ async def test_recent_designations_include_self_and_blacklisted_but_exclude_admi
     viewer = await _register(
         client, make_captcha, "cand.recent.filter@example.com", "RecentFilterViewer"
     )
+    # 老板端拆分：只有打手是候选人；发单的打手能看到自己
+    await _set_user_flags(db_session, viewer["user"]["id"], role=UserRole.BOOSTER)
     eligible = await _make_user(db_session, username="FilterEligible")
     stopped = await _make_user(
         db_session, username="FilterStopped", can_accept=False

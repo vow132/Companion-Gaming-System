@@ -49,6 +49,8 @@ from app.api.endpoints import (
 
 # 直连模块导入：endpoints/__init__.py 未导出该 router（该文件不在本次改动范围内）
 from app.api.endpoints.admin_order_dispute import admin_order_dispute_router
+from app.api.endpoints.admin_products import router as admin_products_router
+from app.api.endpoints.products import router as products_router
 from app.api.endpoints.admin_order_analytics import (
     publisher_router as publisher_order_analytics_router,
 )
@@ -124,3 +126,6 @@ api_router.include_router(reviews_router)
 api_router.include_router(wallet_router)
 api_router.include_router(recharge_router)
 api_router.include_router(withdrawals_router)
+# 老板端（2026-11-29）：平台商品、达人、客户点单榜，以及管理端商品维护
+api_router.include_router(products_router)
+api_router.include_router(admin_products_router)

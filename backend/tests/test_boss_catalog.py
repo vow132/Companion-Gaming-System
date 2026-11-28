@@ -1,0 +1,380 @@
+"""
+老板端（2026-11-29，docs/ROADMAP.md）：角色拆分、平台商品目录、达人、商品下单。
+"""
+
+from decimal import Decimal
+
+from httpx import AsyncClient
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.user import User
+from tests.conftest import auth_header
+
+
+async def _fund(client: AsyncClient, admin: dict, user_id: int, amount: str = "500.00") -> None:
+    resp = await client.post(
+        f"/admin/users/{user_id}/adjust-balance",
+        json={"amount": amount, "reason": "测试充值"},
+        headers=auth_header(admin),
+    )
+    assert resp.status_code == 200, resp.text
+
+
+async def _create_product(client: AsyncClient, admin: dict, **overrides) -> dict:
+    category = await client.post(
+        "/admin/product-categories", json={"name": "手游大神"}, headers=auth_header(admin)
+    )
+    assert category.status_code == 201, category.text
+    payload = {
+        "title": "机密 30 保底 500W",
+        "subtitle": "体验单",
+        "category_id": category.json()["id"],
+        "tags": ["体验单"],
+        "detail": "<p>只打机密</p><script>alert(1)</script>",
+        "skus": [
+            {"name": "普通打手", "price": "30.00"},
+            {"name": "王牌打手", "price": "45.00", "required_level": "ACE"},
+        ],
+        **overrides,
+    }
+    resp = await client.post("/admin/products", json=payload, headers=auth_header(admin))
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+def _sku(product: dict, name: str) -> dict:
+    return next(s for s in product["skus"] if s["name"] == name)
+
+
+# ── 角色拆分 ─────────────────────────────────────────────────────────────
+
+
+async def test_registered_user_is_boss_and_cannot_use_hall(
+    client: AsyncClient, registered_user: dict
+):
+    assert registered_user["user"]["role"] == "USER"
+    me = await client.get("/auth/me", headers=auth_header(registered_user))
+    assert me.json()["role"] == "USER"
+    assert me.json()["display_role"] == "USER"
+
+    hall = await client.get("/orders/", headers=auth_header(registered_user))
+    assert hall.status_code == 403
+    digest = await client.get("/orders/hall-digest", headers=auth_header(registered_user))
+    assert digest.status_code == 403
+    # 「我的派单」仍可访问
+    mine = await client.get("/orders/?mine_published=true", headers=auth_header(registered_user))
+    assert mine.status_code == 200
+
+
+async def test_boss_cannot_accept_but_booster_can(
+    client: AsyncClient, registered_user: dict, booster_user: dict, admin_user: dict
+):
+    created = await client.post(
+        "/orders/create",
+        json={"game_name": "测试游戏", "price": "20.00"},
+        headers=auth_header(admin_user),
+    )
+    assert created.status_code == 201, created.text
+    order_id = created.json()["id"]
+
+    boss_accept = await client.put(f"/orders/{order_id}/accept", headers=auth_header(registered_user))
+    assert boss_accept.status_code == 403
+    assert "入驻" in boss_accept.json()["detail"]
+
+    booster_accept = await client.put(f"/orders/{order_id}/accept", headers=auth_header(booster_user))
+    assert booster_accept.status_code == 200, booster_accept.text
+
+
+async def test_admin_can_promote_and_demote_booster(
+    client: AsyncClient, registered_user: dict, admin_user: dict
+):
+    user_id = registered_user["user"]["id"]
+    resp = await client.put(
+        f"/admin/boosters/{user_id}",
+        json={"role": "BOOSTER", "booster_level": "ACE"},
+        headers=auth_header(admin_user),
+    )
+    assert resp.status_code == 200
+    me = await client.get("/auth/me", headers=auth_header(registered_user))
+    assert me.json()["role"] == "BOOSTER"
+    assert me.json()["booster_level"] == "ACE"
+
+    resp = await client.put(
+        f"/admin/boosters/{user_id}", json={"role": "USER"}, headers=auth_header(admin_user)
+    )
+    assert resp.status_code == 200
+    me = await client.get("/auth/me", headers=auth_header(registered_user))
+    assert me.json()["role"] == "USER"
+
+
+async def test_non_admin_cannot_manage_catalog(client: AsyncClient, registered_user: dict):
+    resp = await client.post(
+        "/admin/product-categories", json={"name": "x"}, headers=auth_header(registered_user)
+    )
+    assert resp.status_code == 403
+
+
+# ── 商品目录 ─────────────────────────────────────────────────────────────
+
+
+async def test_public_catalog_lists_active_products_and_sanitizes_detail(
+    client: AsyncClient, admin_user: dict
+):
+    product = await _create_product(client, admin_user)
+    assert "<script>" not in (product["detail"] or "")
+
+    categories = await client.get("/products/categories")
+    assert categories.status_code == 200
+    assert categories.json()[0]["product_count"] == 1
+
+    listing = await client.get("/products")
+    assert listing.status_code == 200
+    item = listing.json()["items"][0]
+    assert item["title"] == "机密 30 保底 500W"
+    assert Decimal(item["min_price"]) == Decimal("30.00")
+
+    detail = await client.get(f"/products/{product['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["today_ordered"] is None  # 未登录
+
+    # 下架后公开接口不可见，管理端仍可见
+    await client.delete(f"/admin/products/{product['id']}", headers=auth_header(admin_user))
+    assert (await client.get(f"/products/{product['id']}")).status_code == 404
+    assert (await client.get("/products")).json()["total"] == 0
+    admin_detail = await client.get(f"/admin/products/{product['id']}", headers=auth_header(admin_user))
+    assert admin_detail.status_code == 200
+
+
+async def test_update_product_skus_deactivates_missing_ones(client: AsyncClient, admin_user: dict):
+    product = await _create_product(client, admin_user)
+    normal = _sku(product, "普通打手")
+    resp = await client.put(
+        f"/admin/products/{product['id']}",
+        json={"skus": [{"id": normal["id"], "name": "普通打手", "price": "35.00"}]},
+        headers=auth_header(admin_user),
+    )
+    assert resp.status_code == 200, resp.text
+    skus = {s["name"]: s for s in resp.json()["skus"]}
+    assert Decimal(skus["普通打手"]["price"]) == Decimal("35.00")
+    assert skus["王牌打手"]["is_active"] is False  # 未出现的规格只下架不删除
+
+    public = await client.get(f"/products/{product['id']}")
+    assert [s["name"] for s in public.json()["skus"]] == ["普通打手"]
+
+
+# ── 达人 ─────────────────────────────────────────────────────────────────
+
+
+async def test_booster_profile_and_product_selection(
+    client: AsyncClient, booster_user: dict, registered_user: dict, admin_user: dict
+):
+    product = await _create_product(client, admin_user)
+
+    resp = await client.put(
+        "/boosters/me/profile",
+        json={"work_status": "BUSY", "gender": "FEMALE", "bio": "熟图大坝"},
+        headers=auth_header(booster_user),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["work_status"] == "BUSY"
+
+    resp = await client.put(
+        "/boosters/me/products",
+        json={"product_ids": [product["id"]]},
+        headers=auth_header(booster_user),
+    )
+    assert resp.json()["product_ids"] == [product["id"]]
+
+    # 老板不能改达人资料
+    denied = await client.put(
+        "/boosters/me/profile", json={"work_status": "BUSY"}, headers=auth_header(registered_user)
+    )
+    assert denied.status_code == 403
+
+    listing = await client.get("/boosters", params={"product_id": product["id"]})
+    assert listing.status_code == 200
+    cards = listing.json()["items"]
+    assert len(cards) == 1
+    assert cards[0]["bio"] == "熟图大坝"
+    assert cards[0]["services"][0]["kind"] == "PRODUCT"
+    assert "email" not in cards[0]
+
+    # 老板不出现在达人列表
+    usernames = {c["username"] for c in (await client.get("/boosters")).json()["items"]}
+    assert registered_user["user"]["username"] not in usernames
+
+
+# ── 商品下单 ─────────────────────────────────────────────────────────────
+
+
+async def test_boss_orders_product_with_escrow_and_hall_scope(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    registered_user: dict,
+    booster_user: dict,
+    admin_user: dict,
+):
+    product = await _create_product(client, admin_user, daily_limit=2)
+    boss_id = registered_user["user"]["id"]
+    await _fund(client, admin_user, boss_id, "100.00")
+
+    # 打手未勾选该商品时看不到商品单
+    ace_sku = _sku(product, "王牌打手")
+    resp = await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": ace_sku["id"], "boss_contact": "wx_boss"},
+        headers=auth_header(registered_user),
+    )
+    assert resp.status_code == 201, resp.text
+    order = resp.json()
+    assert order["order_source"] == "PRODUCT"
+    assert order["sku_snapshot"]["sku_name"] == "王牌打手"
+    assert Decimal(order["price"]) == Decimal("45.00")
+
+    wallet = (await client.get("/wallet", headers=auth_header(registered_user))).json()
+    assert Decimal(wallet["available_balance"]) == Decimal("55.00")
+    assert Decimal(wallet["frozen_balance"]) == Decimal("45.00")
+
+    def hall_ids(data: dict) -> list[int]:
+        return [o["id"] for o in data["items"]]
+
+    hall = (await client.get("/orders/", headers=auth_header(booster_user))).json()
+    assert order["id"] not in hall_ids(hall)
+
+    # 勾选商品后仍看不到：规格要求王牌，打手是普通等级
+    await client.put(
+        "/boosters/me/products", json={"product_ids": [product["id"]]}, headers=auth_header(booster_user)
+    )
+    hall = (await client.get("/orders/", headers=auth_header(booster_user))).json()
+    assert order["id"] not in hall_ids(hall)
+    denied = await client.put(f"/orders/{order['id']}/accept", headers=auth_header(booster_user))
+    assert denied.status_code == 403
+
+    # 升为王牌后可见、可接
+    booster = (
+        await db_session.execute(select(User).where(User.email == "booster@example.com"))
+    ).scalar_one()
+    booster.booster_level = "ACE"
+    await db_session.commit()
+    hall = (await client.get("/orders/", headers=auth_header(booster_user))).json()
+    assert order["id"] in hall_ids(hall)
+    accepted = await client.put(f"/orders/{order['id']}/accept", headers=auth_header(booster_user))
+    assert accepted.status_code == 200, accepted.text
+
+    # 已售 +1；每日限购 2 次：再下 1 单可以，第 3 单被拒
+    detail = (await client.get(f"/products/{product['id']}", headers=auth_header(registered_user))).json()
+    assert detail["sold_count"] == 1
+    assert detail["today_ordered"] == 1
+    normal_sku = _sku(product, "普通打手")
+    second = await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
+        headers=auth_header(registered_user),
+    )
+    assert second.status_code == 201, second.text
+    third = await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
+        headers=auth_header(registered_user),
+    )
+    assert third.status_code == 400
+    assert "限购" in third.json()["detail"]
+
+
+async def test_product_order_rejects_insufficient_balance_and_bad_designation(
+    client: AsyncClient, registered_user: dict, booster_user: dict, admin_user: dict
+):
+    product = await _create_product(client, admin_user)
+    normal_sku = _sku(product, "普通打手")
+
+    broke = await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
+        headers=auth_header(registered_user),
+    )
+    assert broke.status_code == 400
+    assert "余额不足" in broke.json()["detail"]
+
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    booster_id = (await client.get("/auth/me", headers=auth_header(booster_user))).json()["id"]
+
+    # 达人没勾选该商品，不能被指定
+    not_offered = await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss", "designated_booster_id": booster_id},
+        headers=auth_header(registered_user),
+    )
+    assert not_offered.status_code == 400
+
+    await client.put(
+        "/boosters/me/products", json={"product_ids": [product["id"]]}, headers=auth_header(booster_user)
+    )
+    designated = await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss", "designated_booster_id": booster_id},
+        headers=auth_header(registered_user),
+    )
+    assert designated.status_code == 201, designated.text
+    assert designated.json()["designated_booster_id"] == booster_id
+
+    # 管理员不能买商品
+    admin_buy = await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": normal_sku["id"], "boss_contact": "x"},
+        headers=auth_header(admin_user),
+    )
+    assert admin_buy.status_code == 403
+
+
+async def test_customer_rank_masks_names(
+    client: AsyncClient, registered_user: dict, admin_user: dict
+):
+    product = await _create_product(client, admin_user)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    await client.post(
+        f"/products/{product['id']}/order",
+        json={"sku_id": _sku(product, "普通打手")["id"], "boss_contact": "wx"},
+        headers=auth_header(registered_user),
+    )
+    rank = await client.get("/products/leaderboard/customers", params={"period": "all"})
+    assert rank.status_code == 200
+    items = rank.json()["items"]
+    assert items[0]["display_name"] != registered_user["user"]["username"]
+    assert "*" in items[0]["display_name"]
+    assert Decimal(items[0]["total_amount"]) == Decimal("30.00")
+
+
+async def test_admin_can_upload_product_image(
+    client: AsyncClient, admin_user: dict, registered_user: dict, tmp_path, monkeypatch
+):
+    import struct
+    import zlib
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+
+    def tiny_png() -> bytes:
+        rows = b"".join(b"\x00" + b"\x10\x20\x30" * 4 for _ in range(4))
+
+        def chunk(tag: bytes, data: bytes) -> bytes:
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b"")
+        )
+
+    files = {"image": ("cover.png", tiny_png(), "image/png")}
+    denied = await client.post(
+        "/admin/products/upload-image", files=files, headers=auth_header(registered_user)
+    )
+    assert denied.status_code == 403
+
+    files = {"image": ("cover.png", tiny_png(), "image/png")}
+    resp = await client.post("/admin/products/upload-image", files=files, headers=auth_header(admin_user))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["url"].startswith("/uploads/products/")

@@ -8,6 +8,11 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 
+// 老板端设计层（.bx 作用域）与展示字体（本地打包，不依赖 Google Fonts）。
+// boss.css 必须在 main.css 之前：让 Tailwind 工具类（hidden / md:flex 等）能覆盖 .bx-* 组件类
+import '@fontsource/instrument-serif/latin-400.css'
+import '@fontsource/instrument-serif/latin-400-italic.css'
+import './assets/boss.css'
 import './assets/main.css'
 
 if ('serviceWorker' in navigator) {

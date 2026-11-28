@@ -188,6 +188,9 @@ class UserResponse(BaseModel):
         description="当前实际能否发单（服务端按全站发单权限开关与封禁状态计算）",
     )
     can_accept: bool = Field(default=True, description="是否可以接单")
+    gender: str | None = Field(default=None, description="性别 MALE/FEMALE")
+    booster_level: str = Field(default="NORMAL", description="打手等级 NORMAL/ACE")
+    work_status: str = Field(default="AVAILABLE", description="接单状态 AVAILABLE/BUSY/RESTING")
     avatar_url: str | None = Field(default=None, description="头像URL")
     phone: str | None = Field(default=None, description="手机号")
     bio: str | None = Field(default=None, description="个人简介")
@@ -203,8 +206,8 @@ class UserResponse(BaseModel):
 
     @field_serializer("role")
     def serialize_role(self, role: UserRole) -> str:
-        """Show non-admin accounts as boosters in client-facing responses."""
-        return UserRole.ADMIN.value if role == UserRole.ADMIN else UserRole.BOOSTER.value
+        """Return the real role: USER=老板, BOOSTER=打手, ADMIN=管理员."""
+        return role.value
 
     @field_serializer("display_role")
     def serialize_display_role(self, role: UserRole) -> str:

@@ -20,6 +20,7 @@ const roleFilterOptions = [
   { value: '', label: '全部角色' },
   { value: 'ADMIN', label: '管理员' },
   { value: 'BOOSTER', label: '打手' },
+  { value: 'USER', label: '老板' },
 ]
 const statusFilterOptions = [
   { value: '', label: '全部状态' },
@@ -167,24 +168,28 @@ function load(page = 1) {
 }
 watch(() => [filters.role, filters.isActive, filters.restriction], () => load(1))
 
-// ── 角色展示（ADMIN=管理员，其余一律视为打手）──
+// ── 角色展示（老板端拆分后：ADMIN=管理员，BOOSTER=打手，USER=老板）──
 
+const ROLE_LABELS = { ADMIN: '管理员', BOOSTER: '打手', USER: '老板' }
 function roleLabel(role) {
-  return role === 'ADMIN' ? '管理员' : '打手'
+  return ROLE_LABELS[role] || role
 }
 function roleTagClass(role) {
-  return role === 'ADMIN' ? 'tag !bg-primary-soft !text-primary' : 'tag'
+  if (role === 'ADMIN') return 'tag !bg-primary-soft !text-primary'
+  if (role === 'BOOSTER') return 'tag !bg-success-soft !text-success'
+  return 'tag'
 }
 function avatarText(user) {
   return (user.username || '?').slice(0, 1).toUpperCase()
 }
 
-// ── 编辑弹窗（含角色，USER 回显为 BOOSTER）──
+// ── 编辑弹窗（含角色：管理员 / 打手 / 老板）──
 
 const editModal = ref(null)
 const editRoleOptions = [
   { value: 'ADMIN', label: '管理员' },
   { value: 'BOOSTER', label: '打手' },
+  { value: 'USER', label: '老板' },
 ]
 
 async function openEdit(user) {
@@ -198,7 +203,7 @@ async function openEdit(user) {
     bio: detail.bio || '',
     is_verified: !!detail.is_verified,
     booster_quota: detail.booster_quota ?? 0,
-    role: detail.role === 'ADMIN' ? 'ADMIN' : 'BOOSTER',
+    role: detail.role,
     originalRole: detail.role,
     error: '',
     submitting: false,

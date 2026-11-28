@@ -1,0 +1,203 @@
+<script setup>
+/** 打手的达人资料：接单状态、性别、简介，以及勾选可接的平台商品。 */
+import { computed, onMounted, reactive, ref } from 'vue'
+
+import BossShell from '@/components/boss/BossShell.vue'
+import BxIcon from '@/components/boss/BxIcon.vue'
+import { LEVEL_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
+import { useAuthStore } from '@/stores/auth'
+
+const authStore = useAuthStore()
+
+const STATUSES = [
+  { value: 'AVAILABLE', label: '可接单', hint: '展示在达人列表前排' },
+  { value: 'BUSY', label: '忙碌中', hint: '仍可被指定，但老板会看到你在忙' },
+  { value: 'RESTING', label: '休息', hint: '不接受新的指定单' },
+]
+
+const profile = reactive({ work_status: 'AVAILABLE', gender: null, bio: '' })
+const products = ref([])
+const selected = ref(new Set())
+const saving = ref(false)
+const savingProducts = ref(false)
+const message = ref('')
+const error = ref('')
+
+const level = computed(() => authStore.user?.booster_level || 'NORMAL')
+const lockedFor = (product) => level.value !== 'ACE' && product.skus?.every?.((s) => s.required_level === 'ACE')
+
+function flash(text) {
+  message.value = text
+  setTimeout(() => { if (message.value === text) message.value = '' }, 2400)
+}
+
+async function saveProfile(patch = {}) {
+  Object.assign(profile, patch)
+  saving.value = true
+  error.value = ''
+  try {
+    await bossApi.updateMyBoosterProfile({ work_status: profile.work_status, gender: profile.gender || undefined, bio: profile.bio })
+    await authStore.fetchCurrentUser()
+    flash('资料已保存')
+  } catch (e) {
+    error.value = errorText(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+function toggle(id) {
+  const next = new Set(selected.value)
+  next.has(id) ? next.delete(id) : next.add(id)
+  selected.value = next
+}
+
+async function saveProducts() {
+  savingProducts.value = true
+  error.value = ''
+  try {
+    const data = await bossApi.setMyProducts([...selected.value])
+    selected.value = new Set(data.product_ids)
+    flash('可接服务已更新')
+  } catch (e) {
+    error.value = errorText(e)
+  } finally {
+    savingProducts.value = false
+  }
+}
+
+onMounted(async () => {
+  const user = authStore.user
+  if (user) {
+    profile.work_status = user.work_status || 'AVAILABLE'
+    profile.gender = user.gender
+    profile.bio = user.bio || ''
+  }
+  const [list, mine] = await Promise.all([bossApi.products({ page_size: 50 }), bossApi.myProducts()])
+  // 列表接口不含规格，逐个取详情拿到规格等级要求
+  products.value = await Promise.all(list.items.map((item) => bossApi.product(item.id)))
+  selected.value = new Set(mine.product_ids)
+})
+</script>
+
+<template>
+  <BossShell title="达人资料">
+    <div class="bx-container max-w-3xl pt-6 md:pt-12">
+      <div class="flex items-end justify-between gap-4">
+        <div>
+          <p class="bx-eyebrow">{{ LEVEL_LABEL[level] }}</p>
+          <h1 class="bx-display mt-2 text-5xl">达人资料</h1>
+        </div>
+        <router-link :to="{ name: 'boss-booster', params: { id: authStore.user?.id || 0 } }" class="bx-btn bx-btn-ghost bx-btn-sm">预览主页</router-link>
+      </div>
+
+      <p v-if="message" class="mt-4 text-sm" style="color: var(--bx-ok)" role="status">{{ message }}</p>
+      <p v-if="error" class="mt-4 text-sm" style="color: var(--bx-danger)" role="alert">{{ error }}</p>
+
+      <section class="panel mt-6">
+        <h2 class="font-semibold">接单状态</h2>
+        <div class="mt-4 grid gap-2 md:grid-cols-3">
+          <button
+            v-for="item in STATUSES"
+            :key="item.value"
+            type="button"
+            class="opt"
+            :class="{ 'opt--on': profile.work_status === item.value }"
+            :disabled="saving"
+            @click="saveProfile({ work_status: item.value })"
+          >
+            <span class="bx-status" :class="`bx-status-${item.value}`">{{ item.label }}</span>
+            <span class="mt-2 text-xs bx-faint">{{ item.hint }}</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="panel mt-3 space-y-4">
+        <h2 class="font-semibold">基本资料</h2>
+        <div class="flex gap-2">
+          <button type="button" class="bx-chip" :class="{ 'bx-chip-active': profile.gender === 'MALE' }" @click="profile.gender = 'MALE'">男</button>
+          <button type="button" class="bx-chip" :class="{ 'bx-chip-active': profile.gender === 'FEMALE' }" @click="profile.gender = 'FEMALE'">女</button>
+        </div>
+        <label class="block">
+          <span class="bx-field-label">简介</span>
+          <textarea v-model="profile.bio" class="bx-input min-h-[96px] resize-none" maxlength="500" placeholder="擅长的地图、打法、性格，老板在达人卡片上能看到" />
+        </label>
+        <button type="button" class="bx-btn bx-btn-primary" :disabled="saving" @click="saveProfile()">保存资料</button>
+      </section>
+
+      <section class="panel mt-3">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="font-semibold">可接的平台服务</h2>
+            <p class="mt-1 text-xs bx-faint">勾选后，这些服务的订单会出现在你的大厅，老板也能指定你下单</p>
+          </div>
+          <span class="bx-num text-sm bx-muted">{{ selected.size }} 项</span>
+        </div>
+        <ul class="mt-4 space-y-2">
+          <li v-for="product in products" :key="product.id">
+            <button
+              type="button"
+              class="pick"
+              :class="{ 'pick--on': selected.has(product.id) }"
+              :disabled="lockedFor(product)"
+              @click="toggle(product.id)"
+            >
+              <span class="check"><BxIcon v-if="selected.has(product.id)" name="check" :size="14" /></span>
+              <span class="min-w-0 flex-1 text-left">
+                <span class="block truncate font-medium">{{ product.title }}</span>
+                <span class="mt-0.5 block text-xs bx-faint">
+                  {{ product.skus.map((s) => `${s.name} ¥${formatMoney(s.price)}`).join(' · ') }}
+                  <template v-if="lockedFor(product)"> · 仅王牌打手可接</template>
+                </span>
+              </span>
+            </button>
+          </li>
+        </ul>
+        <button type="button" class="bx-btn bx-btn-primary mt-5" :disabled="savingProducts" @click="saveProducts">保存可接服务</button>
+      </section>
+    </div>
+  </BossShell>
+</template>
+
+<style scoped>
+.panel {
+  padding: 22px;
+  border-radius: 22px;
+  background: var(--bx-surface);
+  border: 1px solid var(--bx-line);
+}
+.opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 14px;
+  border-radius: 16px;
+  text-align: left;
+  border: 1px solid var(--bx-line-strong);
+}
+.opt--on { border-color: var(--bx-ink); }
+.pick {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--bx-line);
+  transition: border-color 0.2s;
+}
+.pick:disabled { opacity: 0.45; }
+.pick--on { border-color: var(--bx-accent); background: var(--bx-accent-soft); }
+.check {
+  display: inline-flex;
+  height: 20px;
+  width: 20px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--bx-line-strong);
+  color: #fff;
+}
+.pick--on .check { background: var(--bx-accent); border-color: transparent; }
+</style>

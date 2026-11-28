@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 
-from app.api.deps import CurrentUser, DatabaseSession
+from app.api.deps import CurrentUser, DatabaseSession, ensure_hall_access
 from app.schemas.hall import RecentClaimItem, RecentClaimsResponse
 from app.services.recent_claims_service import get_recent_claims_service
 
@@ -55,6 +55,7 @@ async def list_recent_claims(
     - page 与 offset 均可翻页：传 page 时 offset=(page-1)*limit
     - total 为今天的总接单数（不受 limit 影响），供区块头部计数
     """
+    ensure_hall_access(current_user)
     effective_offset = offset
     if page is not None:
         effective_offset = (page - 1) * limit

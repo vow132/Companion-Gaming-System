@@ -17,6 +17,7 @@ from starlette.requests import Request
 from app.core.post_commit import run_after_commit
 from app.models.notification import Notification, NotificationType, UserPreference
 from app.models.order import Order
+from app.models.product import BoosterProduct
 from app.models.publisher_blacklist import PublisherBlacklist
 from app.models.user import User, UserRole
 from app.schemas.notification import NotificationResponse
@@ -91,6 +92,9 @@ class NewOrderBroadcast:
     created_at: datetime
     order_card: dict | None
     exclude_user_id: int | None
+    # 平台商品单只通知勾选了该商品、等级满足规格的打手（老板端，2026-11-29）
+    product_id: int | None = None
+    requires_ace: bool = False
 
 
 async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
@@ -152,7 +156,8 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
             # 公开单再叠加「WS 在线 ∪ 近期轮询」候选集合；指定单只按
             # designated_booster_id 定位，不走候选集合（离线目标也要有通知行）。
             filters = [
-                User.role != UserRole.ADMIN,
+                # 老板端拆分后只有打手（BOOSTER）能接单，老板不收「新订单」通知。
+                User.role == UserRole.BOOSTER,
                 User.is_active.is_(True),
                 User.can_accept.is_(True),
                 ~exists(
@@ -166,6 +171,17 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
                 filters.append(User.id == job.designated_booster_id)
             else:
                 filters.append(User.id.in_(online_ids))
+                if job.product_id is not None:
+                    filters.append(
+                        exists(
+                            select(BoosterProduct.id).where(
+                                BoosterProduct.booster_id == User.id,
+                                BoosterProduct.product_id == job.product_id,
+                            )
+                        )
+                    )
+                    if job.requires_ace:
+                        filters.append(User.booster_level == "ACE")
 
             result = await db.execute(select(User.id).where(*filters))
             recipient_ids = [int(uid) for uid in result.scalars().all()]
@@ -430,6 +446,10 @@ async def notify_boosters_new_order(
         created_at=created_at,
         order_card=order_card,
         exclude_user_id=exclude_user_id,
+        product_id=getattr(order, "product_id", None),
+        requires_ace=(
+            ((getattr(order, "sku_snapshot", None) or {}).get("required_level")) == "ACE"
+        ),
     )
     # request 不再参与通知处理，保留参数只为兼容既有调用方。
     _ = request

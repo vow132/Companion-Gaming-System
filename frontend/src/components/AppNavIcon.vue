@@ -13,6 +13,12 @@ defineProps({
     <rect x="4" y="3.5" width="16" height="17" rx="3" />
     <path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4.5" />
   </svg>
+  <!-- 商城（老板端首页） -->
+  <svg v-else-if="name === 'market'" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M4 9.5 5.5 4.5h13L20 9.5" />
+    <path d="M4 9.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0" />
+    <path d="M5.5 11.5v8h13v-8M10 19.5v-4.5h4v4.5" />
+  </svg>
   <!-- 订单 -->
   <svg v-else-if="name === 'orders'" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M7 3.5h10a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H7A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5Z" />

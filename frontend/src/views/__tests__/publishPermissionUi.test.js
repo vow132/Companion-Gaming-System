@@ -171,9 +171,10 @@ describe('发单权限 UI 契约', () => {
     expect(routerSource).toMatch(/path: '\/publish-permission'/)
     expect(routerSource).toMatch(/name: 'publish-permission'/)
     expect(routerSource).toMatch(/component: \(\) => import\('@\/views\/PublishPermissionView\.vue'\)/)
-    expect(routerSource).toMatch(/meta: \{ title: '发单权限', requiresAuth: true \}/)
+    // 2026-11-29：允许附加 bossShell（老板访问时套老板端外壳）
+    expect(routerSource).toMatch(/meta: \{ title: '发单权限', requiresAuth: true(, bossShell: '[^']+')? \}/)
 
-    expect(routerSource).toMatch(/meta: \{ title: '发布订单', requiresAuth: true, requiresPublishPermission: true \}/)
+    expect(routerSource).toMatch(/meta: \{ title: '发布订单', requiresAuth: true, requiresPublishPermission: true(, bossShell: '[^']+')? \}/)
 
     // 冷加载分支必须把 requiresPublishPermission 放进阻塞等待名单
     expect(routerSource).toMatch(/to\.meta\.adminOnly \|\| to\.meta\.guest \|\| to\.meta\.requiresPublishPermission/)
@@ -252,7 +253,8 @@ describe('发单权限 UI 契约', () => {
     expect(createSource).toMatch(/<template v-if="hasPublishPermission">/)
     expect(createSource).toMatch(/<section v-else class="hero-panel[\s\S]{0,400}暂无发单权限/)
     expect(createSource).toMatch(/申请发单权限/)
-    expect(createSource).toMatch(/返回大厅/)
+    // 2026-11-29 老板端拆分：大厅只对打手开放，无权限卡片改为引导到「我的订单」
+    expect(createSource).toMatch(/查看我的订单/)
     expect(createSource).toMatch(/请联系管理员开通发单权限/)
   })
 

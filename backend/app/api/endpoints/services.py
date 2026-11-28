@@ -32,6 +32,12 @@ def _ensure_booster_user(current_user: User) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="管理员不发布打手服务",
         )
+    # 老板端拆分：只有打手能发布个人服务卡
+    if current_user.role != UserRole.BOOSTER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="只有打手可以发布服务卡，请先申请入驻",
+        )
 
 
 def _validate_service_type(game: Game, service_type: str) -> None:

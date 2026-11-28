@@ -236,7 +236,9 @@ async def test_accept_order(
 async def test_accept_order_non_booster(
     client: AsyncClient, registered_user: dict, admin_user: dict, make_captcha
 ):
-    """新权限模型：注册用户（USER 角色）无需打手身份即可抢单；管理员不能接单。"""
+    """老板端拆分（2026-11-29）：注册用户是老板（USER），不能抢单；升级为打手后可以。"""
+    from tests.conftest import promote_to_booster
+
     order = await _create_order(client, admin_user)
 
     # Register a second regular user
@@ -248,7 +250,13 @@ async def test_accept_order_non_booster(
     })
     regular = resp.json()
 
-    # 普通用户可直接抢单（人人皆打手）
+    resp = await client.put(
+        f"/orders/{order['id']}/accept",
+        headers=auth_header(regular),
+    )
+    assert resp.status_code == 403
+
+    await promote_to_booster(regular["user"]["id"])
     resp = await client.put(
         f"/orders/{order['id']}/accept",
         headers=auth_header(regular),
@@ -642,11 +650,11 @@ async def test_admin_create_order_notifies_active_non_admin_users(
     db_session,
     monkeypatch,
 ):
-    """发单给默认开启的非管理员发通知，尊重关闭偏好并排除发布者。"""
+    """发单给默认开启的打手发通知，尊重关闭偏好并排除发布者；老板（USER）不收新单通知。"""
     from sqlalchemy import select
 
     from app.models.notification import Notification, NotificationType, UserPreference
-    from app.models.user import User
+    from app.models.user import User, UserRole
 
     booster_result = await db_session.execute(
         select(User).where(User.email == "booster@example.com")
@@ -656,11 +664,13 @@ async def test_admin_create_order_notifies_active_non_admin_users(
         email="notification-opt-out@example.com",
         username="NotificationOptOut",
         hashed_password="not-used",
+        role=UserRole.BOOSTER,
     )
     inactive_user = User(
         email="inactive-notification@example.com",
         username="InactiveNotification",
         hashed_password="not-used",
+        role=UserRole.BOOSTER,
         is_active=False,
     )
     db_session.add_all([ordinary_opt_out, inactive_user])
@@ -699,9 +709,13 @@ async def test_admin_create_order_notifies_active_non_admin_users(
     assert resp.status_code == 201
     order = resp.json()
 
-    rows = await _wait_for_notification_rows(db_session, order["id"], 2)
+    rows = await _wait_for_notification_rows(db_session, order["id"], 1)
     recipient_ids = {row.user_id for row in rows}
-    assert recipient_ids == {booster_id, registered_user["user"]["id"]}
+    # 老板端拆分（2026-11-29）：registered_user 是老板，不收新单通知；
+    # opt_out 是打手但关闭了该类通知，同样不收
+    assert recipient_ids == {booster_id}
+    assert registered_user["user"]["id"] not in recipient_ids
+    assert opt_out_id not in recipient_ids
     assert inactive_id not in recipient_ids
     assert all(row.created_at is not None for row in rows)
     assert all(row.title == "新订单发布" for row in rows)
@@ -724,6 +738,7 @@ async def test_create_order_notifications_chunk_large_insert_batches(
             email=f"batch-recipient-{index}@example.com",
             username=f"BatchRecipient{index}",
             hashed_password="not-used",
+            role=UserRole.BOOSTER,
         )
         for index in range(501)
     ])
@@ -757,13 +772,16 @@ async def test_create_order_notifications_chunk_large_insert_batches(
     )
     assert resp.status_code == 201, resp.text
 
-    rows = await _wait_for_notification_rows(db_session, resp.json()["id"], 503)
+    # 501 个批量打手 + booster_user = 502 人（>500，仍需分两批写入）；
+    # registered_user 是老板（2026-11-29 拆分），不收新单通知
+    rows = await _wait_for_notification_rows(db_session, resp.json()["id"], 502)
     assert len(executed_inserts) == 2
     assert all(statement.table.name == "notifications" for statement in executed_inserts)
 
     notified_ids = {row.user_id for row in rows}
-    assert {booster_user["user"]["id"], registered_user["user"]["id"]} <= notified_ids
-    assert len(notified_ids) == 503
+    assert booster_user["user"]["id"] in notified_ids
+    assert registered_user["user"]["id"] not in notified_ids
+    assert len(notified_ids) == 502
 
 
 async def test_accept_quota_counts_claim_lifecycle_and_releases_slots(

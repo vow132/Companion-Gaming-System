@@ -1,0 +1,181 @@
+<script setup>
+/** 我的：账户卡（余额 / 充值）、订单入口、申请入驻 / 打手工作台、设置。 */
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+
+import BossShell from '@/components/boss/BossShell.vue'
+import BxIcon from '@/components/boss/BxIcon.vue'
+import { bossApi, formatMoney } from '@/api/boss'
+import { getUserRoleLabel } from '@/utils/order'
+import { useAuthStore } from '@/stores/auth'
+
+const router = useRouter()
+const authStore = useAuthStore()
+
+const wallet = ref(null)
+const counts = ref({ PENDING: 0, LOCKED: 0, DELIVERED: 0, COMPLETED: 0 })
+const application = ref(null)
+
+const user = computed(() => authStore.user)
+const ORDER_TABS = [
+  { key: 'PENDING', label: '待接单' },
+  { key: 'LOCKED', label: '进行中' },
+  { key: 'DELIVERED', label: '待确认' },
+  { key: 'COMPLETED', label: '已完成' },
+]
+const APP_STATUS = { NONE: '', PENDING: '审核中', APPROVED: '已通过', REJECTED: '未通过' }
+
+const links = computed(() => [
+  authStore.isBooster
+    ? { key: 'desk', label: '打手工作台', hint: '去大厅接单', icon: 'briefcase', to: { name: 'hall' } }
+    : { key: 'apply', label: '申请入驻', hint: APP_STATUS[application.value?.status] || '成为达人赚取收益', icon: 'spark', to: { name: 'boss-apply' } },
+  authStore.isBooster && { key: 'profile', label: '达人资料', hint: '接单状态与可接服务', icon: 'user', to: { name: 'booster-desk' } },
+  authStore.isAdmin && { key: 'admin', label: '管理后台', hint: '', icon: 'settings', to: { name: 'admin' } },
+  { key: 'custom', label: '自定义发单', hint: '发需求到大厅', icon: 'plus', to: { name: 'order-create' } },
+  { key: 'wallet', label: '我的钱包', hint: '充值与流水', icon: 'wallet', to: { name: 'wallet' } },
+  { key: 'rank', label: '排行榜', hint: '', icon: 'trophy', to: { name: 'boss-rank' } },
+  { key: 'settings', label: '设置', hint: '', icon: 'settings', to: { name: 'settings' } },
+].filter(Boolean))
+
+async function loadCounts() {
+  const results = await Promise.all(
+    ORDER_TABS.map((tab) => bossApi.myOrders({ status: tab.key, page_size: 1 }).then((r) => [tab.key, r.total]).catch(() => [tab.key, 0])),
+  )
+  counts.value = Object.fromEntries(results)
+}
+
+function logout() {
+  authStore.logout()
+  router.push({ name: 'home' })
+}
+
+onMounted(async () => {
+  if (!authStore.accessToken) return
+  wallet.value = await bossApi.wallet().catch(() => null)
+  loadCounts()
+  if (!authStore.isBooster && !authStore.isAdmin) {
+    application.value = await bossApi.boosterApplication().catch(() => null)
+  }
+})
+</script>
+
+<template>
+  <BossShell>
+    <div class="bx-container max-w-3xl pt-6 md:pt-12">
+      <!-- 未登录 -->
+      <section v-if="!authStore.accessToken" class="account">
+        <div class="account__glow" aria-hidden="true" />
+        <p class="relative bx-eyebrow">Welcome</p>
+        <h1 class="relative bx-display mt-2 text-5xl">登录后开始下单</h1>
+        <p class="relative mt-3 text-sm bx-muted">注册即为老板账号，余额托管，完成后结算。</p>
+        <div class="relative mt-6 flex gap-3">
+          <router-link :to="{ name: 'login', query: { redirect: '/me' } }" class="bx-btn bx-btn-primary">登录</router-link>
+          <router-link :to="{ name: 'register' }" class="bx-btn bx-btn-ghost">注册</router-link>
+        </div>
+      </section>
+
+      <template v-else>
+        <section class="account">
+          <div class="account__glow" aria-hidden="true" />
+          <div class="relative flex items-center gap-4">
+            <img v-if="user?.avatar_url" :src="user.avatar_url" class="h-16 w-16 rounded-2xl object-cover" alt="" />
+            <span v-else class="account__avatar">{{ (user?.username || '?').slice(0, 1) }}</span>
+            <div class="min-w-0">
+              <p class="truncate text-xl font-semibold">{{ user?.username }}</p>
+              <p class="mt-1 flex items-center gap-2 text-xs bx-muted">
+                <span class="bx-tag bx-tag-quiet">{{ getUserRoleLabel(user?.role) }}</span>
+                <span class="bx-num">ID {{ user?.id }}</span>
+              </p>
+            </div>
+          </div>
+          <div class="relative mt-8 flex items-end justify-between">
+            <div>
+              <p class="text-xs bx-faint">可用余额</p>
+              <p class="mt-1 flex items-baseline gap-1">
+                <span class="bx-display text-xl">¥</span>
+                <span class="bx-display text-5xl bx-num">{{ formatMoney(wallet?.available_balance ?? 0) }}</span>
+              </p>
+              <p v-if="Number(wallet?.frozen_balance) > 0" class="mt-1 text-xs bx-faint bx-num">托管中 ¥{{ formatMoney(wallet.frozen_balance) }}</p>
+            </div>
+            <router-link :to="{ name: 'wallet' }" class="bx-btn bx-btn-primary bx-btn-sm">充值</router-link>
+          </div>
+        </section>
+
+        <section class="mt-3 bx-card-flat p-5">
+          <div class="flex items-center justify-between">
+            <h2 class="font-semibold">我的订单</h2>
+            <router-link :to="{ name: 'boss-orders' }" class="flex items-center gap-1 text-sm bx-muted">全部 <BxIcon name="chevron" :size="14" /></router-link>
+          </div>
+          <div class="mt-4 grid grid-cols-4 text-center">
+            <router-link
+              v-for="tab in ORDER_TABS"
+              :key="tab.key"
+              :to="{ name: 'boss-orders', query: { status: tab.key } }"
+              class="rounded-xl py-2 transition-colors hover:bg-[color:var(--bx-surface-2)]"
+            >
+              <span class="bx-display block text-3xl bx-num">{{ counts[tab.key] }}</span>
+              <span class="mt-1 block text-xs bx-muted">{{ tab.label }}</span>
+            </router-link>
+          </div>
+        </section>
+
+        <ul class="mt-3 overflow-hidden bx-card-flat">
+          <li v-for="(link, index) in links" :key="link.key" :class="{ 'border-t bx-hairline': index > 0 }">
+            <router-link :to="link.to" class="flex items-center gap-4 px-5 py-4 transition-colors hover:bg-[color:var(--bx-surface-2)]">
+              <span class="icon"><BxIcon :name="link.icon" :size="18" /></span>
+              <span class="flex-1 font-medium">{{ link.label }}</span>
+              <span v-if="link.hint" class="text-xs bx-faint">{{ link.hint }}</span>
+              <BxIcon name="chevron" :size="16" class="bx-faint" />
+            </router-link>
+          </li>
+        </ul>
+
+        <button type="button" class="bx-btn bx-btn-ghost bx-btn-block mt-6" @click="logout">退出登录</button>
+      </template>
+    </div>
+  </BossShell>
+</template>
+
+<style scoped>
+.account {
+  position: relative;
+  overflow: hidden;
+  padding: 24px;
+  border-radius: 28px;
+  background: var(--bx-surface);
+  border: 1px solid var(--bx-line);
+}
+.account__glow {
+  position: absolute;
+  inset: -40% -20% auto auto;
+  width: 80%;
+  aspect-ratio: 1;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 40% 40%, rgb(var(--bx-accent-rgb) / 0.28), transparent 60%),
+    radial-gradient(circle at 70% 70%, rgba(106, 111, 240, 0.22), transparent 60%);
+  filter: blur(10px);
+}
+.account__avatar {
+  display: inline-flex;
+  height: 64px;
+  width: 64px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  font-family: var(--bx-font-display);
+  font-size: 32px;
+  background: var(--bx-surface-2);
+  box-shadow: inset 0 0 0 1px var(--bx-line-strong);
+}
+.icon {
+  display: inline-flex;
+  height: 36px;
+  width: 36px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--bx-surface-2);
+  box-shadow: inset 0 0 0 1px var(--bx-line);
+}
+</style>

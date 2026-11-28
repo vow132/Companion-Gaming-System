@@ -14,12 +14,17 @@
 跨单、跨账号、同一订单的旧码都不能复用。
 """
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.models.site_setting import SiteSetting
 from app.services import captcha_service, rate_limit_service
 from tests.conftest import auth_header
+
+# 本文件按「注册用户即可接单」的旧前提编写（测资金 / 状态流转，不测角色），
+# 2026-11-29 老板端拆分后显式保留该前提，见 conftest.registered_users_are_boosters
+pytestmark = pytest.mark.usefixtures("registered_users_are_boosters")
 
 
 async def _set_accept_captcha(db_session, enabled: bool) -> None:

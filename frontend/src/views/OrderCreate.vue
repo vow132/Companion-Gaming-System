@@ -851,7 +851,7 @@ onMounted(async () => {
           class="btn-primary min-h-[44px] !px-5"
         >申请发单权限</router-link>
         <p v-else class="message-warning !my-0 text-sm leading-6">未开启自助申请，请联系管理员开通发单权限。</p>
-        <router-link :to="{ name: 'home' }" class="btn-secondary min-h-[44px] !px-5">返回大厅</router-link>
+        <router-link :to="{ name: 'orders' }" class="btn-secondary min-h-[44px] !px-5">查看我的订单</router-link>
       </div>
     </section>
   </div>

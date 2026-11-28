@@ -5,10 +5,26 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+# 同一分支 / PR 的新提交会取消还在跑的旧流水线，避免排队
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "20"
+  # 后端测试 / 迁移共用的连接信息（与下方 MySQL 服务容器一致，仅 CI 使用）
+  DB_URL: mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting
+  SECRET_KEY: ci-test-secret-key
+  DEEPSEEK_API_KEY: ci-placeholder
+  MYSQL_ROOT_PASSWORD: rootpassword
 
 jobs:
-  backend:
-    name: Backend (pytest)
+  # ── 后端静态检查 + 迁移可回滚 ─────────────────────────────────────────
+  backend-checks:
+    name: Backend (lint + migrations)
     runs-on: ubuntu-latest
     services:
       mysql:
@@ -32,27 +48,70 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          pip install -r requirements-dev.txt
-      - name: Run migrations
-        env:
-          DB_URL: mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting
-          SECRET_KEY: ci-test-secret-key
-          DEEPSEEK_API_KEY: ci-placeholder
+        run: pip install -r requirements-dev.txt
+      # 只拦截会直接导致运行时错误的问题：语法错误、未定义名称等。
+      # 全量 ruff 规则目前仍有大量历史风格问题，不作为阻断条件。
+      - name: Lint (critical errors)
+        run: python -m ruff check app scripts --select E9,F63,F7,F82
+      - name: Migrations upgrade to head
         run: python -m alembic upgrade head
-      - name: Run tests
-        env:
-          DB_URL: mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting
-          SECRET_KEY: ci-test-secret-key
-          DEEPSEEK_API_KEY: ci-placeholder
-          MYSQL_ROOT_PASSWORD: rootpassword
-        run: python -m pytest tests/ -v
+      - name: Latest migration is reversible
+        run: |
+          python -m alembic downgrade -1
+          python -m alembic upgrade head
+      - name: App imports cleanly
+        run: python -c "import app.main"
 
+  # ── 后端测试：按文件轮转分成 4 片并行，每片独立 MySQL ─────────────────
+  backend-tests:
+    name: Backend tests (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: rootpassword
+          MYSQL_DATABASE: game_boosting
+          MYSQL_USER: boosting_user
+          MYSQL_PASSWORD: boosting_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Select test files for this shard
+        id: shard
+        run: |
+          files=$(ls tests/test_*.py | sort | awk -v n=4 -v s=${{ matrix.shard }} '(NR-1)%n==s-1' | tr '\n' ' ')
+          echo "Shard ${{ matrix.shard }}: $files"
+          echo "files=$files" >> "$GITHUB_OUTPUT"
+      # conftest 用 root + MYSQL_ROOT_PASSWORD 自动建 game_boosting_test 库并 create_all
+      - name: Run tests
+        run: python -m pytest ${{ steps.shard.outputs.files }} -q -p no:cacheprovider
+
+  # ── 前端：构建 + 单元测试 ─────────────────────────────────────────────
   frontend:
     name: Frontend (build + test)
     runs-on: ubuntu-latest
@@ -63,7 +122,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
@@ -73,16 +132,21 @@ jobs:
       - name: Test
         run: npm test
 
+  # ── main 分支全部通过后发布镜像到当前仓库所有者的 GHCR ─────────────────
   publish-images:
     name: Publish Docker images
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [backend, frontend]
+    needs: [backend-checks, backend-tests, frontend]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+
+      # GHCR 镜像名必须小写
+      - name: Resolve image namespace
+        run: echo "IMAGE_NS=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -101,9 +165,11 @@ jobs:
           file: ./backend/Dockerfile
           target: production
           push: true
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
           tags: |
-            ghcr.io/uskyu/game-boosting-platform-backend:latest
-            ghcr.io/uskyu/game-boosting-platform-backend:sha-${{ github.sha }}
+            ${{ env.IMAGE_NS }}/game-boosting-platform-backend:latest
+            ${{ env.IMAGE_NS }}/game-boosting-platform-backend:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -115,9 +181,11 @@ jobs:
           file: ./frontend/Dockerfile
           target: production
           push: true
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
           tags: |
-            ghcr.io/uskyu/game-boosting-platform-frontend:latest
-            ghcr.io/uskyu/game-boosting-platform-frontend:sha-${{ github.sha }}
+            ${{ env.IMAGE_NS }}/game-boosting-platform-frontend:latest
+            ${{ env.IMAGE_NS }}/game-boosting-platform-frontend:sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

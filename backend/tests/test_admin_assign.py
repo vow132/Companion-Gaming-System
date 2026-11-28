@@ -66,10 +66,11 @@ async def test_assign_order_locks_order(
 async def test_assign_regular_user_as_booster(
     client: AsyncClient, registered_user: dict, admin_user: dict, make_captcha
 ):
-    """Any registered non-admin user acts as a booster and can be assigned."""
+    """老板端拆分（2026-11-29）：老板（USER）不能被派单，升级为打手后可以。"""
+    from tests.conftest import promote_to_booster
+
     order = await _create_order(client, admin_user)
 
-    # A second regular user: serialized as BOOSTER (non-admin = booster)
     resp = await client.post("/auth/register", json={
         "email": "plain@example.com",
         "username": "PlainUser",
@@ -77,8 +78,16 @@ async def test_assign_regular_user_as_booster(
         **make_captcha(),
     })
     plain = resp.json()
-    assert plain["user"]["role"] == "BOOSTER"
+    assert plain["user"]["role"] == "USER"
 
+    resp = await client.put(
+        f"/admin/orders/{order['id']}/assign",
+        json={"booster_id": plain["user"]["id"]},
+        headers=auth_header(admin_user),
+    )
+    assert resp.status_code == 400
+
+    await promote_to_booster(plain["user"]["id"])
     resp = await client.put(
         f"/admin/orders/{order['id']}/assign",
         json={"booster_id": plain["user"]["id"]},

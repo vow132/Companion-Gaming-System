@@ -57,7 +57,8 @@ def _candidate_filters() -> tuple:
     """
     return (
         User.is_active.is_(True),
-        User.role != UserRole.ADMIN,
+        # 只有打手能被指定；老板（USER）不在候选里。
+        User.role == UserRole.BOOSTER,
     )
 
 

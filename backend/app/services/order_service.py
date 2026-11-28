@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import Text, and_, case, cast, exists, func, or_, select, update
+from sqlalchemy import Text, and_, case, cast, exists, func, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, joinedload, selectinload
@@ -37,9 +37,10 @@ from app.models.order import (
     PaymentStatus,
 )
 from app.models.order_after_sale import AfterSaleStatus, OrderAfterSale
+from app.models.product import BoosterLevel, BoosterProduct, ProductSku
 from app.models.order_cancel_request import OrderCancelRequest, OrderCancelRequestStatus
 from app.models.publisher_blacklist import PublisherBlacklist
-from app.models.user import User, UserRole
+from app.models.user import BOOSTER_ONLY_DETAIL, User, UserRole
 from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
 from app.schemas.booster_service import BoosterServiceOrderCreate
 from app.schemas.order import DesignatedBoosterBrief, OrderCreate, OrderUpdate
@@ -145,6 +146,7 @@ def build_hall_visibility_scope(user: User):
             Order.designated_booster_id.is_(None)
             | (Order.designated_booster_id == user.id)
         )
+        & _product_hall_scope(user)
     )
     my_claim_exists = exists(
         select(OrderClaim.id).where(
@@ -187,6 +189,35 @@ def build_public_hall_scope(user: User):
             Order.designated_booster_id.is_(None)
             | (Order.designated_booster_id == user.id)
         )
+        & _product_hall_scope(user)
+    )
+
+
+def _product_hall_scope(user: User):
+    """平台商品订单只对「勾选了该商品且等级满足规格」的打手可抢。
+
+    自定义发单 / 服务卡订单（product_id 为空）不受影响；指定给本人的商品单
+    在下单时已校验过资格，这里同样放行。管理员浏览大厅不做此限制。
+    """
+    if user.role == UserRole.ADMIN:
+        return true()
+    eligible = exists(
+        select(BoosterProduct.id).where(
+            BoosterProduct.booster_id == user.id,
+            BoosterProduct.product_id == Order.product_id,
+        )
+    )
+    if (user.booster_level or BoosterLevel.NORMAL.value) != BoosterLevel.ACE.value:
+        eligible = eligible & ~exists(
+            select(ProductSku.id).where(
+                ProductSku.id == Order.sku_id,
+                ProductSku.required_level == BoosterLevel.ACE.value,
+            )
+        )
+    return (
+        Order.product_id.is_(None)
+        | (Order.designated_booster_id == user.id)
+        | eligible
     )
 
 
@@ -323,6 +354,9 @@ class OrderService:
         self,
         order_data: OrderCreate,
         user: User,
+        *,
+        enforce_publish_permission: bool = True,
+        source_fields: dict[str, Any] | None = None,
     ) -> Order:
         """
         Create a new order for a user.
@@ -350,7 +384,9 @@ class OrderService:
         # 站点设置只读一次：既用于发单权限总开关，也用于后面的标题替换规则。
         setting = await get_or_create_site_setting(self._db)
         required = bool(setting.publish_permission_required)
-        if user.role != UserRole.ADMIN and not can_publish_effective(
+        # 老板购买平台商品（create_product_order）不走发单权限：那是买东西，
+        # 不是往大厅发自定义需求。
+        if enforce_publish_permission and user.role != UserRole.ADMIN and not can_publish_effective(
             user, required=required
         ):
             raise HTTPException(
@@ -424,6 +460,11 @@ class OrderService:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="不能指定管理员",
+                )
+            if designated_booster.role != UserRole.BOOSTER:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="只能指定打手",
                 )
             if not designated_booster.is_active:
                 raise HTTPException(
@@ -508,6 +549,9 @@ class OrderService:
             ),
             status=OrderStatus.PENDING,
         )
+        # 订单来源字段（平台商品 / 服务卡）：order_source、product_id、sku_id、sku_snapshot
+        for field_name, field_value in (source_fields or {}).items():
+            setattr(order, field_name, field_value)
 
         self._db.add(order)
         await self._db.flush()
@@ -532,12 +576,11 @@ class OrderService:
     ) -> Order:
         """
         Create a locked order directly from a service card.
+
+        老板端（2026-11-29）：老板和打手都能从服务卡下单。非管理员下单时
+        价格由服务端按服务卡单价计算（不信任客户端传入的 price），并从
+        余额托管扣款；管理员下单沿用原逻辑（可改价、不托管）。
         """
-        if current_user.role != UserRole.ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="只有管理员可以发布订单，普通用户和打手不能发单",
-            )
 
         if current_user.id == service.booster_id:
             raise HTTPException(
@@ -558,7 +601,7 @@ class OrderService:
             select(User).where(User.id == service.booster_id).with_for_update()
         )
         booster = booster_result.scalar_one_or_none()
-        if booster is None or not booster.is_active:
+        if booster is None or not booster.is_active or booster.role != UserRole.BOOSTER:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="该服务的代练已不可用",
@@ -594,10 +637,26 @@ class OrderService:
             requirements=self._extract_ai_detail_requirements(payload.ai_tags),
         )
 
-        price = payload.price
+        is_admin_buyer = current_user.role == UserRole.ADMIN
+        price = payload.price if is_admin_buyer else None
         if price is None:
-            estimated_hours = payload.estimated_hours or Decimal("1")
+            # 按单计价的服务卡固定 1 单；按小时计价按预估时长
+            estimated_hours = (
+                Decimal("1")
+                if service.price_unit == "ORDER"
+                else (payload.estimated_hours or Decimal("1"))
+            )
             price = (service.price_per_hour * estimated_hours).quantize(Decimal("0.01"))
+
+        buyer_wallet = None
+        if not is_admin_buyer:
+            wallet_service = get_wallet_service(self._db)
+            buyer_wallet = await wallet_service.get_or_create_wallet(current_user.id)
+            if _to_decimal(buyer_wallet.available_balance) < _to_decimal(price):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"余额不足以托管该订单（需 ¥{price}）",
+                )
 
         title_rules = await get_order_title_replacements(self._db)
         generated_title = (
@@ -634,10 +693,16 @@ class OrderService:
             max_claims=1,
             claimed_count=1,
             locked_at=datetime.now(timezone.utc),
+            order_source="SERVICE",
         )
 
         self._db.add(order)
         await self._db.flush()
+
+        if buyer_wallet is not None:
+            await wallet_service.hold_escrow(
+                buyer_wallet, amount=_to_decimal(price), order_id=order.id
+            )
 
         # Claim-level delivery requires every assigned booster to own a
         # claim row; service-card orders are single-claim by construction.
@@ -1481,13 +1546,19 @@ class OrderService:
         """
         Accept an order as a booster.
 
-        Any active non-admin account may accept orders. Admins manage orders
-        via the dedicated /admin/orders/{id}/intervene endpoint.
+        Only BOOSTER accounts may accept orders (老板 USER 需先申请入驻).
+        Admins manage orders via the dedicated /admin/orders/{id}/intervene
+        endpoint.
         """
         if booster.role == UserRole.ADMIN:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="管理员请通过管理端处理订单，不能作为打手接单",
+            )
+        if booster.role != UserRole.BOOSTER:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=BOOSTER_ONLY_DETAIL,
             )
 
         # 延迟导入，避免 service -> service 的模块级循环依赖（同其它方法）。
@@ -1591,6 +1662,15 @@ class OrderService:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="您已报名过该订单，无需重复报名",
+            )
+        # 平台商品订单：与大厅可见范围同口径（勾选了该商品、等级满足规格）。
+        product_eligible = await self._db.execute(
+            select(Order.id).where(Order.id == order_id, _product_hall_scope(booster))
+        )
+        if product_eligible.scalar_one_or_none() is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="你未开通该商品的接单资格或等级不满足规格要求",
             )
 
         # 每日接单量闸门：达到当前档位上限（北京时间每日 0 点刷新）即拒绝，
@@ -2336,6 +2416,11 @@ class OrderService:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="管理员账号不能作为打手接单",
+            )
+        if locked_booster.role != UserRole.BOOSTER:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="只能派给打手，老板账号需先升级为打手",
             )
         if not locked_booster.is_active:
             raise HTTPException(

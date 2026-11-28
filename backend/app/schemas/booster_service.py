@@ -5,7 +5,7 @@ Pydantic models for marketplace service cards.
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, field_serializer
 from app.schemas.serializers import serialize_datetime_utc
@@ -44,7 +44,9 @@ class BoosterServiceCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=150, description="服务标题")
     description: str | None = Field(default=None, max_length=2000, description="服务描述")
     service_type: str = Field(..., min_length=1, max_length=100, description="服务类型")
-    price_per_hour: Decimal = Field(..., gt=0, le=100000, description="每小时价格")
+    price_per_hour: Decimal = Field(..., gt=0, le=100000, description="单价（按 price_unit 计）")
+    price_unit: Literal["HOUR", "ORDER"] = Field(default="HOUR", description="计价单位：HOUR 按小时 / ORDER 按单")
+    cover_url: str | None = Field(default=None, max_length=500, description="封面图")
     tags: list[str] | None = Field(default=None, description="自定义标签")
 
     model_config = ConfigDict(extra="forbid")
@@ -80,6 +82,8 @@ class BoosterServiceUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     service_type: str | None = Field(default=None, min_length=1, max_length=100)
     price_per_hour: Decimal | None = Field(default=None, gt=0, le=100000)
+    price_unit: Literal["HOUR", "ORDER"] | None = None
+    cover_url: str | None = Field(default=None, max_length=500)
     tags: list[str] | None = None
     is_available: bool | None = None
 
@@ -162,7 +166,9 @@ class BoosterServiceResponse(BaseModel):
     title: str = Field(description="服务标题")
     description: str | None = Field(default=None, description="服务描述")
     service_type: str = Field(description="服务类型")
-    price_per_hour: Decimal = Field(description="每小时价格")
+    price_per_hour: Decimal = Field(description="单价")
+    price_unit: str = Field(default="HOUR", description="计价单位")
+    cover_url: str | None = None
     tags: list[str] | None = Field(default=None, description="服务标签")
     is_available: bool = Field(description="是否上架")
     order_count: int = Field(description="已完成订单数")

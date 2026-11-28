@@ -1,0 +1,160 @@
+<script setup>
+/** 达人列表：搜索昵称 / ID，按接单状态、等级、分类筛选。 */
+import { onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+
+import BossShell from '@/components/boss/BossShell.vue'
+import BoosterCard from '@/components/boss/BoosterCard.vue'
+import BxIcon from '@/components/boss/BxIcon.vue'
+import EmptyState from '@/components/boss/EmptyState.vue'
+import { bossApi } from '@/api/boss'
+
+const route = useRoute()
+const router = useRouter()
+
+const STATUSES = [
+  { value: '', label: '全部' },
+  { value: 'AVAILABLE', label: '可接单' },
+  { value: 'BUSY', label: '忙碌中' },
+  { value: 'RESTING', label: '已休息' },
+]
+const LEVELS = [
+  { value: '', label: '全部等级' },
+  { value: 'ACE', label: '王牌打手' },
+  { value: 'NORMAL', label: '普通打手' },
+]
+
+const categories = ref([])
+const boosters = ref([])
+const total = ref(0)
+const page = ref(1)
+const pages = ref(1)
+const loading = ref(true)
+
+const status = ref(route.query.status || '')
+const level = ref(route.query.level || '')
+const categoryId = ref(route.query.category ? Number(route.query.category) : null)
+const q = ref(route.query.q || '')
+
+async function load(reset = true) {
+  if (reset) page.value = 1
+  loading.value = reset
+  try {
+    const data = await bossApi.boosters({
+      work_status: status.value,
+      level: level.value,
+      category_id: categoryId.value,
+      q: q.value.trim(),
+      page: page.value,
+      page_size: 12,
+    })
+    boosters.value = reset ? data.items : [...boosters.value, ...data.items]
+    total.value = data.total
+    pages.value = data.pages
+  } finally {
+    loading.value = false
+  }
+}
+
+watch([status, level, categoryId], () => {
+  router.replace({
+    query: {
+      status: status.value || undefined,
+      level: level.value || undefined,
+      category: categoryId.value || undefined,
+      q: q.value.trim() || undefined,
+    },
+  })
+  load(true)
+})
+
+function more() {
+  page.value += 1
+  load(false)
+}
+
+onMounted(async () => {
+  categories.value = await bossApi.categories()
+  load(true)
+})
+</script>
+
+<template>
+  <BossShell title="达人">
+    <div class="bx-container pt-6 md:pt-12">
+      <header class="hidden md:flex md:items-end md:justify-between">
+        <div>
+          <p class="bx-eyebrow">Talent</p>
+          <h1 class="bx-display mt-2 text-6xl">达人</h1>
+        </div>
+        <p class="text-sm bx-muted bx-num">{{ total }} 位达人</p>
+      </header>
+
+      <form class="search md:mt-8" role="search" @submit.prevent="load(true)">
+        <BxIcon name="search" :size="18" class="bx-faint" />
+        <input v-model="q" type="search" class="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜索陪玩昵称 / ID" aria-label="搜索达人" />
+        <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
+      </form>
+
+      <div class="mt-4 space-y-2.5">
+        <div class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
+          <button
+            v-for="item in STATUSES"
+            :key="item.value"
+            type="button"
+            class="bx-chip"
+            :class="{ 'bx-chip-active': status === item.value }"
+            @click="status = item.value"
+          >{{ item.label }}</button>
+          <span class="mx-1 w-px shrink-0 self-stretch" style="background: var(--bx-line)" aria-hidden="true" />
+          <button
+            v-for="item in LEVELS"
+            :key="item.value"
+            type="button"
+            class="bx-chip"
+            :class="{ 'bx-chip-active': level === item.value }"
+            @click="level = item.value"
+          >{{ item.label }}</button>
+        </div>
+        <div v-if="categories.length" class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
+          <button type="button" class="bx-chip" :class="{ 'bx-chip-active': categoryId === null }" @click="categoryId = null">全部分类</button>
+          <button
+            v-for="category in categories"
+            :key="category.id"
+            type="button"
+            class="bx-chip"
+            :class="{ 'bx-chip-active': categoryId === category.id }"
+            @click="categoryId = category.id"
+          >{{ category.name }}</button>
+        </div>
+      </div>
+
+      <div v-if="loading" class="mt-6 grid gap-3 md:grid-cols-2 md:gap-4">
+        <div v-for="n in 4" :key="n" class="bx-skeleton h-56" />
+      </div>
+      <template v-else-if="boosters.length">
+        <div class="mt-6 grid gap-3 md:grid-cols-2 md:gap-4">
+          <BoosterCard v-for="booster in boosters" :key="booster.id" :booster="booster" />
+        </div>
+        <div v-if="page < pages" class="mt-8 flex justify-center">
+          <button type="button" class="bx-btn bx-btn-ghost" @click="more">加载更多</button>
+        </div>
+      </template>
+      <EmptyState v-else title="暂时没有符合条件的达人" hint="试试放宽筛选条件" />
+    </div>
+  </BossShell>
+</template>
+
+<style scoped>
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 6px 0 16px;
+  border-radius: 999px;
+  background: var(--bx-surface);
+  border: 1px solid var(--bx-line-strong);
+}
+.search:focus-within { border-color: var(--bx-accent); box-shadow: 0 0 0 4px var(--bx-accent-soft); }
+</style>
