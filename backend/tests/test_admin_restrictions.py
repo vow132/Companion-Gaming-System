@@ -1,8 +1,13 @@
 """用户发单/接单管控测试：can_publish / can_accept 与 is_active 解耦。"""
 
+import pytest
 from httpx import AsyncClient
 
 from tests.conftest import auth_header
+
+# 本文件按「注册用户即可接单」的旧前提编写（测资金 / 状态流转，不测角色），
+# 2026-11-29 老板端拆分后显式保留该前提，见 conftest.registered_users_are_boosters
+pytestmark = pytest.mark.usefixtures("registered_users_are_boosters")
 
 
 async def _create_order(client: AsyncClient, user_data: dict, price: str = "500.00") -> dict:
