@@ -25,7 +25,7 @@ from app.models.wallet import Wallet
 from app.schemas.serializers import serialize_datetime_utc
 from app.services import deposit_service
 from app.services.connection_manager import connection_manager
-from tests.conftest import auth_header
+from tests.conftest import auth_header, record_ws_notifications
 
 ORDER_CARD = {
     "id": 4242,
@@ -83,13 +83,7 @@ async def _seed(db_session, recipient_count: int = 3):
 
 
 def _record_ws_sends(monkeypatch) -> list[dict]:
-    recorded: list[dict] = []
-
-    async def _record(user_id: int, notification: dict) -> None:
-        recorded.append({"user_id": user_id, "payload": notification})
-
-    monkeypatch.setattr(connection_manager, "send_notification", _record)
-    return recorded
+    return record_ws_notifications(monkeypatch)
 
 
 def _set_online_users(monkeypatch, *user_ids: int) -> None:
@@ -325,15 +319,14 @@ async def test_ws_cards_grouped_by_tier_for_online_recipients(
     assert by_user[users[0].id] is by_user[users[4].id]
     assert by_user[users[0].id] is not by_user[users[1].id]
 
-    # 离线用户不写通知行、不推送 WS（大厅仍能看到订单）
+    # 公开单不再逐人写通知行；离线用户不推送 WS（通知中心里仍能看到广播）
     rows = list((await db_session.execute(
         select(Notification).where(
             Notification.ref_id == order.id,
             Notification.type == NotificationType.SYSTEM_ANNOUNCEMENT,
         )
     )).scalars().all())
-    assert len(rows) == 4
-    assert users[3].id not in {row.user_id for row in rows}
+    assert rows == []
     assert users[3].id not in by_user
 
 

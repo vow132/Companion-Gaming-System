@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 
 from app.api.notification_utils import notify_boosters_new_order
@@ -20,7 +21,7 @@ from app.models.order import Order
 from app.models.user import User, UserRole
 from app.services import active_user_registry
 from app.services.connection_manager import connection_manager
-from tests.conftest import auth_header
+from tests.conftest import record_ws_notifications, auth_header
 
 
 # ---------------------------------------------------------------------------
@@ -37,6 +38,7 @@ async def _recent(user_id: int, window: float | None = None) -> bool:
     return user_id in await active_user_registry.recent_user_ids(window)
 
 
+@pytest.mark.usefixtures("in_process_state")
 async def test_touch_records_user_and_recent_filters_by_window(monkeypatch):
     active_user_registry.reset()
     clock = [100.0]
@@ -51,6 +53,7 @@ async def test_touch_records_user_and_recent_filters_by_window(monkeypatch):
     assert await active_user_registry.recent_user_ids(120) == {101, 202}
 
 
+@pytest.mark.usefixtures("in_process_state")
 async def test_touch_prunes_entries_older_than_default_window(monkeypatch):
     active_user_registry.reset()
     clock = [100.0]
@@ -67,6 +70,7 @@ async def test_touch_prunes_entries_older_than_default_window(monkeypatch):
     assert await active_user_registry.recent_user_ids(1000) == {202}
 
 
+@pytest.mark.usefixtures("in_process_state")
 async def test_recent_user_ids_prunes_expired_entries(monkeypatch):
     active_user_registry.reset()
     clock = [100.0]
@@ -79,6 +83,7 @@ async def test_recent_user_ids_prunes_expired_entries(monkeypatch):
     assert active_user_registry._touch_times == {}
 
 
+@pytest.mark.usefixtures("in_process_state")
 async def test_reset_clears_registry(monkeypatch):
     active_user_registry.reset()
     await active_user_registry.touch(101)
@@ -136,13 +141,7 @@ async def _make_order(
 
 
 def _record_ws_sends(monkeypatch) -> list[dict[str, Any]]:
-    recorded: list[dict[str, Any]] = []
-
-    async def _record(user_id: int, notification: dict) -> None:
-        recorded.append({"user_id": user_id, "payload": notification})
-
-    monkeypatch.setattr(connection_manager, "send_notification", _record)
-    return recorded
+    return record_ws_notifications(monkeypatch)
 
 
 def _set_online_users(monkeypatch, *user_ids: int) -> None:
@@ -172,7 +171,7 @@ async def _notified_user_ids(db_session, order_id: int) -> list[int]:
 async def test_public_order_notifies_recent_poller_when_ws_reports_offline(
     db_session, monkeypatch
 ):
-    """手机 WS 半开被判离线：只要最近轮询过通知，仍应落一条通知行。"""
+    """手机 WS 半开被判离线：只要最近轮询过通知，仍应收到实时推送。"""
     publisher = await _make_user(
         db_session, name="aur-pub-publisher", role=UserRole.ADMIN
     )
@@ -190,12 +189,8 @@ async def test_public_order_notifies_recent_poller_when_ws_reports_offline(
     )
 
     assert count == 1
-    # 通知由后台独立 session 已提交；先结束本会话读事务再查询。
-    await db_session.commit()
-    notified = await _notified_user_ids(db_session, order.id)
-    assert notified == [poller.id]
-    assert never_polled.id not in notified
     assert [item["user_id"] for item in sent] == [poller.id]
+    assert never_polled.id not in {item["user_id"] for item in sent}
 
 
 async def test_designated_order_ignores_recent_pollers(db_session, monkeypatch):
@@ -251,17 +246,14 @@ async def test_registry_failure_falls_back_to_ws_online_users(
 
     monkeypatch.setattr(active_user_registry, "recent_user_ids", _boom)
     _set_online_users(monkeypatch, online_user.id)
-    _record_ws_sends(monkeypatch)
+    sent = _record_ws_sends(monkeypatch)
 
     count = await notify_boosters_new_order(
         db_session, order=order, exclude_user_id=publisher.id
     )
 
     assert count == 1
-    await db_session.commit()
-    notified = await _notified_user_ids(db_session, order.id)
-    assert notified == [online_user.id]
-    assert poller.id not in notified
+    assert [item["user_id"] for item in sent] == [online_user.id]
 
 
 # ---------------------------------------------------------------------------

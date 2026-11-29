@@ -48,9 +48,13 @@ async def list_notifications(
         page=page,
         page_size=page_size,
         unread_only=unread_only,
+        viewer=current_user,
     )
     return NotificationListResponse(
-        items=[NotificationResponse.model_validate(n) for n in items],
+        items=[
+            n if isinstance(n, NotificationResponse) else NotificationResponse.model_validate(n)
+            for n in items
+        ],
         total=total,
         unread_count=unread_count,
     )
@@ -64,7 +68,7 @@ async def get_unread_count(
     """获取未读通知数量（用于导航栏徽章）。"""
     await _touch_active_user(current_user.id)
     svc = get_notification_service(db)
-    count = await svc.get_unread_count(current_user.id)
+    count = await svc.get_unread_count(current_user.id, viewer=current_user)
     return NotificationUnreadCount(count=count)
 
 
@@ -76,7 +80,7 @@ async def mark_notification_read(
 ) -> NotificationResponse:
     """标记单条通知已读。"""
     svc = get_notification_service(db)
-    notification = await svc.mark_read(notification_id, current_user.id)
+    notification = await svc.mark_read(notification_id, current_user.id, viewer=current_user)
     if notification is None:
         from fastapi import HTTPException
 
@@ -85,6 +89,8 @@ async def mark_notification_read(
             detail="通知不存在",
         )
     await db.commit()
+    if isinstance(notification, NotificationResponse):
+        return notification
     return NotificationResponse.model_validate(notification)
 
 
@@ -95,7 +101,7 @@ async def mark_all_read(
 ) -> dict:
     """标记所有通知已读。"""
     svc = get_notification_service(db)
-    count = await svc.mark_all_read(current_user.id)
+    count = await svc.mark_all_read(current_user.id, viewer=current_user)
     await db.commit()
     return {"message": f"已标记 {count} 条通知为已读", "count": count}
 

@@ -35,6 +35,28 @@ engine: AsyncEngine = create_async_engine(
     },
 )
 
+# 可选只读副本（DB_READ_URL）：只给重聚合的只读查询用，见 app.api.deps.get_read_session
+read_engine: AsyncEngine | None = (
+    create_async_engine(
+        settings.DB_READ_URL,
+        echo=settings.DEBUG,
+        poolclass=AsyncAdaptedQueuePool,
+        pool_size=max(2, settings.DB_POOL_SIZE // 2),
+        max_overflow=settings.DB_MAX_OVERFLOW,
+        pool_timeout=settings.DB_POOL_TIMEOUT,
+        pool_recycle=settings.DB_POOL_RECYCLE,
+        pool_pre_ping=False,
+        connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT},
+    )
+    if (settings.DB_READ_URL or "").strip()
+    else None
+)
+read_session_factory: async_sessionmaker[AsyncSession] | None = (
+    async_sessionmaker(bind=read_engine, class_=AsyncSession, expire_on_commit=False, autoflush=False)
+    if read_engine is not None
+    else None
+)
+
 # Create async session factory
 async_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
     bind=engine,
@@ -87,3 +109,5 @@ async def close_db() -> None:
     Called during application shutdown for graceful cleanup.
     """
     await engine.dispose()
+    if read_engine is not None:
+        await read_engine.dispose()

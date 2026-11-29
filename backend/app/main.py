@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
@@ -27,6 +27,7 @@ from sqlalchemy.exc import (
 
 from app.api.router import api_router
 from app.core.config import settings
+from app.core.metrics import MetricsMiddleware, track_job
 from app.core.request_timing import RequestTimingMiddleware
 from app.db.session import async_session_factory, close_db, engine, init_db
 from app.middleware_uploads import UploadsStorageMiddleware
@@ -76,7 +77,8 @@ async def _db_backup_loop() -> None:
 
     while True:
         try:
-            await run_exclusive("db_backup", _locked_run)
+            async with track_job("db_backup_tick"):
+                await run_exclusive("db_backup", _locked_run)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -95,9 +97,10 @@ async def _payout_scan_loop() -> None:
     while True:
         await asyncio.sleep(PAYOUT_SCAN_INTERVAL_SECONDS)
         try:
-            _ran, settled_ids = await run_exclusive(
-                "payout_scan", scan_due_payouts_batched
-            )
+            async with track_job("payout_scan"):
+                _ran, settled_ids = await run_exclusive(
+                    "payout_scan", scan_due_payouts_batched
+                )
             if settled_ids:
                 logger.info(
                     "Payout delay scheduler settled %s claims", len(settled_ids)
@@ -145,7 +148,8 @@ async def _notification_cleanup_loop() -> None:
     while True:
         await asyncio.sleep(settings.NOTIFICATION_CLEANUP_INTERVAL_SECONDS)
         try:
-            await run_exclusive("notification_cleanup", _cleanup)
+            async with track_job("notification_cleanup"):
+                await run_exclusive("notification_cleanup", _cleanup)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -171,7 +175,8 @@ async def _recharge_sync_loop() -> None:
     while True:
         await asyncio.sleep(RECHARGE_SYNC_INTERVAL_SECONDS)
         try:
-            _ran, summary = await run_exclusive("recharge_sync", _sync)
+            async with track_job("recharge_sync"):
+                _ran, summary = await run_exclusive("recharge_sync", _sync)
             summary = summary or {}
             if summary.get("paid"):
                 logger.info(
@@ -403,6 +408,8 @@ class UploadCacheControlMiddleware:
 
 app.add_middleware(UploadCacheControlMiddleware)
 app.add_middleware(RequestTimingMiddleware)
+# 最外层：按路由模板统计请求数与耗时
+app.add_middleware(MetricsMiddleware)
 
 # Serve uploaded files in development/runtime container.
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_PATH)), name="uploads")
@@ -568,6 +575,15 @@ async def health_check() -> dict:
         "version": "1.0.0",
         "database": "ok",
     }
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics_endpoint() -> Response:
+    """Prometheus 抓取入口。只在容器网络内可达（nginx 不转发 /metrics）。"""
+    from app.core.metrics import render
+
+    body, content_type = render()
+    return Response(content=body, media_type=content_type)
 
 
 # Root endpoint

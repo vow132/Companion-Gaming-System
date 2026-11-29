@@ -66,6 +66,21 @@ async def cleanup_expired_notifications(
             break
         await asyncio.sleep(_BATCH_YIELD_SECONDS)
 
+    # 公开新单广播（一单一行）同样按保留期清理；已读记录随外键级联删除。
+    broadcast_statement = text(
+        "DELETE FROM order_broadcasts "
+        f"WHERE created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {int(retention_days)} DAY) "
+        f"LIMIT {batch_size}"
+    )
+    while True:
+        result = await session.execute(broadcast_statement)
+        await session.commit()
+        deleted = result.rowcount or 0
+        deleted_total += deleted
+        if deleted < batch_size:
+            break
+        await asyncio.sleep(_BATCH_YIELD_SECONDS)
+
     if deleted_total:
         logger.info(
             "Notification cleanup removed %s rows older than %s days",

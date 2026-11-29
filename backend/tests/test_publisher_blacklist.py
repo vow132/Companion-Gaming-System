@@ -29,7 +29,7 @@ from app.services.blacklist_service import (
 )
 from app.services import captcha_service
 from app.services.connection_manager import connection_manager
-from tests.conftest import auth_header, promote_to_booster
+from tests.conftest import new_order_viewers, auth_header, promote_to_booster
 
 PASSWORD = "BlacklistPass1"
 ITEM_KEYS = {"id", "blocked_user_id", "username", "avatar_url", "reason", "created_at"}
@@ -544,13 +544,12 @@ async def test_new_order_notifications_exclude_blacklisted(
     )
     assert count == 1  # 只有 allowed 收通知（发布人自己排除，blocked 被黑名单排除）
 
-    notifications = (
-        await db_session.execute(
-            select(Notification.user_id).where(Notification.ref_id == order.id)
-        )
-    ).scalars().all()
-    assert set(notifications) == {allowed["user"]["id"]}
-    assert blocked["user"]["id"] not in notifications
+    await db_session.commit()
+    users = [
+        await db_session.get(User, item["user"]["id"]) for item in (publisher, blocked, allowed)
+    ]
+    viewers = await new_order_viewers(db_session, users, order.id)
+    assert viewers == {allowed["user"]["id"]}
 
 
 async def test_blacklisted_user_still_visible_in_hall(

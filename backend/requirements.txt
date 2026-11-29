@@ -43,3 +43,6 @@ pywebpush==2.0.3
 
 # Shared state across workers/replicas (captcha, rate limit, presence, WS fanout)
 redis==5.2.1
+
+# Metrics (/metrics, multiprocess-aware)
+prometheus-client==0.21.1

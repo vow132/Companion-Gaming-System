@@ -120,6 +120,12 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
 
         cm = get_connection_manager()
 
+        # 公开单：只写一行广播（无论有没有在线打手，离线打手回来也能在通知
+        # 中心看到）；不再给每个在线打手各写一行通知。
+        broadcast = None
+        if job.designated_booster_id is None:
+            broadcast = await _create_public_broadcast(job, async_session_factory)
+
         online_ids: set[int] = set()
         if job.designated_booster_id is None:
             ws_online_ids = {int(uid) for uid in await cm.online_user_ids()}
@@ -323,7 +329,12 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
                 )
                 cards_by_user = None
 
-            # 每批 500 行多值 INSERT；失败只记日志，绝不抛回请求。
+            if broadcast is not None:
+                return await _push_public_broadcast(
+                    cm, job, broadcast, [row["user_id"] for row in values], cards_by_user, started
+                )
+
+            # 指定单：给目标写一行个人通知。失败只记日志，绝不抛回请求。
             try:
                 inserted_count = 0
                 for offset in range(0, len(values), 500):
@@ -422,6 +433,60 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
             exc_info=True,
         )
         return 0
+
+
+async def _create_public_broadcast(job: NewOrderBroadcast, session_factory):
+    from app.services import order_broadcast_service
+
+    async with session_factory() as db:
+        broadcast = await order_broadcast_service.create_broadcast(
+            db,
+            order_id=job.order_id,
+            publisher_id=job.publisher_id,
+            product_id=job.product_id,
+            requires_ace=job.requires_ace,
+            content=f"有新订单「{job.game_name}」发布，请前往抢单",
+            link=f"/orders/{job.order_id}",
+        )
+        await db.commit()
+        return broadcast
+
+
+async def _push_public_broadcast(
+    cm, job: NewOrderBroadcast, broadcast, recipient_ids: list[int], cards_by_user, started: float
+) -> int:
+    """同一条广播推给全部在线收件人：按卡片变体分组，每组只发布一次。"""
+    from app.services import order_broadcast_service
+
+    base = order_broadcast_service.to_response(
+        broadcast, user_id=0, is_read=False, read_at=None
+    ).model_dump(mode="json")
+    groups: dict[int, tuple[dict | None, list[int]]] = {}
+    for uid in recipient_ids:
+        card = job.order_card
+        if cards_by_user is not None:
+            card = cards_by_user.get(uid, job.order_card)
+        key = id(card)
+        groups.setdefault(key, (card, []))[1].append(uid)
+    for card, uids in groups.values():
+        payload = dict(base)
+        if card is not None:
+            payload["order_card"] = card
+        try:
+            await cm.send_to_users(uids, {"event": "notification", "data": payload})
+        except Exception:  # noqa: BLE001 - 推送尽力而为
+            logger.debug("WebSocket push failed during new-order broadcast", exc_info=True)
+    from app.core.metrics import BROADCAST_PUSHED
+
+    BROADCAST_PUSHED.inc(len(recipient_ids))
+    logger.info(
+        "New-order broadcast delivered order_id=%s broadcast_id=%s pushed=%s duration_ms=%.1f",
+        job.order_id,
+        broadcast.id,
+        len(recipient_ids),
+        (time.perf_counter() - started) * 1000,
+    )
+    return len(recipient_ids)
 
 
 async def notify_boosters_new_order(

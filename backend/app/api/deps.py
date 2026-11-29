@@ -297,3 +297,24 @@ CurrentVerifiedUser = Annotated[User, Depends(get_current_verified_user)]
 OptionalCurrentUser = Annotated[User | None, Depends(get_optional_current_user)]
 CurrentSessionId = Annotated[str | None, Depends(get_current_session_id)]
 DatabaseSession = Annotated[AsyncSession, Depends(get_async_session)]
+
+
+async def get_read_session(primary: DatabaseSession):
+    """只读重查询用的会话：配置了 DB_READ_URL 时走副本，否则复用本请求的主库会话。
+
+    只用于看板/分析/排行榜这类允许几秒复制延迟的只读接口；任何写入或
+    「写后立即读」的接口都必须用 DatabaseSession。
+    """
+    from app.db import session as session_module
+
+    if session_module.read_session_factory is None:
+        yield primary
+        return
+    async with session_module.read_session_factory() as session:
+        try:
+            yield session
+        finally:
+            await session.rollback()
+
+
+ReadDatabaseSession = Annotated[AsyncSession, Depends(get_read_session)]

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select, update
 
 from app.api.chat_utils import send_order_system_message
-from app.api.deps import DatabaseSession, get_current_admin
+from app.api.deps import DatabaseSession, ReadDatabaseSession, get_current_admin
 from app.api.notification_utils import notify_user
 from app.api.order_events import broadcast_order_state_changed
 from app.models.booster_service import BoosterService
@@ -636,7 +636,7 @@ async def adjust_wallet(
 
 @router.get("/dashboard/overview", response_model=OverviewStats, summary="数据看板概览")
 async def dashboard_overview(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> OverviewStats:
     """平台概览统计：用户数、订单数、收入等。"""
@@ -646,7 +646,7 @@ async def dashboard_overview(
 
 @router.get("/dashboard/order-trend", response_model=OrderTrendResponse, summary="订单趋势")
 async def dashboard_order_trend(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
     period: str = Query(default="day", pattern="^(day|week|month)$"),
     days: int = Query(default=30, ge=7, le=365),
@@ -662,7 +662,7 @@ async def dashboard_order_trend(
     summary="游戏分布",
 )
 async def dashboard_game_distribution(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> GameDistributionResponse:
     """各游戏订单数量和收入分布。"""
@@ -676,7 +676,7 @@ async def dashboard_game_distribution(
     summary="代练排行榜",
 )
 async def dashboard_booster_ranking(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
     limit: int = Query(default=20, ge=1, le=50),
 ) -> BoosterRankingResponse:
@@ -691,7 +691,7 @@ async def dashboard_booster_ranking(
     summary="用户增长",
 )
 async def dashboard_user_growth(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
     days: int = Query(default=30, ge=7, le=365),
 ) -> UserGrowthResponse:

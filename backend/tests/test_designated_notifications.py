@@ -20,6 +20,8 @@ from app.schemas.serializers import serialize_datetime_utc
 from app.services.connection_manager import connection_manager
 
 DESIGNATED_CONTENT = "有一张指定给你的新订单「{game_name}」，请前往接单"
+from tests.conftest import new_order_viewers, record_ws_notifications, visible_new_order_notification  # noqa: E402
+
 PUBLIC_CONTENT = "有新订单「{game_name}」发布，请前往抢单"
 
 
@@ -155,6 +157,7 @@ async def test_public_order_still_broadcasts_to_all_eligible_users(
         await _make_user(db_session, name=f"pub-recipient-{index}")
         for index in range(3)
     ]
+    offline = await _make_user(db_session, name="pub-offline")
     inactive = await _make_user(
         db_session, name="pub-inactive", is_active=False
     )
@@ -162,27 +165,30 @@ async def test_public_order_still_broadcasts_to_all_eligible_users(
     await db_session.commit()
 
     order = await _make_order(db_session, publisher.id)
-    recorded = _record_ws_sends(monkeypatch)
-    # 公开单只写在线用户：候选全部在线，验证资格过滤与扇出
+    recorded = record_ws_notifications(monkeypatch)
     _set_online_users(monkeypatch, *(user.id for user in recipients))
 
     count = await notify_boosters_new_order(db_session, order=order)
 
+    # 实时推送只发给在线且合格的打手
     assert count == 3
-    rows = await _notifications(db_session, order.id)
-    assert {row.user_id for row in rows} == {user.id for user in recipients}
-    for row in rows:
-        assert row.title == "新订单发布"
-        assert row.content == PUBLIC_CONTENT.format(game_name=order.game_name)
-    assert inactive.id not in {row.user_id for row in rows}
-    assert stopped.id not in {row.user_id for row in rows}
-
     assert {item["user_id"] for item in recorded} == {user.id for user in recipients}
     for item in recorded:
         assert item["payload"]["title"] == "新订单发布"
         assert item["payload"]["content"] == PUBLIC_CONTENT.format(
             game_name=order.game_name
         )
+        assert item["payload"]["id"] < 0  # 广播的虚拟通知 ID
+    # 公开单不再逐人写通知行：只有一行广播
+    assert await _notifications(db_session, order.id) == []
+    # 通知中心：合格打手（含离线的）都能看到，不合格的看不到
+    viewers = await new_order_viewers(
+        db_session, [*recipients, offline, inactive, stopped, publisher], order.id
+    )
+    assert viewers == {user.id for user in [*recipients, offline]}
+    item = await visible_new_order_notification(db_session, recipients[0], order.id)
+    assert item.content == PUBLIC_CONTENT.format(game_name=order.game_name)
+    assert item.is_read is False
 
 
 async def test_designated_target_with_preference_off_receives_nothing(

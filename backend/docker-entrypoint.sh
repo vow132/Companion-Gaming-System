@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 
+# Prometheus 多进程指标目录：每次启动清空，避免上次进程的残留计数
+if [ -n "${PROMETHEUS_MULTIPROC_DIR:-}" ]; then
+    rm -rf "${PROMETHEUS_MULTIPROC_DIR}"
+    mkdir -p "${PROMETHEUS_MULTIPROC_DIR}"
+fi
+
 echo "Running database migrations..."
 alembic upgrade head
 

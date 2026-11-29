@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     DB_POOL_RECYCLE: int = 1200
     DB_CONNECT_TIMEOUT: int = 5
     DB_HEALTH_TIMEOUT: int = 3
+    # 可选只读副本：配置后看板、发单分析、排行榜等重聚合查询走副本，
+    # 主库只承担交易写入。留空 = 全部走主库（无额外连接开销）。
+    DB_READ_URL: str = ""
     # mysqldump 可执行文件路径。生产镜像通过 apt 安装 default-mysql-client，
     # 命令就在 PATH 里；本地开发可指向具体的 mysqldump.exe 绝对路径。
     MYSQLDUMP_BIN: str = "mysqldump"
@@ -84,6 +87,8 @@ class Settings(BaseSettings):
     NOTIFICATION_RETENTION_DAYS: int = 2
     NOTIFICATION_CLEANUP_BATCH_SIZE: int = 2000
     NOTIFICATION_CLEANUP_INTERVAL_SECONDS: int = 6 * 3600
+    # 公开新单广播在通知中心里算「未读」的时长（分钟），超过即视为已读
+    NEW_ORDER_BROADCAST_UNREAD_MINUTES: int = 60
     # 普通通知保留：已读 90 天、最长 365 天（0 = 不按该规则清理）
     NOTIFICATION_READ_RETENTION_DAYS: int = 90
     NOTIFICATION_MAX_RETENTION_DAYS: int = 365

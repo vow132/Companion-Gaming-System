@@ -371,6 +371,9 @@ async def chat_websocket(websocket: WebSocket) -> None:
     # ── Phase 2: normal message loop ──
     connection_manager = get_connection_manager()
     await connection_manager.connect(current_user.id, websocket, session_id)
+    from app.core.metrics import WS_CONNECTIONS
+
+    WS_CONNECTIONS.inc()
     connected_at = time.monotonic()
     allowed_conversations: dict[int, float] = {}
     typing_sent_at: dict[int, float] = {}
@@ -482,6 +485,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 exclude_user_id=current_user.id,
             )
     finally:
+        WS_CONNECTIONS.dec()
         await connection_manager.disconnect(current_user.id, websocket)
         # 生命周期日志不含 token、消息内容或私人聊天数据；方便将来区分
         # 正常离开、服务端心跳超时、以及半开连接在 pong 写入时断开的场景。
