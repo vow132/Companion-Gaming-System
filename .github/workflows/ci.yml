@@ -24,6 +24,7 @@ jobs:
   backend-checks:
     name: Backend (lint + migrations)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       mysql:
         image: mysql:8.4
@@ -77,6 +78,7 @@ jobs:
   backend-tests:
     name: Backend tests (${{ matrix.state }}, shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -151,6 +153,7 @@ jobs:
   backend-image:
     name: Backend image (migrate + backup + restore)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       mysql:
         image: mysql:8.4
@@ -189,6 +192,7 @@ jobs:
   stack-e2e:
     name: Full stack e2e (compose)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Build images
@@ -242,6 +246,7 @@ jobs:
   frontend:
     name: Frontend (build + test)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -265,6 +270,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [backend-checks, backend-tests, backend-image, stack-e2e, frontend]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
