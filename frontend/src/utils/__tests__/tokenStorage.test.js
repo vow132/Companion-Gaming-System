@@ -1,0 +1,113 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+import {
+  __resetTokenSharingForTests,
+  borrowSessionTokens,
+  clearStoredTokens,
+  readStoredTokens,
+  startTokenSharing,
+  writeStoredTokens,
+} from '@/utils/tokenStorage'
+
+function memoryStorage() {
+  const map = new Map()
+  return {
+    map,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+    clear: () => map.clear(),
+  }
+}
+
+let local
+let session
+const otherTabs = []
+
+beforeEach(() => {
+  local = memoryStorage()
+  session = memoryStorage()
+  globalThis.localStorage = local
+  globalThis.sessionStorage = session
+  __resetTokenSharingForTests()
+})
+
+afterEach(() => {
+  while (otherTabs.length) otherTabs.pop().close()
+  __resetTokenSharingForTests()
+})
+
+describe('令牌存放位置跟随「N 天内免登录」', () => {
+  it('勾选时写 localStorage，未勾选时写本标签页 sessionStorage', () => {
+    writeStoredTokens('a1', 'r1', true)
+    expect(local.getItem('access_token')).toBe('a1')
+    expect(session.getItem('access_token')).toBeNull()
+    expect(readStoredTokens()).toEqual({ access: 'a1', refresh: 'r1', remember: true })
+
+    writeStoredTokens('a2', 'r2', false)
+    expect(local.getItem('access_token')).toBeNull()
+    expect(local.getItem('refresh_token')).toBeNull()
+    expect(session.getItem('access_token')).toBe('a2')
+    expect(readStoredTokens()).toEqual({ access: 'a2', refresh: 'r2', remember: false })
+  })
+
+  it('退出时两处都清空', () => {
+    writeStoredTokens('a', 'r', false)
+    local.setItem('access_token', 'stale')
+    clearStoredTokens()
+    expect(readStoredTokens()).toEqual({ access: null, refresh: null, remember: false })
+    expect(local.getItem('auth_session_tabs')).toBeNull()
+  })
+
+  it('存储不可用时不抛错', () => {
+    globalThis.sessionStorage = undefined
+    expect(() => writeStoredTokens('a', 'r', false)).not.toThrow()
+    expect(readStoredTokens().access).toBeNull()
+  })
+})
+
+describe('新标签页向已登录的标签页借令牌', () => {
+  it('从未以「不免登录」方式登录过：不等待、直接返回', async () => {
+    const started = Date.now()
+    expect(await borrowSessionTokens(1000)).toBeNull()
+    expect(Date.now() - started).toBeLessThan(50)
+  })
+
+  it('其他标签页应答时写入本标签页 sessionStorage', async () => {
+    local.setItem('auth_session_tabs', '1')
+    const tab = new BroadcastChannel('gbp-auth')
+    otherTabs.push(tab)
+    tab.onmessage = (event) => {
+      if (event.data?.type === 'request') tab.postMessage({ type: 'share', access: 'shared-a', refresh: 'shared-r' })
+    }
+    const tokens = await borrowSessionTokens(1000)
+    expect(tokens).toEqual({ access: 'shared-a', refresh: 'shared-r' })
+    expect(session.getItem('access_token')).toBe('shared-a')
+    expect(readStoredTokens().remember).toBe(false)
+  })
+
+  it('没有标签页应答（浏览器关过）：清掉提示位，下次不再等待', async () => {
+    local.setItem('auth_session_tabs', '1')
+    expect(await borrowSessionTokens(30)).toBeNull()
+    expect(local.getItem('auth_session_tabs')).toBeNull()
+  })
+
+  it('只借出 sessionStorage 里的令牌，免登录模式不应答', async () => {
+    const tab = new BroadcastChannel('gbp-auth')
+    otherTabs.push(tab)
+    const replies = []
+    tab.onmessage = (event) => replies.push(event.data)
+    const stop = startTokenSharing()
+
+    writeStoredTokens('remembered', 'r', true)
+    tab.postMessage({ type: 'request' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(replies).toEqual([])
+
+    writeStoredTokens('tab-a', 'tab-r', false)
+    tab.postMessage({ type: 'request' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(replies).toEqual([{ type: 'share', access: 'tab-a', refresh: 'tab-r' }])
+    stop()
+  })
+})

@@ -22,6 +22,7 @@ _TARGETS = (
     ("orders", "id", "game_password"),
     ("site_settings", "id", "cos_secret_id"),
     ("site_settings", "id", "cos_secret_key"),
+    ("site_settings", "id", "smtp_password"),
     ("payment_gateways", "id", "secret_key"),
     ("payment_settings", "id", "epay_key"),
 )

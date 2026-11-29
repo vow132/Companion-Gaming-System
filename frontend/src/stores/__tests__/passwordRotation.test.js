@@ -70,7 +70,8 @@ describe('改密码后本设备保持登录（令牌轮换）', () => {
   // 否则下一次请求立刻 401，用户"刚改完密码就被踢下线"。
   it('改密码成功后保存响应里的新令牌', async () => {
     const store = useAuthStore()
-    store.setTokens('old-access', 'old-refresh')
+    // 勾选「免登录」的设备：令牌在 localStorage，轮换后仍写回 localStorage
+    store.setTokens('old-access', 'old-refresh', true)
     apiPost.mockResolvedValueOnce(changePasswordResponse())
 
     const result = await store.changePassword('OldPass123', 'NewPass123')

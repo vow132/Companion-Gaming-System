@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import AuthShell from '@/components/auth/AuthShell.vue'
+import { useCountdown } from '@/composables/useCountdown'
 import { useAuthStore } from '@/stores/auth'
 import { useGamesStore } from '@/stores/games'
 import { useSiteStore } from '@/stores/site'
@@ -59,6 +60,25 @@ const backgroundUrl = ref(PAGE_BACKGROUNDS.register)
 const isLoading = computed(() => authStore.loading)
 // 后台「注册需要验证码」开关；默认开启，未拉到设置时按开启处理。
 const captchaEnabled = computed(() => siteStore.settings.registration_captcha_enabled !== false)
+// 邮箱验证码：后台开启且 SMTP 已测试成功时生效。图形验证码改为在
+// 「获取验证码」时校验，提交注册只看邮箱验证码。
+const emailCodeRequired = computed(() => siteStore.settings.register_email_code_required === true)
+const emailCode = ref('')
+const sendingCode = ref(false)
+const codeSentTo = ref('')
+const codeCountdown = useCountdown()
+const remember = ref(false)
+const rememberDays = computed(() => {
+  const days = Number(siteStore.settings.login_session_days)
+  return Number.isFinite(days) && days >= 1 ? Math.trunc(days) : 7
+})
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const canSendCode = computed(() => (
+  EMAIL_PATTERN.test(email.value.trim())
+  && (!captchaEnabled.value || captchaCode.value.trim() !== '')
+  && !codeCountdown.active.value
+  && !sendingCode.value
+))
 // 注册默认权限文案：同时考虑发单/接单两个新用户默认开关，
 // 关闭发单时再按自助申请开关引导自助申请或联系管理员。
 const defaultMeta = computed(() => {
@@ -107,7 +127,9 @@ const isFormValid = computed(() => {
     username.value.trim() !== '' &&
     isPasswordStrong(password.value) &&
     password.value === confirmPassword.value &&
-    (!captchaEnabled.value || captchaCode.value.trim() !== '')
+    (emailCodeRequired.value
+      ? /^\d{6}$/.test(emailCode.value.trim())
+      : (!captchaEnabled.value || captchaCode.value.trim() !== ''))
   )
 })
 
@@ -131,9 +153,37 @@ async function refreshCaptcha() {
 }
 
 function isCaptchaError(result) {
-  if (!captchaEnabled.value) return false
+  if (!captchaEnabled.value || emailCodeRequired.value) return false
   if (result.status === 400) return true
   return /验证码/.test(result.error || '')
+}
+
+async function sendEmailCode() {
+  if (!canSendCode.value) {
+    if (!EMAIL_PATTERN.test(email.value.trim())) errorMessage.value = '请先填写正确的邮箱'
+    else if (captchaEnabled.value && !captchaCode.value.trim()) errorMessage.value = '请先输入图形验证码'
+    return
+  }
+  sendingCode.value = true
+  errorMessage.value = ''
+  const result = await authStore.sendRegisterCode(
+    email.value.trim(),
+    captchaEnabled.value ? captchaId.value : '',
+    captchaEnabled.value ? captchaCode.value.trim() : '',
+  )
+  sendingCode.value = false
+  // 图形验证码一次性：无论成功与否都换一张（重发时需要新的）
+  if (captchaEnabled.value) {
+    captchaCode.value = ''
+    refreshCaptcha()
+  }
+  if (result.success) {
+    codeSentTo.value = result.maskedEmail
+    codeCountdown.start(result.resendAfter)
+    return
+  }
+  if (result.retryAfter) codeCountdown.start(result.retryAfter)
+  errorMessage.value = result.error
 }
 
 async function handleRegister() {
@@ -144,7 +194,14 @@ async function handleRegister() {
 
   errorMessage.value = ''
 
-  const result = await authStore.register(email.value, username.value, password.value, captchaId.value, captchaCode.value.trim())
+  const result = await authStore.register(
+    email.value,
+    username.value,
+    password.value,
+    emailCodeRequired.value ? '' : captchaId.value,
+    emailCodeRequired.value ? '' : captchaCode.value.trim(),
+    { emailCode: emailCodeRequired.value ? emailCode.value : '', remember: remember.value },
+  )
   if (result.success) {
     router.push('/')
     return
@@ -265,7 +322,7 @@ onMounted(async () => {
         </div>
 
         <div v-if="captchaEnabled" class="min-w-0">
-          <label for="register-captcha" class="label">验证码</label>
+          <label for="register-captcha" class="label">{{ emailCodeRequired ? '图形验证码' : '验证码' }}</label>
           <div class="flex min-w-0 items-stretch gap-3">
             <input
               id="register-captcha"
@@ -274,8 +331,8 @@ onMounted(async () => {
               class="input min-w-0 flex-1"
               placeholder="输入图中字符"
               maxlength="6"
-              autocomplete="one-time-code"
-              required
+              autocomplete="off"
+              :required="!emailCodeRequired"
             />
             <button
               type="button"
@@ -294,7 +351,47 @@ onMounted(async () => {
               <span v-else>点击重试</span>
             </button>
           </div>
+          <p v-if="emailCodeRequired" class="helper-text">输入图形验证码后获取邮箱验证码。</p>
         </div>
+
+        <div v-if="emailCodeRequired" class="min-w-0" data-testid="register-email-code">
+          <label for="register-email-code" class="label">邮箱验证码</label>
+          <div class="flex min-w-0 items-stretch gap-3">
+            <input
+              id="register-email-code"
+              v-model="emailCode"
+              type="text"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              maxlength="6"
+              class="input min-w-0 flex-1 tracking-[0.3em]"
+              placeholder="6 位数字"
+              autocomplete="one-time-code"
+              required
+            />
+            <button
+              type="button"
+              class="btn-secondary shrink-0 whitespace-nowrap px-4"
+              :disabled="!canSendCode"
+              @click="sendEmailCode"
+            >
+              <template v-if="sendingCode">发送中...</template>
+              <template v-else-if="codeCountdown.active.value">重新获取 ({{ codeCountdown.remaining.value }}s)</template>
+              <template v-else>{{ codeSentTo ? '重新获取' : '获取验证码' }}</template>
+            </button>
+          </div>
+          <p v-if="codeSentTo" class="helper-text">验证码已发送到 {{ codeSentTo }}，10 分钟内有效；没收到请检查垃圾邮件箱。</p>
+        </div>
+
+        <label class="flex cursor-pointer select-none items-center gap-2 text-sm text-ink-2">
+          <input
+            id="register-remember"
+            v-model="remember"
+            type="checkbox"
+            class="h-4 w-4 rounded border-line-1"
+          />
+          <span>{{ rememberDays }} 天内免登录</span>
+        </label>
 
         <button
           type="submit"

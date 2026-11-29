@@ -215,12 +215,25 @@ jobs:
               text = pattern.sub(f"{key}={value}", text, count=1) if pattern.search(text) else text + f"\n{key}={value}\n"
           open(".env", "w", encoding="utf-8").write(text)
           PY
-          printf 'services:\n  backend:\n    pull_policy: never\n  frontend:\n    pull_policy: never\n' > docker-compose.override.yml
+          # Mailpit：真实 SMTP 收信端，端到端跑邮箱验证码注册 / 登录
+          cat > docker-compose.override.yml <<'YML'
+          services:
+            backend:
+              pull_policy: never
+            frontend:
+              pull_policy: never
+            mailpit:
+              image: axllent/mailpit:v1.21
+              ports:
+                - "127.0.0.1:8025:8025"
+              networks:
+                - game-boosting-network
+          YML
           docker compose up -d --wait --wait-timeout 300
       - name: Run end-to-end checks
         run: |
           pip install httpx==0.28.1 websockets==17.4
-          python scripts/e2e_stack.py
+          E2E_MAILPIT=http://127.0.0.1:8025 python scripts/e2e_stack.py
       - name: Stack logs on failure
         if: failure()
         run: docker compose logs --no-color | tail -300

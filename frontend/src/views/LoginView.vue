@@ -3,8 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AuthShell from '@/components/auth/AuthShell.vue'
+import { useCountdown } from '@/composables/useCountdown'
 import { useAuthStore } from '@/stores/auth'
 import { useGamesStore } from '@/stores/games'
+import { useSiteStore } from '@/stores/site'
 import { PAGE_BACKGROUNDS } from '@/data/gameImages'
 import { loginNoticeForReason, normalizeLogoutReason } from '@/utils/authReason'
 import { getGamePlatformLabel, getGameServiceTypes, resolveGameVisual } from '@/utils/gameCatalog'
@@ -13,6 +15,7 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 const gamesStore = useGamesStore()
+const siteStore = useSiteStore()
 
 const copy = {
   title: '\u8d26\u6237\u5165\u53e3',
@@ -45,8 +48,23 @@ const backgroundUrl = ref(PAGE_BACKGROUNDS.login)
 const spotlightTitle = ref(copy.currentZone)
 const spotlightMeta = ref(copy.currentZoneMeta)
 
+// 「N 天内免登录」：不勾选时关掉浏览器即退出（服务端会话最多 24 小时）
+const remember = ref(false)
+const rememberDays = computed(() => {
+  const days = Number(siteStore.settings.login_session_days)
+  return Number.isFinite(days) && days >= 1 ? Math.trunc(days) : 7
+})
+
+// 第二步：后台开启登录邮箱验证时，密码正确后输入发到账号邮箱的验证码
+const challenge = ref(null) // { token, maskedEmail, remember }
+const code = ref('')
+const resendCountdown = useCountdown()
+const resending = ref(false)
+const infoMessage = ref('')
+
 const isLoading = computed(() => authStore.loading)
 const isFormValid = computed(() => email.value.trim() !== '' && password.value.trim() !== '')
+const isCodeValid = computed(() => /^\d{6}$/.test(code.value.trim()))
 
 // 被服务端踢下线时解释为什么突然回到登录页。原因可能是设备超限、改密码、
 // 管理员重置、账号停用、刷新令牌自然过期或普通会话失效，统一由
@@ -64,18 +82,78 @@ async function handleLogin() {
   }
 
   errorMessage.value = ''
+  infoMessage.value = ''
 
-  const result = await authStore.login(email.value, password.value)
+  const result = await authStore.login(email.value, password.value, { remember: remember.value })
+  if (result.success && result.verificationRequired) {
+    challenge.value = {
+      token: result.challengeToken,
+      maskedEmail: result.maskedEmail,
+      remember: result.remember,
+    }
+    code.value = ''
+    resendCountdown.start(result.resendAfter)
+    return
+  }
   if (result.success) {
-    // 重新登录成功后清掉失效提示，避免下次再进登录页时重复显示
-    authStore.clearLogoutReason()
-    // 没有指定回跳时：打手进大厅，管理员和老板进首页
-    const redirect = route.query.redirect || (authStore.isBooster ? '/hall' : '/')
-    router.push(redirect)
+    finishLogin()
     return
   }
 
   errorMessage.value = result.error
+}
+
+function finishLogin() {
+  // 重新登录成功后清掉失效提示，避免下次再进登录页时重复显示
+  authStore.clearLogoutReason()
+  // 没有指定回跳时：打手进大厅，管理员和老板进首页
+  const redirect = route.query.redirect || (authStore.isBooster ? '/hall' : '/')
+  router.push(redirect)
+}
+
+async function handleVerify() {
+  if (!challenge.value || !isCodeValid.value) {
+    errorMessage.value = '请输入 6 位邮箱验证码'
+    return
+  }
+  errorMessage.value = ''
+  const result = await authStore.verifyLogin(challenge.value.token, code.value, {
+    remember: challenge.value.remember,
+  })
+  if (result.success) {
+    finishLogin()
+    return
+  }
+  if (result.code === 'login_challenge_expired') {
+    backToPassword()
+  } else {
+    code.value = ''
+  }
+  errorMessage.value = result.error
+}
+
+async function handleResend() {
+  if (!challenge.value || resendCountdown.active.value || resending.value) return
+  resending.value = true
+  errorMessage.value = ''
+  infoMessage.value = ''
+  const result = await authStore.resendLoginCode(challenge.value.token)
+  resending.value = false
+  if (result.success) {
+    infoMessage.value = `验证码已重新发送到 ${result.maskedEmail}`
+    resendCountdown.start(result.resendAfter)
+    return
+  }
+  if (result.retryAfter) resendCountdown.start(result.retryAfter)
+  if (result.code === 'login_challenge_expired') backToPassword()
+  errorMessage.value = result.error
+}
+
+function backToPassword() {
+  challenge.value = null
+  code.value = ''
+  infoMessage.value = ''
+  resendCountdown.stop()
 }
 
 function togglePassword() {
@@ -83,6 +161,8 @@ function togglePassword() {
 }
 
 onMounted(async () => {
+  // 「N 天内免登录」的天数跟随后台设置
+  siteStore.fetchSettings().catch(() => {})
   await gamesStore.ensureCatalog()
 
   // 默认展示三角洲行动（有本地素材的旗舰游戏）；缺图阶段保留 fallback 到 randomGame。
@@ -115,7 +195,50 @@ onMounted(async () => {
         {{ errorMessage }}
       </div>
 
-      <form class="space-y-5" @submit.prevent="handleLogin">
+      <div v-if="infoMessage" class="message-info">
+        {{ infoMessage }}
+      </div>
+
+      <form v-if="challenge" class="space-y-5" data-testid="login-code-step" @submit.prevent="handleVerify">
+        <p class="text-sm text-ink-2">
+          为保障账号安全，验证码已发送到 <span class="font-medium text-ink-1">{{ challenge.maskedEmail }}</span>，10 分钟内有效。
+        </p>
+        <div>
+          <label for="login-code" class="label">邮箱验证码</label>
+          <div class="flex min-w-0 items-stretch gap-3">
+            <input
+              id="login-code"
+              v-model="code"
+              type="text"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              maxlength="6"
+              class="input min-w-0 flex-1 tracking-[0.3em]"
+              placeholder="6 位数字"
+              autocomplete="one-time-code"
+              required
+            />
+            <button
+              type="button"
+              class="btn-secondary shrink-0 whitespace-nowrap px-4"
+              :disabled="resendCountdown.active.value || resending"
+              @click="handleResend"
+            >
+              {{ resendCountdown.active.value ? `重新发送 (${resendCountdown.remaining.value}s)` : '重新发送' }}
+            </button>
+          </div>
+          <p class="helper-text">没收到？请检查垃圾邮件箱。</p>
+        </div>
+
+        <button type="submit" :disabled="isLoading || !isCodeValid" class="btn-primary w-full py-3">
+          {{ isLoading ? copy.entering : '验证并登录' }}
+        </button>
+        <button type="button" class="btn-ghost w-full py-2 text-sm" @click="backToPassword">
+          返回修改账号
+        </button>
+      </form>
+
+      <form v-else class="space-y-5" @submit.prevent="handleLogin">
         <div>
           <label for="email" class="label">{{ copy.email }}</label>
           <input
@@ -150,6 +273,17 @@ onMounted(async () => {
             required
           />
         </div>
+
+        <label class="flex cursor-pointer select-none items-center gap-2 text-sm text-ink-2">
+          <input
+            id="login-remember"
+            v-model="remember"
+            type="checkbox"
+            class="h-4 w-4 rounded border-line-1"
+          />
+          <span>{{ rememberDays }} 天内免登录</span>
+          <span class="text-xs text-ink-3">（公共电脑请勿勾选）</span>
+        </label>
 
         <button
           type="submit"

@@ -4,6 +4,7 @@ Pydantic models for user-related API request/response validation.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 
@@ -62,6 +63,17 @@ class UserRegister(BaseModel):
         description="客户端设备标识（同一浏览器复用，用于同时在线设备上限）",
     )
 
+    email_code: str | None = Field(
+        default=None,
+        max_length=10,
+        description="邮箱验证码（后台开启注册邮箱验证时必填）",
+    )
+
+    remember_device: bool = Field(
+        default=False,
+        description="N 天内免登录；false 时会话最多 24 小时",
+    )
+
     @field_validator("username")
     @classmethod
     def validate_username(cls, v: str) -> str:
@@ -104,6 +116,45 @@ class UserLogin(BaseModel):
         max_length=64,
         description="客户端设备标识（同一浏览器复用，用于同时在线设备上限）",
     )
+
+    remember_device: bool = Field(
+        default=False,
+        description="N 天内免登录；false 时会话最多 24 小时",
+    )
+
+
+class LoginChallengeResponse(BaseModel):
+    """密码正确、但需要邮箱验证码时的登录响应（此时还没有签发令牌）。"""
+
+    verification_required: Literal[True] = True
+    challenge_token: str = Field(description="登录挑战令牌，提交验证码时带回")
+    masked_email: str = Field(description="打码后的收件邮箱")
+    resend_after: int = Field(description="多少秒后可以重发")
+    expires_in: int = Field(description="挑战令牌有效期(秒)")
+
+
+class LoginVerifyRequest(BaseModel):
+    challenge_token: str = Field(..., min_length=1, max_length=2048)
+    code: str = Field(..., min_length=1, max_length=10, description="邮箱验证码")
+    device_id: str | None = Field(default=None, max_length=64)
+
+
+class LoginResendRequest(BaseModel):
+    challenge_token: str = Field(..., min_length=1, max_length=2048)
+
+
+class EmailCodeRequest(BaseModel):
+    """注册前获取邮箱验证码。"""
+
+    email: EmailStr
+    captcha_id: str | None = Field(default=None, max_length=64)
+    captcha_code: str | None = Field(default=None, max_length=10)
+
+
+class EmailCodeSentResponse(BaseModel):
+    masked_email: str
+    resend_after: int = Field(description="多少秒后可以重发")
+    expires_in: int = Field(description="验证码有效期(秒)")
 
 
 class UserUpdate(BaseModel):

@@ -290,6 +290,10 @@ router.beforeEach(async (to, from, next) => {
   setDocTitle()
   siteStore.fetchSettings().then(setDocTitle)
 
+  // 新标签页：向以「未勾选免登录」方式登录的其他标签页借令牌（有令牌或
+  // 从未这样登录过时立即返回，否则最多等约 300ms，每个页面只做一次）
+  await authStore.hydrateFromOtherTabs()
+
   // 记录本次导航内是否已经强制刷新过 /auth/me：冷加载分支刚拉过时，
   // 发单权限判定直接复用，避免同一导航重复请求。
   let userRefreshedForNavigation = false

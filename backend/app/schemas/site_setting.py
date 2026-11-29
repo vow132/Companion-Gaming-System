@@ -160,8 +160,12 @@ class SiteSettingResponse(BaseModel):
     registration_captcha_enabled: bool = True
     accept_captcha_enabled: bool = False
     max_online_devices: int = 2
-    # 登录保持天数（公开可读：登录/注册页可据此提示会话有效期）
+    # 登录保持天数（公开可读：登录页「N 天内免登录」据此显示天数）
     login_session_days: int = 7
+    # 邮箱验证码是否实际生效（公开可读：注册/登录页据此渲染验证码步骤）。
+    # 开关打开且 SMTP 已测试发信成功才为 true；SMTP 账号等配置不在这里返回。
+    register_email_code_required: bool = False
+    login_email_code_required: bool = False
     order_title_replacements: list[OrderTitleReplacementRule] = Field(
         default_factory=list,
         description="订单标题关键词替换规则（NULL 时返回默认规则）",

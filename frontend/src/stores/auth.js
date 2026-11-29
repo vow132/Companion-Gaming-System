@@ -8,6 +8,12 @@ import { ref, computed } from 'vue'
 import api, { refreshAccessToken } from '@/utils/api'
 import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
 import { beginSessionRotation, resetSessionRotation } from '@/utils/sessionRotation'
+import {
+  borrowSessionTokens,
+  clearStoredTokens,
+  readStoredTokens,
+  writeStoredTokens,
+} from '@/utils/tokenStorage'
 
 const DEVICE_ID_STORAGE_KEY = 'device_id'
 
@@ -42,8 +48,12 @@ export const useAuthStore = defineStore('auth', () => {
   // State
   const user = ref(null)
   const deviceId = ref(readOrCreateDeviceId())
-  const accessToken = ref(localStorage.getItem('access_token') || null)
-  const refreshToken = ref(localStorage.getItem('refresh_token') || null)
+  // 令牌位置由「N 天内免登录」决定（localStorage / 本标签页 sessionStorage），
+  // 见 utils/tokenStorage.js
+  const storedTokens = readStoredTokens()
+  const accessToken = ref(storedTokens.access)
+  const refreshToken = ref(storedTokens.refresh)
+  const rememberDevice = ref(storedTokens.remember)
   const loading = ref(false)
   const error = ref(null)
   // Monotonic session generation invalidates in-flight requests when the
@@ -87,18 +97,57 @@ export const useAuthStore = defineStore('auth', () => {
   // Actions
   let authRequestSeq = 0
 
-  function setTokens(access, refresh) {
+  // remember 省略时沿用当前存放位置（刷新令牌、改密码只换令牌不换位置）
+  function setTokens(access, refresh, remember) {
+    if (typeof remember === 'boolean') rememberDevice.value = remember
     accessToken.value = access
     refreshToken.value = refresh
-    localStorage.setItem('access_token', access)
-    localStorage.setItem('refresh_token', refresh)
+    writeStoredTokens(access, refresh, rememberDevice.value)
   }
 
   function clearTokens() {
     accessToken.value = null
     refreshToken.value = null
-    localStorage.removeItem('access_token')
-    localStorage.removeItem('refresh_token')
+    clearStoredTokens()
+  }
+
+  // 新标签页：其他标签页以「未勾选免登录」登录时，向它借一份令牌。
+  // 只在本标签页没有任何令牌时等待（最多约 300ms），同一页面只做一次。
+  let hydratePromise = null
+  function hydrateFromOtherTabs() {
+    if (accessToken.value || refreshToken.value) return Promise.resolve(false)
+    if (!hydratePromise) {
+      hydratePromise = borrowSessionTokens()
+        .then((tokens) => {
+          if (!tokens || accessToken.value || refreshToken.value) return false
+          rememberDevice.value = false
+          accessToken.value = tokens.access
+          refreshToken.value = tokens.refresh
+          return true
+        })
+        .catch(() => false)
+    }
+    return hydratePromise
+  }
+
+  function applyTokenResponse(data, remember) {
+    const { access_token, refresh_token, user: userData } = data
+    setTokens(access_token, refresh_token, remember)
+    setUser(userData)
+  }
+
+  function errorResult(err) {
+    const detail = err?.original?.response?.data?.detail ?? err?.response?.data?.detail
+    const retryAfter = Number(
+      (detail && typeof detail === 'object' ? detail.retry_after : null) ?? err?.retryAfter,
+    )
+    return {
+      success: false,
+      error: err?.message || '请求失败',
+      status: err?.status,
+      code: detail && typeof detail === 'object' ? detail.code || null : null,
+      retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+    }
   }
 
   function setUser(userData) {
@@ -119,10 +168,11 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function register(email, username, password, captchaId, captchaCode) {
+  async function register(email, username, password, captchaId, captchaCode, options = {}) {
+    const { emailCode = '', remember = false } = options
     loading.value = true
     error.value = null
-    
+
     try {
       // 注册验证码关闭时后端不要求这两个字段：只在拿到验证码时提交，
       // 避免把空串当成一次无效的验证码校验。
@@ -131,47 +181,105 @@ export const useAuthStore = defineStore('auth', () => {
         username,
         password,
         device_id: deviceId.value,
+        remember_device: !!remember,
       }
       if (captchaId) payload.captcha_id = captchaId
       if (captchaCode) payload.captcha_code = captchaCode
+      if (emailCode) payload.email_code = String(emailCode).trim()
 
       const response = await api.post('/auth/register', payload)
-      
-      const { access_token, refresh_token, user: userData } = response.data
-      setTokens(access_token, refresh_token)
-      setUser(userData)
-      
+      applyTokenResponse(response.data, !!remember)
       return { success: true }
     } catch (err) {
       error.value = err.message
-      return { success: false, error: err.message, status: err.status }
+      return errorResult(err)
     } finally {
       loading.value = false
     }
   }
 
-  async function login(email, password) {
+  // 注册前获取邮箱验证码（后台开启图形验证码时先校验图形码）
+  async function sendRegisterCode(email, captchaId, captchaCode) {
+    try {
+      const payload = { email }
+      if (captchaId) payload.captcha_id = captchaId
+      if (captchaCode) payload.captcha_code = captchaCode
+      const response = await api.post('/auth/email-code', payload)
+      return {
+        success: true,
+        maskedEmail: response.data.masked_email,
+        resendAfter: Number(response.data.resend_after) || 60,
+      }
+    } catch (err) {
+      return errorResult(err)
+    }
+  }
+
+  // 登录：后台开启登录邮箱验证时，密码正确后返回 verificationRequired，
+  // 页面再收集验证码调用 verifyLogin（remember 由挑战令牌带到服务端）。
+  async function login(email, password, options = {}) {
+    const remember = !!options.remember
     loading.value = true
     error.value = null
-    
+
     try {
       const response = await api.post('/auth/login', {
         email,
         password,
         // 后端按 device_id 复用同一浏览器的会话，并据此执行同时在线设备上限
         device_id: deviceId.value,
+        remember_device: remember,
       })
-      
-      const { access_token, refresh_token, user: userData } = response.data
-      setTokens(access_token, refresh_token)
-      setUser(userData)
-      
+      if (response.data?.verification_required) {
+        return {
+          success: true,
+          verificationRequired: true,
+          challengeToken: response.data.challenge_token,
+          maskedEmail: response.data.masked_email,
+          resendAfter: Number(response.data.resend_after) || 60,
+          remember,
+        }
+      }
+      applyTokenResponse(response.data, remember)
       return { success: true }
     } catch (err) {
       error.value = err.message
-      return { success: false, error: err.message }
+      return errorResult(err)
     } finally {
       loading.value = false
+    }
+  }
+
+  async function verifyLogin(challengeToken, code, options = {}) {
+    const remember = !!options.remember
+    loading.value = true
+    error.value = null
+    try {
+      const response = await api.post('/auth/login/verify', {
+        challenge_token: challengeToken,
+        code: String(code || '').trim(),
+        device_id: deviceId.value,
+      })
+      applyTokenResponse(response.data, remember)
+      return { success: true }
+    } catch (err) {
+      error.value = err.message
+      return errorResult(err)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function resendLoginCode(challengeToken) {
+    try {
+      const response = await api.post('/auth/login/resend', { challenge_token: challengeToken })
+      return {
+        success: true,
+        maskedEmail: response.data.masked_email,
+        resendAfter: Number(response.data.resend_after) || 60,
+      }
+    } catch (err) {
+      return errorResult(err)
     }
   }
 
@@ -331,6 +439,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Initialize - try to fetch user if token exists
   async function initialize() {
+    await hydrateFromOtherTabs()
     if (accessToken.value) {
       await fetchCurrentUser()
       return
@@ -357,6 +466,7 @@ export const useAuthStore = defineStore('auth', () => {
     deviceId,
     accessToken,
     refreshToken,
+    rememberDevice,
     loading,
     error,
     sessionGeneration,
@@ -374,8 +484,12 @@ export const useAuthStore = defineStore('auth', () => {
     clearTokens,
     setUser,
     fetchCaptcha,
+    hydrateFromOtherTabs,
     register,
+    sendRegisterCode,
     login,
+    verifyLogin,
+    resendLoginCode,
     fetchCurrentUser,
     updateProfile,
     changePassword,

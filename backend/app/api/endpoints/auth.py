@@ -10,10 +10,22 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentSessionId, CurrentUser, DatabaseSession
+from app.api.rate_limit import enforce_key_limit
 from app.core.client_ip import client_ip_from_request
 from app.core.post_commit import run_after_commit
+from app.core.security import (
+    LOGIN_CHALLENGE_TTL,
+    create_login_challenge,
+    token_session_version,
+    verify_token,
+)
 from app.models.user import User
 from app.schemas.user import (
+    EmailCodeRequest,
+    EmailCodeSentResponse,
+    LoginChallengeResponse,
+    LoginResendRequest,
+    LoginVerifyRequest,
     MessageResponse,
     PasswordChange,
     TokenRefresh,
@@ -23,17 +35,22 @@ from app.schemas.user import (
     UserResponse,
     UserUpdate,
 )
-from app.services import captcha_service, user_session_service
+from app.services import captcha_service, email_code_service, user_session_service
 from app.services.connection_manager import get_connection_manager
+from app.services.mail_service import mask_email
 from app.services.publish_permission_service import can_publish_effective
 from app.services.site_setting_service import (
     get_login_session_days,
     get_or_create_site_setting,
-    normalize_login_session_days,
 )
 from app.services.user_service import get_user_service
 
 router = APIRouter(prefix="/auth", tags=["认证"])
+
+# 撞库防护（次数, 窗口秒）：按 IP 放宽到 60 次/分钟，同一网吧/工作室共用出口
+# IP 的打手集中上线不会被误伤；按账号 30 次/15 分钟，换 IP 也挡得住。
+LOGIN_IP_LIMIT = (60, 60)
+LOGIN_ACCOUNT_LIMIT = (30, 900)
 
 
 async def _user_response(db: AsyncSession, user: User) -> UserResponse:
@@ -76,6 +93,64 @@ async def _close_revoked_sessions(
         await run_after_commit(
             lambda s=sid: manager.close_session(user_id, s, code, reason)
         )
+
+
+async def _issue_session_tokens(
+    db: AsyncSession,
+    request: Request,
+    user: User,
+    *,
+    device_id: str | None,
+    remember: bool,
+) -> TokenResponse:
+    """建立设备会话并签发令牌（注册、登录、登录验证码三处共用）。
+
+    超过同时在线设备上限时淘汰最早登录的设备；refresh 令牌与会话同时到期
+    （勾选免登录 = 后台「登录保持天数」，否则 24 小时）。
+    """
+    session, revoked_sids = await user_session_service.start_session(
+        db,
+        user,
+        device_id=device_id,
+        user_agent=request.headers.get("user-agent"),
+        ip_address=client_ip_from_request(request),
+        remember=remember,
+    )
+    await _close_revoked_sessions(user.id, revoked_sids)
+    tokens = get_user_service(db).create_tokens(
+        user, session.sid, refresh_expires_at=session.expires_at
+    )
+    return TokenResponse(
+        access_token=tokens["access_token"],
+        refresh_token=tokens["refresh_token"],
+        token_type=tokens["token_type"],
+        expires_in=tokens["expires_in"],
+        user=await _user_response(db, user),
+    )
+
+
+def _challenge_expired() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail={"code": "login_challenge_expired", "message": "登录验证已超时，请重新登录"},
+    )
+
+
+async def _load_challenge(db: AsyncSession, token: str) -> tuple[User, dict]:
+    """解析登录挑战令牌；过期、伪造、账号状态变化（停用/改密码）一律要求重新登录。"""
+    payload = verify_token(token, token_type="login_challenge")
+    if payload is None or not payload.get("cid"):
+        raise _challenge_expired()
+    try:
+        user_id = int(payload.get("sub"))
+    except (TypeError, ValueError) as err:
+        raise _challenge_expired() from err
+    user = await get_user_service(db).get_user_by_id(user_id)
+    if user is None or token_session_version(payload) != user.token_version:
+        raise _challenge_expired()
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账户已被禁用")
+    return user, payload
 
 
 @router.get(
@@ -155,10 +230,17 @@ async def register(
     - Public registration always creates a USER account
     """
     user_service = get_user_service(db)
-
-    # 注册验证码是否开启由后台控制；关闭时不校验、请求可不带验证码字段
     setting = await get_or_create_site_setting(db)
-    if setting.registration_captcha_enabled:
+
+    email_verified = False
+    if setting.register_email_code_required:
+        # 邮箱验证码已经替代图形验证码（图形码在获取邮箱验证码时校验过）
+        await email_code_service.verify(
+            db, email=user_data.email, purpose="register", code=user_data.email_code
+        )
+        email_verified = True
+    elif setting.registration_captcha_enabled:
+        # 注册验证码是否开启由后台控制；关闭时不校验、请求可不带验证码字段
         if not await captcha_service.averify(
             user_data.captcha_id, user_data.captcha_code, "register"
         ):
@@ -168,88 +250,185 @@ async def register(
             )
 
     # Register user. 发单/接单默认权限由站点设置决定，客户端不能自选。
+    # 后续任何一步失败都会整体回滚，邮箱验证码也随之恢复可用。
     user = await user_service.register_user(
         user_data,
         can_publish=setting.registration_default_can_publish,
         can_accept=setting.registration_default_can_accept,
     )
+    if email_verified:
+        user.is_verified = True
+        await db.flush()
 
-    # 建立设备会话；超过同时在线设备上限时淘汰最早登录的设备
-    session, revoked_sids = await user_session_service.start_session(
+    return await _issue_session_tokens(
         db,
+        request,
         user,
         device_id=user_data.device_id,
-        user_agent=request.headers.get("user-agent"),
-        ip_address=client_ip_from_request(request),
-    )
-    await _close_revoked_sessions(user.id, revoked_sids)
-
-    # Create tokens；注册流程已读取过站点设置，直接复用，避免多查一次
-    tokens = user_service.create_tokens(
-        user,
-        session.sid,
-        refresh_expires_days=normalize_login_session_days(
-            setting.login_session_days
-        ),
+        remember=user_data.remember_device,
     )
 
-    return TokenResponse(
-        access_token=tokens["access_token"],
-        refresh_token=tokens["refresh_token"],
-        token_type=tokens["token_type"],
-        expires_in=tokens["expires_in"],
-        user=await _user_response(db, user),
+
+@router.post(
+    "/email-code",
+    response_model=EmailCodeSentResponse,
+    summary="获取注册邮箱验证码",
+    description="后台开启注册邮箱验证时使用；开启了图形验证码则先校验图形验证码",
+)
+async def send_register_email_code(
+    payload: EmailCodeRequest,
+    db: DatabaseSession,
+    request: Request,
+) -> EmailCodeSentResponse:
+    setting = await get_or_create_site_setting(db)
+    if not setting.register_email_code_required:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="注册无需邮箱验证码"
+        )
+    ip = client_ip_from_request(request)
+    await enforce_key_limit(
+        f"email_code:register:ip:{ip}", 20, 3600, code="email_code_rate_limited"
+    )
+    if setting.registration_captcha_enabled and not await captcha_service.averify(
+        payload.captcha_id, payload.captcha_code, "register"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "captcha_invalid", "message": "图形验证码错误或已过期"},
+        )
+    email = str(payload.email)
+    if await get_user_service(db).get_user_by_email(email) is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该邮箱已注册")
+    await email_code_service.issue_and_send(
+        db, setting, email=email, purpose="register", ip_address=ip
+    )
+    return EmailCodeSentResponse(
+        masked_email=mask_email(email_code_service.normalize_email(email)),
+        resend_after=email_code_service.RESEND_INTERVAL_SECONDS,
+        expires_in=int(email_code_service.CODE_TTL.total_seconds()),
     )
 
 
 @router.post(
     "/login",
-    response_model=TokenResponse,
+    response_model=TokenResponse | LoginChallengeResponse,
     summary="用户登录",
-    description="使用邮箱和密码登录，返回JWT令牌",
+    description=(
+        "使用邮箱和密码登录。后台开启登录邮箱验证时，密码正确后返回"
+        " verification_required=true 与挑战令牌，并向账号邮箱发送验证码，"
+        "再调用 /auth/login/verify 换取令牌"
+    ),
 )
 async def login(
     credentials: UserLogin,
     db: DatabaseSession,
     request: Request,
-) -> TokenResponse:
-    """
-    Authenticate user and return JWT tokens.
-
-    - **email**: Registered email address
-    - **password**: Account password
-    """
-    user_service = get_user_service(db)
-
-    # Authenticate user
-    user = await user_service.authenticate_user(
+) -> TokenResponse | LoginChallengeResponse:
+    ip = client_ip_from_request(request)
+    await enforce_key_limit(f"login:ip:{ip}", *LOGIN_IP_LIMIT, code="login_rate_limited")
+    await enforce_key_limit(
+        f"login:email:{email_code_service.normalize_email(credentials.email)}",
+        *LOGIN_ACCOUNT_LIMIT,
+        code="login_rate_limited",
+    )
+    user = await get_user_service(db).authenticate_user(
         email=credentials.email,
         password=credentials.password,
     )
 
-    # 建立设备会话；超过同时在线设备上限时淘汰最早登录的设备
-    session, revoked_sids = await user_session_service.start_session(
+    setting = await get_or_create_site_setting(db)
+    if not setting.login_email_code_required:
+        return await _issue_session_tokens(
+            db,
+            request,
+            user,
+            device_id=credentials.device_id,
+            remember=credentials.remember_device,
+        )
+
+    # 需要邮箱验证码：60 秒内刚发过就复用那封邮件（重复点登录不会卡住）
+    recent = await email_code_service.recent_login_challenge(db, user.email)
+    if recent is not None:
+        challenge_id, resend_after = recent
+    else:
+        challenge_id = None
+        resend_after = email_code_service.RESEND_INTERVAL_SECONDS
+    token, challenge_id = create_login_challenge(
+        user.id,
+        remember=credentials.remember_device,
+        session_version=user.token_version,
+        challenge_id=challenge_id,
+    )
+    if recent is None:
+        await email_code_service.issue_and_send(
+            db, setting, email=user.email, purpose="login", ip_address=ip,
+            challenge_id=challenge_id,
+        )
+    return LoginChallengeResponse(
+        challenge_token=token,
+        masked_email=mask_email(user.email),
+        resend_after=resend_after,
+        expires_in=int(LOGIN_CHALLENGE_TTL.total_seconds()),
+    )
+
+
+@router.post(
+    "/login/verify",
+    response_model=TokenResponse,
+    summary="提交登录邮箱验证码",
+)
+async def login_verify(
+    payload: LoginVerifyRequest,
+    db: DatabaseSession,
+    request: Request,
+) -> TokenResponse:
+    ip = client_ip_from_request(request)
+    await enforce_key_limit(f"login_verify:ip:{ip}", 30, 60, code="login_rate_limited")
+    user, claims = await _load_challenge(db, payload.challenge_token)
+    await email_code_service.verify(
         db,
-        user,
-        device_id=credentials.device_id,
-        user_agent=request.headers.get("user-agent"),
-        ip_address=client_ip_from_request(request),
+        email=user.email,
+        purpose="login",
+        code=payload.code,
+        challenge_id=str(claims["cid"]),
     )
-    await _close_revoked_sessions(user.id, revoked_sids)
-
-    # Create tokens：按后台当前「登录保持天数」签发
-    tokens = user_service.create_tokens(
+    if not user.is_verified:
+        # 收到了发往账号邮箱的验证码 = 邮箱真实可用
+        user.is_verified = True
+        await db.flush()
+    return await _issue_session_tokens(
+        db,
+        request,
         user,
-        session.sid,
-        refresh_expires_days=await get_login_session_days(db),
+        device_id=payload.device_id,
+        remember=bool(claims.get("rem")),
     )
 
-    return TokenResponse(
-        access_token=tokens["access_token"],
-        refresh_token=tokens["refresh_token"],
-        token_type=tokens["token_type"],
-        expires_in=tokens["expires_in"],
-        user=await _user_response(db, user),
+
+@router.post(
+    "/login/resend",
+    response_model=EmailCodeSentResponse,
+    summary="重发登录邮箱验证码",
+)
+async def login_resend(
+    payload: LoginResendRequest,
+    db: DatabaseSession,
+    request: Request,
+) -> EmailCodeSentResponse:
+    ip = client_ip_from_request(request)
+    await enforce_key_limit(f"login_resend:ip:{ip}", 10, 600, code="email_code_rate_limited")
+    user, claims = await _load_challenge(db, payload.challenge_token)
+    setting = await get_or_create_site_setting(db)
+    if not setting.login_email_code_required:
+        raise _challenge_expired()
+    await email_code_service.issue_and_send(
+        db, setting, email=user.email, purpose="login", ip_address=ip,
+        challenge_id=str(claims["cid"]),
+    )
+    return EmailCodeSentResponse(
+        masked_email=mask_email(user.email),
+        resend_after=email_code_service.RESEND_INTERVAL_SECONDS,
+        expires_in=int(email_code_service.CODE_TTL.total_seconds()),
     )
 
 
@@ -374,11 +553,16 @@ async def change_password(
         reason="password changed",
     )
 
-    tokens = user_service.create_tokens(
-        user,
-        current_sid,
-        refresh_expires_days=await get_login_session_days(db),
-    )
+    # 当前设备的会话不变，新 refresh 与它同时到期
+    session = await user_session_service.get_valid_session(db, current_sid, user.id)
+    if session is not None:
+        tokens = user_service.create_tokens(
+            user, current_sid, refresh_expires_at=session.expires_at
+        )
+    else:
+        tokens = user_service.create_tokens(
+            user, current_sid, refresh_expires_days=await get_login_session_days(db)
+        )
 
     return TokenResponse(
         access_token=tokens["access_token"],

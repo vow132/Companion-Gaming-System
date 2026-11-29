@@ -27,6 +27,10 @@ WS_CLOSE_DEVICE_LIMIT = 4002
 # 账号级会话失效（改密码/管理员重置/登出）：客户端先验证会话，再决定是否重连。
 WS_CLOSE_SESSION_INVALIDATED = 4001
 
+# 登录时没勾「N 天内免登录」：前端把令牌放 sessionStorage（关浏览器即退出），
+# 服务端再把会话上限压到 24 小时，浏览器一直不关也不会长期有效。
+SHORT_SESSION_HOURS = 24
+
 # 401 结构化 detail：revoked_reason 属于内部字段，只映射为固定的
 # code + message 下发，避免把后台处置细节原样暴露给客户端。
 _SESSION_REASON_DETAILS: dict[str, tuple[str, str]] = {
@@ -129,8 +133,12 @@ async def start_session(
     device_id: str | None = None,
     user_agent: str | None = None,
     ip_address: str | None = None,
+    remember: bool = True,
 ) -> tuple[UserSession, list[str]]:
     """登录/注册时创建（或复用）设备会话，并淘汰超限的最早设备。
+
+    ``remember``：勾选「N 天内免登录」时会话按后台「登录保持天数」有效；
+    未勾选时最多 ``SHORT_SESSION_HOURS`` 小时。
 
     Returns:
         ``(session, revoked_sids)``；``revoked_sids`` 需要在事务提交后关闭
@@ -146,7 +154,10 @@ async def start_session(
     max_devices = _max_devices_from_setting(setting)
 
     now = _now()
-    expires_at = now + timedelta(days=login_days)
+    lifetime = timedelta(days=login_days)
+    if not remember:
+        lifetime = min(lifetime, timedelta(hours=SHORT_SESSION_HOURS))
+    expires_at = now + lifetime
     sid = uuid.uuid4().hex
     agent = (user_agent or "")[:255] or None
     device = (device_id or "").strip()[:64] or None

@@ -59,6 +59,7 @@ from app.models.storage_migration import StorageMigration
 from app.models.signed_url_cache import SignedUrlCache
 from app.models.user import BoosterApplicationStatus, User, UserRole
 from app.models.user_session import UserSession
+from app.models.email_code import EmailCode
 from app.models.order_broadcast import OrderBroadcast, OrderBroadcastRead
 from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
 from app.models.withdrawal import WithdrawalChannel, WithdrawalRequest, WithdrawalStatus
@@ -71,6 +72,7 @@ from app.models.withdrawal_payout_batch import (
 from app.models.withdrawal_rule import WithdrawalRefreshMode, WithdrawalRuleSetting
 
 __all__ = [
+    "EmailCode",
     "OrderBroadcast",
     "OrderBroadcastRead",
     "BoosterLevel",

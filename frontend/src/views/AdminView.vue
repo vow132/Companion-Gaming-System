@@ -16,6 +16,7 @@ import AdminOrderAnalytics from '@/components/admin/AdminOrderAnalytics.vue'
 import AdminUserList from '@/components/admin/AdminUserList.vue'
 import AdminSiteSettings from '@/components/admin/AdminSiteSettings.vue'
 import AdminStorageSettings from '@/components/admin/AdminStorageSettings.vue'
+import AdminMailSettings from '@/components/admin/AdminMailSettings.vue'
 import AdminNotificationSounds from '@/components/admin/AdminNotificationSounds.vue'
 import AdminPaymentSettings from '@/components/admin/AdminPaymentSettings.vue'
 import AdminRechargeRecords from '@/components/admin/AdminRechargeRecords.vue'
@@ -69,7 +70,7 @@ const walletStore = useWalletStore()
 const afterSalesStore = useAfterSalesStore()
 const withdrawalPayoutStore = useWithdrawalPayoutStore()
 
-const TAB_KEYS = ['dashboard', 'orders', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests']
+const TAB_KEYS = ['dashboard', 'orders', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'mail', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests']
 
 function normalizeTab(tab) {
   const value = Array.isArray(tab) ? tab[0] : tab
@@ -1263,6 +1264,7 @@ onMounted(async () => {
           <button v-if="isAdmin" type="button" :class="activeTab === 'site' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'site'">站点管理</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'sounds' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'sounds'">通知音频</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'storage' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'storage'">对象存储</button>
+          <button v-if="isAdmin" type="button" :class="activeTab === 'mail' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'mail'">邮件设置</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'payment' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'payment'">支付设置</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'recharges' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'recharges'">支付记录</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'service-fee' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'service-fee'">服务费设置</button>
@@ -1285,6 +1287,7 @@ onMounted(async () => {
     <AdminUserList v-else-if="activeTab === 'users'" />
     <AdminSiteSettings v-else-if="activeTab === 'site'" />
     <AdminStorageSettings v-else-if="activeTab === 'storage'" />
+    <AdminMailSettings v-else-if="activeTab === 'mail'" />
     <AdminNotificationSounds v-else-if="activeTab === 'sounds'" />
     <AdminPaymentSettings v-else-if="activeTab === 'payment'" />
     <AdminRechargeRecords v-else-if="activeTab === 'recharges'" />

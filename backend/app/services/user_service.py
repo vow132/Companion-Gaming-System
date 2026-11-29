@@ -25,7 +25,6 @@ from app.core.security import (
 from app.models.user import BoosterApplicationStatus, User, UserRole
 from app.schemas.user import UserRegister, UserUpdate
 from app.services import user_session_service
-from app.services.site_setting_service import get_login_session_days
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +264,7 @@ class UserService:
         user: User,
         sid: str | None = None,
         refresh_expires_days: int | None = None,
+        refresh_expires_at: datetime | None = None,
     ) -> dict[str, Any]:
         """
         Create access and refresh tokens for user.
@@ -275,6 +275,9 @@ class UserService:
                 有效，被踢设备立即 401。
             refresh_expires_days: 刷新令牌有效天数（后台「登录保持天数」）。
                 None 时沿用 ``settings.REFRESH_TOKEN_EXPIRE_DAYS``。
+            refresh_expires_at: 刷新令牌的绝对到期时间（naive UTC，通常是设备
+                会话的 ``expires_at``），优先于 ``refresh_expires_days``：令牌
+                不会比会话活得更久。
 
         Returns:
             Dictionary containing tokens and metadata.
@@ -289,11 +292,13 @@ class UserService:
             session_id=sid,
         )
 
-        refresh_delta = (
-            timedelta(days=refresh_expires_days)
-            if refresh_expires_days is not None
-            else None
-        )
+        if refresh_expires_at is not None:
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            refresh_delta = max(refresh_expires_at - now, timedelta(seconds=60))
+        elif refresh_expires_days is not None:
+            refresh_delta = timedelta(days=refresh_expires_days)
+        else:
+            refresh_delta = None
         refresh_token = create_refresh_token(
             subject=user.id,
             expires_delta=refresh_delta,
@@ -394,14 +399,9 @@ class UserService:
                 detail="账户已被禁用",
             )
 
-        # 续签也按当前站点设置：后台调整「登录保持天数」后，新换出的
-        # refresh 令牌立即使用新值；已有会话的 user_sessions.expires_at
-        # 不受影响，仍按登录时的绝对有效期执行。
-        return self.create_tokens(
-            user,
-            sid,
-            refresh_expires_days=await get_login_session_days(self._db),
-        )
+        # 续签出的 refresh 令牌与设备会话同时到期：会话的绝对有效期在登录时
+        # 就定了（勾选免登录 = 登录保持天数，否则 24 小时），续签不会延长它。
+        return self.create_tokens(user, sid, refresh_expires_at=session.expires_at)
 
     async def update_user(
         self,

@@ -3,14 +3,17 @@
     ./scripts/init-env.sh && docker compose up -d --wait
     python scripts/e2e_stack.py            # 需要 httpx、websockets
 
-环境变量：STACK_DIR（compose 所在目录，默认仓库根）、COMPOSE_PROJECT、E2E_BASE。
+环境变量：STACK_DIR（compose 所在目录，默认仓库根）、COMPOSE_PROJECT、E2E_BASE、
+E2E_MAILPIT（Mailpit 的 HTTP 地址；设置后用真实 SMTP 跑邮箱验证码注册/登录，
+后端通过 compose 网络里的 ``mailpit:1025`` 发信）。
 覆盖：跨 worker 的 Redis 验证码 / 限流 / WebSocket 推送与踢线、新单广播与通知
-中心、/metrics 只在内网可达。任一检查失败退出码为 1。
+中心、/metrics 只在内网可达、SMTP 邮箱验证码。任一检查失败退出码为 1。
 """
 
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -20,6 +23,7 @@ import websockets
 STACK_DIR = os.environ.get("STACK_DIR", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROJECT = os.environ.get("COMPOSE_PROJECT", "")
 BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:8080")
+MAILPIT = os.environ.get("E2E_MAILPIT", "").rstrip("/")
 API = BASE + "/api/v1"
 ENV = {}
 for _line in open(os.path.join(STACK_DIR, ".env"), encoding="utf-8").read().splitlines():
@@ -110,6 +114,9 @@ async def main():
         bi = [n for n in (await c.get(API + "/notifications", headers=boss_h)).json()["items"] if n["title"] == "新订单发布"]
         results.append(ok(bi == [], "boss does not see new-order broadcasts"))
 
+        if MAILPIT:
+            await email_code_checks(c, admin_h)
+
         # Redis-backed rate limit across workers: captcha 20/min per IP
         codes = [ (await c.get(API + "/auth/captcha")).status_code for _ in range(25)]
         results.append(ok(429 in codes, f"captcha rate limit enforced across workers (429 after {codes.index(429) if 429 in codes else '-'} reqs)"))
@@ -128,6 +135,63 @@ async def main():
     results.append(ok('route="/api/v1/orders/create"' in m and "new_order_broadcast_pushed_total" in m, "/metrics aggregates across workers (internal network)"))
     print(f"\n{sum(results)}/{len(results)} checks passed")
     return 0 if all(results) else 1
+
+
+async def latest_code(c, address, *, after=0):
+    """从 Mailpit 取发给 address 的最新一封邮件里的 6 位验证码。"""
+    for _ in range(40):
+        listing = (await c.get(MAILPIT + "/api/v1/messages", params={"limit": 50})).json()
+        mine = [m for m in listing.get("messages", []) if any(t.get("Address") == address for t in m.get("To", []))]
+        if len(mine) > after:
+            message = (await c.get(MAILPIT + f"/api/v1/message/{mine[0]['ID']}")).json()
+            found = re.search(r"(\d{6})", message.get("Text", ""))
+            return (found.group(1) if found else None), len(mine), message
+        await asyncio.sleep(0.25)
+    return None, after, {}
+
+
+async def email_code_checks(c, admin_h):
+    """真实 SMTP：后台配置 → 测试邮件 → 邮箱验证码注册 → 两步登录 → 应急关闭。"""
+    admin_email = ENV["DEFAULT_ADMIN_EMAIL"]
+    r = await c.put(API + "/admin/mail/settings", headers=admin_h, json={
+        "smtp_host": "mailpit", "smtp_port": 1025, "smtp_security": "none",
+        "smtp_from_email": "noreply@e2e-test.com", "smtp_from_name": "E2E 俱乐部",
+        "register_email_code_enabled": True, "login_email_code_enabled": True,
+    })
+    results.append(ok(r.status_code == 200 and r.json()["login_email_code_required"] is False,
+                      "SMTP saved; codes stay off until a test mail succeeds"))
+    r = await c.post(API + "/admin/mail/test", headers=admin_h)
+    _, count, msg = await latest_code(c, admin_email)
+    results.append(ok(r.status_code == 200 and count >= 1 and "测试邮件" in msg.get("Subject", ""),
+                      f"test mail delivered through real SMTP ({r.status_code})"))
+    public = (await c.get(API + "/site/settings")).json()
+    results.append(ok(public["register_email_code_required"] and public["login_email_code_required"],
+                      "public settings report email codes active"))
+
+    email = "mailuser@e2e-test.com"
+    cap = (await c.get(API + "/auth/captcha")).json()
+    r = await c.post(API + "/auth/email-code", json={"email": email, "captcha_id": cap["captcha_id"],
+                                                    "captcha_code": redis_code(cap["captcha_id"])})
+    code, count, msg = await latest_code(c, email)
+    results.append(ok(r.status_code == 200 and code is not None and "注册验证码" in msg.get("Subject", ""),
+                      f"register code mailed ({r.status_code})"))
+    r = await c.post(API + "/auth/register", json={"email": email, "username": "MailUser", "password": "E2ePass123",
+                                                  "email_code": code, "remember_device": True})
+    results.append(ok(r.status_code == 201 and r.json()["user"]["is_verified"], f"registered with email code ({r.status_code})"))
+
+    r = await c.post(API + "/auth/login", json={"email": email, "password": "E2ePass123", "device_id": "e2e-mail"})
+    body = r.json()
+    results.append(ok(r.status_code == 200 and body.get("verification_required") and "access_token" not in body,
+                      "login asks for an email code instead of issuing tokens"))
+    code, _, msg = await latest_code(c, email, after=count)
+    r = await c.post(API + "/auth/login/verify", json={"challenge_token": body.get("challenge_token"), "code": code,
+                                                      "device_id": "e2e-mail"})
+    me = await c.get(API + "/auth/me", headers={"Authorization": "Bearer " + r.json().get("access_token", "")})
+    results.append(ok(r.status_code == 200 and me.status_code == 200, f"login completed with mailed code ({r.status_code})"))
+
+    out = compose("exec", "-T", "backend", "python", "-m", "scripts.disable_email_codes")
+    r = await c.post(API + "/auth/login", json={"email": email, "password": "E2ePass123"})
+    results.append(ok("已关闭" in out and "access_token" in r.json(), "break-glass script turns codes off in the real image"))
 
 
 if __name__ == "__main__":

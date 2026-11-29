@@ -123,6 +123,7 @@ async def _notification_cleanup_loop() -> None:
         cleanup_old_notifications,
         cleanup_stale_user_sessions,
     )
+    from app.services.email_code_service import cleanup_old_codes
 
     async def _cleanup() -> None:
         async with async_session_factory() as session:
@@ -144,6 +145,8 @@ async def _notification_cleanup_loop() -> None:
                 retention_days=settings.USER_SESSION_RETENTION_DAYS,
                 batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
             )
+        async with async_session_factory() as session:
+            await cleanup_old_codes(session, batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE)
 
     while True:
         await asyncio.sleep(settings.NOTIFICATION_CLEANUP_INTERVAL_SECONDS)
