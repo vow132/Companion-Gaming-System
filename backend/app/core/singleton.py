@@ -20,18 +20,24 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-async def run_exclusive(name: str, job: Callable[[], Awaitable[T]]) -> tuple[bool, T | None]:
+async def run_exclusive(
+    name: str, job: Callable[[], Awaitable[T]], *, wait_seconds: int = 0
+) -> tuple[bool, T | None]:
     """尝试获取名为 ``name`` 的全局锁并执行 ``job``。
 
-    返回 ``(ran, result)``：锁被其他进程持有时立即返回 ``(False, None)``，
-    不等待。锁连接在 job 执行期间一直占用，job 自己使用独立会话。
+    返回 ``(ran, result)``：``wait_seconds`` 内拿不到锁时返回 ``(False, None)``
+    （默认 0 = 不等待，适合「这一轮别人在跑就跳过」的定时任务；启动引导这类
+    「每个进程都要确认一遍」的场景传正数，排队依次执行）。锁连接在 job 执行
+    期间一直占用，job 自己使用独立会话。
     """
     from app.db.session import engine
 
     lock_name = f"gbp:{name}"[:64]
     async with engine.connect() as conn:
         acquired = (
-            await conn.execute(text("SELECT GET_LOCK(:n, 0)"), {"n": lock_name})
+            await conn.execute(
+                text("SELECT GET_LOCK(:n, :w)"), {"n": lock_name, "w": int(wait_seconds)}
+            )
         ).scalar()
         # GET_LOCK 是会话级的，不需要事务；结束隐式事务避免长事务快照。
         await conn.commit()

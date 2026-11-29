@@ -109,8 +109,15 @@ class ConnectionManager:
         backoff = 1.0
         while True:
             try:
-                # 订阅连接要长时间阻塞读，不能复用带 socket_timeout 的共享客户端。
-                self._pubsub_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+                # 重连前关掉上一次的客户端，Redis 抖动期间不会泄漏连接。
+                if self._pubsub_client is not None:
+                    with contextlib.suppress(Exception):
+                        await self._pubsub_client.aclose()
+                # 订阅连接要长时间阻塞读，不能复用带 socket_timeout 的共享客户端；
+                # health_check_interval 让半开连接（NAT/防火墙超时）被及时发现。
+                self._pubsub_client = Redis.from_url(
+                    settings.REDIS_URL, decode_responses=True, health_check_interval=30
+                )
                 pubsub = self._pubsub_client.pubsub(ignore_subscribe_messages=True)
                 await pubsub.subscribe(self._channel())
                 backoff = 1.0

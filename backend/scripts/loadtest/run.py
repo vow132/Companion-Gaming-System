@@ -41,7 +41,8 @@ def pct(values, q):
 
 
 async def main(base, tokens_path, concurrency, seconds):
-    tokens = json.load(open(tokens_path))
+    with open(tokens_path) as handle:
+        tokens = json.load(handle)
     latencies: dict[str, list[float]] = {}
     statuses: dict = {}
     limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)

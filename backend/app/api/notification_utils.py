@@ -436,20 +436,32 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
 
 
 async def _create_public_broadcast(job: NewOrderBroadcast, session_factory):
+    """写入（或复用）这张订单的广播行；同一订单重复触发时不会因唯一键失败。"""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.order_broadcast import OrderBroadcast
     from app.services import order_broadcast_service
 
     async with session_factory() as db:
-        broadcast = await order_broadcast_service.create_broadcast(
-            db,
-            order_id=job.order_id,
-            publisher_id=job.publisher_id,
-            product_id=job.product_id,
-            requires_ace=job.requires_ace,
-            content=f"有新订单「{job.game_name}」发布，请前往抢单",
-            link=f"/orders/{job.order_id}",
-        )
-        await db.commit()
-        return broadcast
+        try:
+            broadcast = await order_broadcast_service.create_broadcast(
+                db,
+                order_id=job.order_id,
+                publisher_id=job.publisher_id,
+                product_id=job.product_id,
+                requires_ace=job.requires_ace,
+                content=f"有新订单「{job.game_name}」发布，请前往抢单",
+                link=f"/orders/{job.order_id}",
+            )
+            await db.commit()
+            return broadcast
+        except IntegrityError:
+            await db.rollback()
+            return (
+                await db.execute(
+                    select(OrderBroadcast).where(OrderBroadcast.order_id == job.order_id)
+                )
+            ).scalar_one()
 
 
 async def _push_public_broadcast(
