@@ -92,8 +92,7 @@ async def admin_list_products(
 async def admin_get_product(product_id: int, db: DatabaseSession, _: AdminUser) -> ProductDetail:
     service = get_product_service(db)
     product = await service.get_product(product_id, active_only=False)
-    detail = await service.product_detail(product, None, include_inactive_skus=True)
-    return await sign_urls_in_payload(db, detail)
+    return await service.product_detail(product, None, include_inactive_skus=True)
 
 
 @router.post("/products", response_model=ProductDetail, status_code=status.HTTP_201_CREATED)
@@ -140,12 +139,15 @@ async def admin_update_booster(
     user_id: int, payload: AdminBoosterProfileUpdate, db: DatabaseSession, admin: AdminUser
 ) -> MessageResponse:
     """设置打手等级，或在老板 / 打手之间切换角色（不能改管理员）。"""
-    user = await db.get(User, user_id)
+    user = await db.get(User, user_id, with_for_update=True, populate_existing=True)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     if user.role == UserRole.ADMIN:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能修改管理员")
-    if payload.role is not None:
+    if payload.role is not None and UserRole(payload.role) != user.role:
+        from app.services.user_session_service import invalidate_role_sessions
+
+        await invalidate_role_sessions(db, user)
         user.role = UserRole(payload.role)
     if payload.booster_level is not None:
         user.booster_level = payload.booster_level

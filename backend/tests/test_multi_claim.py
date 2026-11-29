@@ -395,3 +395,22 @@ async def test_confirm_with_multiple_delivered_claims_requires_individual_review
     for booster in (booster_a, booster_b):
         resp = await client.get("/wallet", headers=auth_header(booster))
         assert resp.json()["available_balance"] == "200.00"
+
+async def test_game_credentials_are_detail_only_for_active_claim(client, admin_user):
+    payload = {"game_name": "测试游戏", "current_rank": "A", "target_rank": "B",
+               "price": "10.00", "max_claims": 2, "game_account": "demo-player", "game_password": "demo-only"}
+    created = await client.post("/orders/create", json=payload, headers=auth_header(admin_user))
+    assert created.status_code < 300, created.text
+    path = f"/orders/{created.json()['id']}"
+    first = await _register(client, "first-slot@example.com", "FirstSlot")
+    second = await _register(client, "second-slot@example.com", "SecondSlot")
+    assert (await client.put(path + "/accept", headers=auth_header(first))).status_code == 200
+    other = await client.get(path, headers=auth_header(second))
+    assert other.status_code == 200
+    assert other.json()["game_password"] is None and other.json()["game_account"] is None
+    accepted = await client.put(path + "/accept", headers=auth_header(second))
+    assert accepted.status_code == 200
+    assert "game_password" not in accepted.json()
+    detail = await client.get(path, headers=auth_header(second))
+    assert detail.status_code == 200
+    assert (detail.json()["game_account"], detail.json()["game_password"]) == ("demo-player", "demo-only")

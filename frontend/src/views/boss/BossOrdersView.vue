@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
 import EmptyState from '@/components/boss/EmptyState.vue'
-import { bossApi, formatMoney } from '@/api/boss'
+import { bossApi, errorText, formatMoney } from '@/api/boss'
 import { formatDateTime } from '@/utils/display'
 
 const route = useRoute()
@@ -28,6 +28,17 @@ const STATUS_TEXT = {
   DISPUTED: '争议处理中',
   CANCELLED: '已取消',
 }
+function statusText(order) {
+  if (order.after_sale_pending) return '售后处理中'
+  if (order.cancel_pending) return '取消协商中'
+  if (order.pending_review_count > 0) return '待你确认完成'
+  return STATUS_TEXT[order.status] || order.status
+}
+
+function paidTotal(order) {
+  return Math.max(0, (Math.round(Number(order.price) * 100) * (order.max_claims || 1) - Math.round(Number(order.coupon_discount || 0) * 100)) / 100)
+}
+
 const SOURCE_TEXT = { PRODUCT: '平台商品', SERVICE: '达人服务卡', CUSTOM: '自定义发单' }
 
 const status = ref(route.query.status || '')
@@ -35,16 +46,27 @@ const orders = ref([])
 const page = ref(1)
 const pages = ref(1)
 const loading = ref(true)
+const loadingMore = ref(false)
+const error = ref('')
+let loadSequence = 0
 
 async function load(reset = true) {
-  if (reset) page.value = 1
+  if (!reset && (loadingMore.value || loading.value || page.value >= pages.value)) return
+  const sequence = ++loadSequence
+  const next = reset ? 1 : page.value + 1
   loading.value = reset
+  loadingMore.value = !reset
+  error.value = ''
   try {
-    const data = await bossApi.myOrders({ status: status.value, page: page.value, page_size: 15 })
+    const data = await bossApi.myOrders({ status: status.value, page: next, page_size: 15 })
+    if (sequence !== loadSequence) return
     orders.value = reset ? data.items : [...orders.value, ...data.items]
+    page.value = next
     pages.value = data.pages
+  } catch (e) {
+    if (sequence === loadSequence) error.value = errorText(e, '订单加载失败')
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) { loading.value = false; loadingMore.value = false }
   }
 }
 
@@ -71,6 +93,7 @@ onMounted(() => load(true))
         >{{ tab.label }}</button>
       </div>
 
+      <p v-if="error" class="message-error mt-4" role="alert">{{ error }} <button type="button" class="underline" @click="load(true)">重试</button></p>
       <div v-if="loading" class="mt-5 space-y-3">
         <div v-for="n in 4" :key="n" class="bx-skeleton h-28" />
       </div>
@@ -80,21 +103,21 @@ onMounted(() => load(true))
             <router-link :to="{ name: 'order-detail', params: { id: order.id } }" class="order">
               <div class="flex items-center justify-between gap-3 text-xs">
                 <span class="bx-faint bx-num">#{{ order.id }} · {{ SOURCE_TEXT[order.order_source] || '订单' }}</span>
-                <span class="state" :class="`state--${order.status}`">{{ STATUS_TEXT[order.status] || order.status }}</span>
+                <span class="state" :class="`state--${order.status}`">{{ statusText(order) }}</span>
               </div>
               <p class="mt-3 line-clamp-2 text-[15px] font-semibold leading-snug">{{ order.title || order.game_name }}</p>
               <div class="mt-3 flex items-end justify-between">
                 <span class="text-xs bx-faint">{{ formatDateTime(order.created_at) }}</span>
-                <span class="bx-price text-2xl">¥{{ formatMoney(order.price) }}</span>
+                <span class="bx-price text-2xl">¥{{ formatMoney(paidTotal(order)) }}</span>
               </div>
             </router-link>
           </li>
         </ul>
         <div v-if="page < pages" class="mt-6 flex justify-center">
-          <button type="button" class="bx-btn bx-btn-ghost" @click="page += 1; load(false)">加载更多</button>
+          <button type="button" class="bx-btn bx-btn-ghost" :disabled="loadingMore" @click="load(false)">加载更多</button>
         </div>
       </template>
-      <EmptyState v-else title="还没有订单" hint="去首页挑一项服务吧">
+      <EmptyState v-else-if="!error" title="还没有订单" hint="去首页挑一项服务吧">
         <router-link :to="{ name: 'home' }" class="bx-btn bx-btn-primary">去逛逛</router-link>
       </EmptyState>
     </div>

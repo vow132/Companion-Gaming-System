@@ -96,6 +96,10 @@ async def test_admin_can_promote_and_demote_booster(
         headers=auth_header(admin_user),
     )
     assert resp.status_code == 200
+    assert (await client.get("/auth/me", headers=auth_header(registered_user))).status_code == 401
+    login = await client.post("/auth/login", json={"email": registered_user["user"]["email"], "password": "TestPass123"})
+    assert login.status_code == 200
+    registered_user = login.json()
     me = await client.get("/auth/me", headers=auth_header(registered_user))
     assert me.json()["role"] == "BOOSTER"
     assert me.json()["booster_level"] == "ACE"
@@ -104,6 +108,10 @@ async def test_admin_can_promote_and_demote_booster(
         f"/admin/boosters/{user_id}", json={"role": "USER"}, headers=auth_header(admin_user)
     )
     assert resp.status_code == 200
+    assert (await client.get("/auth/me", headers=auth_header(registered_user))).status_code == 401
+    login = await client.post("/auth/login", json={"email": registered_user["user"]["email"], "password": "TestPass123"})
+    assert login.status_code == 200
+    registered_user = login.json()
     me = await client.get("/auth/me", headers=auth_header(registered_user))
     assert me.json()["role"] == "USER"
 

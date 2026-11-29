@@ -1,6 +1,9 @@
 """Review API endpoints."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import select
+from app.models.order import Order, OrderClaim
+from app.models.user import UserRole
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.notification_utils import notify_user
@@ -74,6 +77,14 @@ async def get_order_reviews(
 ) -> ReviewListResponse:
     """List reviews for an order."""
     service = get_review_service(db)
+    order = await db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(404, "订单不存在")
+    if current_user.role != UserRole.ADMIN and current_user.id not in (order.user_id, order.booster_id):
+        claim = await db.scalar(select(OrderClaim.id).where(
+            OrderClaim.order_id == order_id, OrderClaim.booster_id == current_user.id).limit(1))
+        if claim is None:
+            raise HTTPException(403, "仅订单参与者可以查看评价")
     reviews = await service.get_order_reviews(order_id)
     return ReviewListResponse(items=reviews, total=len(reviews))
 

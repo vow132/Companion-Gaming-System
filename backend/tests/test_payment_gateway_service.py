@@ -5,11 +5,10 @@
 - 不勾时完整入口原样使用；
 - 只填域名必须报错（线上实测：域名根路径下可能恰好有另一个 submit.php，
   填错不会 404，而是打到别的商户应用）；
-- 回调验签要兼容老易支付与立收通两种签名口径。
+- 回执必须包含商户、已支付状态和上游单号，并按下单协议验全字段签名。
 """
 
 import hashlib
-from decimal import Decimal
 
 import pytest
 
@@ -138,10 +137,6 @@ def test_explicit_query_url_wins():
 # ---------------------------------------------------------------------------
 
 
-def _md5(text: str) -> str:
-    return hashlib.md5(text.encode("utf-8")).hexdigest().upper()
-
-
 def test_notify_accepts_legacy_all_fields_signature():
     params = {
         "pid": "1001",
@@ -155,44 +150,19 @@ def test_notify_accepts_legacy_all_fields_signature():
     }
     raw = "&".join(f"{k}={params[k]}" for k in sorted(params) if k not in ("sign", "sign_type"))
     params["sign"] = hashlib.md5(f"{raw}k".encode("utf-8")).hexdigest()
-    assert recharge_service._notify_signature_ok(params, _gateway()) is True
+    assert recharge_service._signed_receipt_ok(params, "1001", "k")
+    assert not recharge_service._signed_receipt_ok(params, "1001", "different-key")
+    assert not recharge_service._signed_receipt_ok(params, "another-merchant", "k")
 
 
-def test_notify_accepts_whitelist_uppercase_signature():
-    """立收通兼容接口：只签七个字段、MD5 大写。"""
-    params = {
-        "pid": "1001",
-        "type": "alipay",
-        "out_trade_no": "RCG1NOT1",
-        "money": "100.00",
-        "name": "账户充值",
-        "notify_url": "https://x/api/v1/wallet/recharge/notify",
-        "return_url": "https://x/wallet",
-        # 回调里多出来的字段不参与签名
-        "trade_no": "EPAY-9",
-        "trade_status": "TRADE_SUCCESS",
-        "add_time": "2026-11-05 21:00:00",
-    }
-    raw = "&".join(f"{k}={params[k]}" for k in sorted(recharge_service._LSPAY_SIGN_FIELDS))
-    params["sign"] = _md5(f"{raw}k")
-    assert recharge_service._notify_signature_ok(params, _gateway()) is True
+@pytest.mark.parametrize("field", ["trade_status", "trade_no", "pid"])
+def test_notify_requires_authenticated_receipt_fields(field):
+    from app.services.epay_service import generate_params
 
-
-def test_notify_rejects_wrong_key_and_missing_sign():
-    params = {"out_trade_no": "T1", "money": "1.00", "sign": _md5("whatever")}
-    assert recharge_service._notify_signature_ok(params, _gateway()) is False
-    assert recharge_service._notify_signature_ok({"out_trade_no": "T1"}, _gateway()) is False
-
-
-def test_notify_paid_recognises_both_protocols():
-    assert recharge_service._notify_is_paid({"trade_status": "TRADE_SUCCESS"}) is True
-    assert recharge_service._notify_is_paid({"trade_status": "WAIT_BUYER_PAY"}) is False
-    assert recharge_service._notify_is_paid({"state": "2"}) is True
-    assert recharge_service._notify_is_paid({"state": 1}) is False
-
-
-def test_notify_amount_handles_yuan_and_cents():
-    assert recharge_service._notify_amount({"money": "12.34"}) == Decimal("12.34")
-    # 立收通原生按分返回
-    assert recharge_service._notify_amount({"amount": "1234"}) == Decimal("12.34")
-    assert recharge_service._notify_amount({}) is None
+    fields = {"pid": "1001", "trade_status": "TRADE_SUCCESS", "trade_no": "upstream-1",
+              "money": "10.00", "out_trade_no": "order-1", "type": "alipay"}
+    unsigned_field = fields.pop(field)
+    receipt = generate_params(fields, "k")
+    assert not recharge_service._signed_receipt_ok(receipt, "1001", "k")
+    receipt[field] = unsigned_field
+    assert not recharge_service._signed_receipt_ok(receipt, "1001", "k")

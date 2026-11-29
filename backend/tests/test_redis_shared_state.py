@@ -153,6 +153,59 @@ async def test_websocket_fanout_across_workers(shared_redis):
         await worker_b.stop()
 
 
+async def test_socket_slots_are_global_and_released(shared_redis, monkeypatch):
+    from app.services.connection_manager import ConnectionManager
+
+    a, b = ConnectionManager(), ConnectionManager()
+    monkeypatch.setattr(settings, "WS_MAX_CONNECTIONS_PER_USER", 2)
+    sockets = [_FakeSocket() for _ in range(3)]
+    try:
+        assert all(await asyncio.gather(a.connect(42, sockets[0]), b.connect(42, sockets[1])))
+        assert not await b.connect(42, sockets[2])
+        assert sockets[2].closed[0] == 4003
+        await a.disconnect(42, sockets[0])
+        replacement = _FakeSocket()
+        assert await b.connect(42, replacement)
+        await shared_redis.zadd(b._workers_key(), {"dead-worker": 0})
+        await b._refresh_presence()
+        assert await shared_redis.zscore(b._workers_key(), "dead-worker") is None
+        assert await shared_redis.zcard(redis_client.key("ws", "slots", 42)) == 2
+        await b.close_user_connections(42)
+        assert await shared_redis.zcard(redis_client.key("ws", "slots", 42)) == 0
+    finally:
+        await asyncio.gather(a.stop(), b.stop())
+
+
+async def test_slow_remote_reader_does_not_block_other_users(shared_redis):
+    from app.services.connection_manager import ConnectionManager
+
+    a, b = ConnectionManager(), ConnectionManager()
+    slow, fast = _FakeSocket(), _FakeSocket()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked_send(data):
+        started.set()
+        await release.wait()
+        slow.sent.append(data)
+
+    slow.send_json = blocked_send
+    await asyncio.gather(a.start(), b.start())
+    try:
+        await asyncio.sleep(0.3)
+        assert await b.connect(42, slow)
+        assert await b.connect(43, fast)
+        await a.send_to_user(42, {"event": "slow"})
+        await asyncio.wait_for(started.wait(), 2.0)
+        await a.send_to_user(43, {"event": "next"})
+        await _wait_for(lambda: fast.sent, timeout=2.0)
+        assert not slow.sent
+        release.set()
+        await _wait_for(lambda: slow.sent)
+    finally:
+        release.set()
+        await asyncio.gather(a.stop(), b.stop())
+
+
 async def test_cache_invalidation_reaches_other_workers(shared_redis):
     from app.services import site_setting_service
     from app.services.connection_manager import ConnectionManager
@@ -171,9 +224,11 @@ async def test_cache_invalidation_reaches_other_workers(shared_redis):
         await worker_b.stop()
 
 
-async def test_websocket_per_user_connection_cap(monkeypatch):
+async def test_in_memory_connection_cap_evicts_oldest_socket(monkeypatch):
     from app.services.connection_manager import ConnectionManager
 
+    # Exercise standalone policy even when the suite configures shared Redis.
+    monkeypatch.setattr(redis_client, "get_redis", lambda: None)
     monkeypatch.setattr(settings, "WS_MAX_CONNECTIONS_PER_USER", 2)
     manager = ConnectionManager()
     sockets = [_FakeSocket() for _ in range(3)]

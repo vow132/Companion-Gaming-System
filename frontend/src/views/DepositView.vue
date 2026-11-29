@@ -66,8 +66,8 @@ const canReturn = computed(() => Boolean(overview.value?.can_return))
 
 // 冷却天数由后端按后台配置下发（默认 7 天）；缺失时回退到 7，避免文案出现 undefined
 const cooldownDays = computed(() => {
-  const value = Number(overview.value?.return_cooldown_days)
-  return Number.isFinite(value) && value > 0 ? value : 7
+  const value = Number(overview.value?.return_cooldown_days ?? 7)
+  return Number.isFinite(value) && value >= 0 ? value : 7
 })
 
 const currentTierLabel = computed(() => {
@@ -101,7 +101,7 @@ async function submitIn() {
   if (result.success) {
     inMessage.value = { type: 'success', text: result.data?.message || '保证金缴纳成功' }
     inForm.value.amount = ''
-    await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet()])
+    await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 })])
   } else {
     inMessage.value = { type: 'error', text: result.error || '缴纳失败' }
   }
@@ -126,7 +126,7 @@ async function submitOut() {
   if (result.success) {
     outMessage.value = { type: 'success', text: result.data?.message || '已转回余额' }
     outForm.value.amount = ''
-    await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet()])
+    await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 })])
   } else {
     outMessage.value = { type: 'error', text: result.error || '转回失败' }
   }

@@ -387,6 +387,10 @@ async def test_update_designated_order_cannot_change_max_claims(
     assert resp.status_code == 400, resp.text
     assert resp.json()["detail"] == MAX_CLAIMS_GUARD
 
+    renamed = await client.put(url, json={"title": "新订单标题"}, headers=auth_header(publisher))
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["title"] == "新订单标题"
+
     # 显式 1 保持允许
     resp = await client.put(
         url, json={"max_claims": 1}, headers=auth_header(publisher)
@@ -486,9 +490,11 @@ async def test_public_search_hides_designated_order_and_boss_contact(
         )
     )["body"]
 
-    resp = await client.get(
-        "/search/", params={"q": "王者荣耀", "type": "orders", "page_size": 100}
-    )
+    params = {"q": "王者荣耀", "type": "orders", "page_size": 100}
+    assert (await client.get("/search/", params=params)).status_code == 401
+    mixed = await client.get("/search/", params={"type": "all"})
+    assert mixed.status_code == 200 and mixed.json()["orders"] is None
+    resp = await client.get("/search/", params=params, headers=auth_header(booster_user))
     assert resp.status_code == 200, resp.text
     orders = resp.json()["orders"]
     ids = [item["id"] for item in orders["items"]]

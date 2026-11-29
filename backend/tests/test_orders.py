@@ -489,16 +489,13 @@ async def test_confirm_order(
     assert settled[0]["settled_at"] is not None
 
 
-async def test_pay_order(client: AsyncClient, admin_user: dict):
+async def test_simulated_payment_route_is_removed(client: AsyncClient, admin_user: dict):
     order = await _create_order(client, admin_user)
     resp = await client.put(
         f"/orders/{order['id']}/pay",
         headers=auth_header(admin_user),
     )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["payment_status"] == "PAID"
-    assert data["paid_at"] is not None
+    assert resp.status_code == 404
 
 
 # ---------------------------------------------------------------------------

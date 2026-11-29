@@ -36,10 +36,10 @@ groups:
         expr: increase(background_job_runs_total{result="error"}[30m]) > 2
         labels: {severity: warning}
         annotations:
-          summary: '后台任务 {{ $labels.job }} 30 分钟内失败超过 2 次'
+          summary: '后台任务 {{ $labels.exported_job }} 30 分钟内失败超过 2 次'
 
       - alert: PayoutSchedulerStalled
-        expr: increase(background_job_runs_total{job="payout_scan",result="ok"}[1h]) == 0
+        expr: sum(increase(background_job_runs_total{exported_job="payout_scan",result="ok"}[1h])) == 0 or absent_over_time(background_job_runs_total{exported_job="payout_scan",result="ok"}[1h])
         for: 15m
         labels: {severity: critical}
         annotations:

@@ -5,6 +5,7 @@
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 
+import { rawKeyFor } from '@/utils/signedImage'
 import { adminCatalogApi, errorText, formatMoney } from '@/api/boss'
 import { useGamesStore } from '@/stores/games'
 
@@ -118,7 +119,10 @@ function payloadFromForm(form) {
     subtitle: form.subtitle?.trim() || null,
     category_id: form.category_id || null,
     game_id: form.game_id || null,
-    cover_images: form.cover_text.split(/\s+/).map((s) => s.trim()).filter(Boolean),
+    cover_images: coverList(form).map((url) => {
+      const key = rawKeyFor(url)
+      return key?.startsWith('/uploads/products/') ? key : url
+    }),
     detail: form.detail || null,
     tags: form.tags_text.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
     sold_count: Number(form.sold_count) || 0,

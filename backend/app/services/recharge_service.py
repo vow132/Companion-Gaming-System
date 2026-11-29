@@ -5,20 +5,17 @@
 - 为登录用户（含管理员，便于测试）创建充值订单并生成支付表单参数；
 - 为回调方提供幂等入账入口（真正的余额变动仍在 ``WalletService``）。
 
-回调地址不再由管理员配置：直接按本次充值请求的来源推导
-（浏览器 ``Origin`` → 反向代理 ``X-Forwarded-*`` → ``Referer`` → ``Host``），
-「用户在哪个地址上点的充值，回调就回到哪个地址」。
+回调使用已配置的前端来源。
 
 商户密钥只在此模块与管理员配置接口之间流转，绝不下发到用户侧接口。
 """
 
-import hashlib
 import hmac
 import json
 import logging
 from datetime import datetime, timezone
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from urllib.parse import urlparse
+from decimal import ROUND_HALF_UP, Decimal
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
@@ -39,19 +36,6 @@ from app.services.wallet_service import get_wallet_service
 logger = logging.getLogger(__name__)
 
 _CENT = Decimal("0.01")
-
-# 立收通「易支付兼容」接口只对这几个字段签名，多传的字段不参与。
-# 回调验签时把它们单独挑出来算一次，兼容对方按自己口径回调的情况。
-_LSPAY_SIGN_FIELDS = (
-    "pid",
-    "type",
-    "out_trade_no",
-    "money",
-    "name",
-    "notify_url",
-    "return_url",
-)
-
 
 def _pages(total: int, page_size: int) -> int:
     return (total + page_size - 1) // page_size if total > 0 else 0
@@ -82,29 +66,22 @@ def is_recharge_enabled(setting: PaymentSetting, gateway: PaymentGateway | None)
 
 
 def _origin_from_request(request) -> str:
-    """推导本站对外地址（scheme://host），用于拼接回调与跳回地址。
-
-    优先用浏览器自带的 ``Origin``（充值 POST 一定带），它天然就是用户实际
-    访问的站点地址；其次用反向代理透传头，最后才退回请求自身的 host。
-    """
-    origin = (request.headers.get("origin") or "").strip()
-    if origin and origin != "null":
-        parsed = urlparse(origin)
-        if parsed.scheme in ("http", "https") and parsed.netloc:
-            return f"{parsed.scheme}://{parsed.netloc}"
-
-    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
-    if host:
-        return f"{proto or request.url.scheme}://{host}"
-
-    referer = (request.headers.get("referer") or "").strip()
-    if referer:
-        parsed = urlparse(referer)
-        if parsed.scheme in ("http", "https") and parsed.netloc:
-            return f"{parsed.scheme}://{parsed.netloc}"
-
-    return str(request.base_url).rstrip("/")
+    """只允许使用运营方配置过的站点地址。"""
+    allowed = []
+    for item in app_settings.cors_origins:
+        origin = item.rstrip("/")
+        parsed = urlsplit(origin)
+        if (parsed.scheme in ("https", "http") and parsed.hostname
+                and not parsed.username and not parsed.password
+                and not parsed.path and not parsed.query and not parsed.fragment
+                and "*" not in origin):
+            allowed.append(origin)
+    if not allowed:
+        raise HTTPException(503, "请先配置充值站点的 BACKEND_CORS_ORIGINS")
+    for candidate in (request.headers.get("origin"), str(request.base_url).rstrip("/")):
+        if candidate in allowed:
+            return candidate
+    return allowed[0]
 
 
 def build_notify_urls(request) -> tuple[str, str]:
@@ -205,119 +182,17 @@ async def create_recharge_order(
     return order, pay_url, params
 
 
-def _sign_candidates(params: dict[str, str], key: str) -> set[str]:
-    """算出所有可能的期望签名（统一转大写后比较）。
-
-    上游实现的口径并不统一，历史代码只认「全字段 + 直接接 key + 小写」这一种。
-    现在同时兼容：
-
-    1. 全字段（剔除 sign / sign_type / 空值）直接接 key —— 老易支付；
-    2. 同上但把 sign_type 也算进去；
-    3. 只签立收通兼容接口的七个字段；
-    4. 立收通原生：全字段 + ``&key=`` + 大写。
-
-    每一种都是用商户密钥做的真实校验，多试几种只是兼容不同实现，
-    不会降低安全性。比较时两边都转大写，避免大小写差异误判。
-    """
-    values = {k: v for k, v in params.items() if k != "sign" and v not in (None, "")}
-    candidates: set[str] = set()
-
-    without_sign_type = {k: v for k, v in values.items() if k != "sign_type"}
-    raw = "&".join(f"{k}={without_sign_type[k]}" for k in sorted(without_sign_type))
-    candidates.add(hashlib.md5(f"{raw}{key}".encode("utf-8")).hexdigest().upper())
-
-    raw_with_type = "&".join(f"{k}={values[k]}" for k in sorted(values))
-    candidates.add(hashlib.md5(f"{raw_with_type}{key}".encode("utf-8")).hexdigest().upper())
-    candidates.add(
-        hashlib.md5(f"{raw_with_type}&key={key}".encode("utf-8")).hexdigest().upper()
-    )
-
-    whitelist = {k: values[k] for k in _LSPAY_SIGN_FIELDS if k in values}
-    if len(whitelist) == len(_LSPAY_SIGN_FIELDS):
-        raw_white = "&".join(f"{k}={whitelist[k]}" for k in sorted(whitelist))
-        candidates.add(
-            hashlib.md5(f"{raw_white}{key}".encode("utf-8")).hexdigest().upper()
-        )
-        candidates.add(
-            hashlib.md5(f"{raw_white}&key={key}".encode("utf-8")).hexdigest().upper()
-        )
-    return candidates
-
-
-def _notify_signature_ok(params: dict[str, str], gateway: PaymentGateway) -> bool:
-    received = str(params.get("sign") or "").strip().upper()
-    if not received:
+def _signed_receipt_ok(params: dict[str, str], merchant_id: str, key: str) -> bool:
+    """本平台下单使用易支付兼容协议，回执按同一商户的全字段规则验签。"""
+    signature = params.get("sign", "")
+    upstream_no = params.get("trade_no", "").strip()
+    if not (key and merchant_id and params.get("pid") == merchant_id and 0 < len(upstream_no) <= 64
+            and params.get("trade_status") == epay_service.TRADE_SUCCESS
+            and params.get("sign_type", "MD5").upper() == "MD5"
+            and signature.isascii() and len(signature) == 32):
         return False
-    candidates = _sign_candidates(params, (gateway.secret_key or "").strip())
-    # 逐个常量时间比较，避免签名校验被计时侧信道利用
-    return any(hmac.compare_digest(received, candidate) for candidate in candidates)
-
-
-def _notify_is_paid(params: dict[str, str]) -> bool:
-    """支付成功判定：兼容易支付 ``trade_status`` 与立收通 ``state=2``。"""
-    trade_status = (params.get("trade_status") or "").strip().upper()
-    if trade_status:
-        return trade_status == epay_service.TRADE_SUCCESS
-    state = str(params.get("state") or "").strip()
-    return state == "2"
-
-
-def _notify_amount(params: dict[str, str]) -> Decimal | None:
-    """回调金额，统一换算成「元」。
-
-    易支付回 ``money``（元字符串）；立收通原生回 ``amount``（整数分）。
-    """
-    money = params.get("money")
-    if money not in (None, ""):
-        return epay_service.parse_money(money)
-    amount = params.get("amount")
-    if amount in (None, ""):
-        return None
-    try:
-        return (Decimal(str(amount)) / Decimal(100)).quantize(
-            _CENT, rounding=ROUND_HALF_UP
-        )
-    except (InvalidOperation, ValueError):
-        return None
-
-
-def _notify_trade_no(params: dict[str, str]) -> str:
-    """回调里的商户单号：易支付用 out_trade_no，立收通原生用 mch_order_no。"""
-    return (
-        str(params.get("out_trade_no") or params.get("mch_order_no") or "").strip()
-    )
-
-
-def _notify_upstream_trade_no(params: dict[str, str]) -> str | None:
-    """上游订单号：易支付 ``trade_no``，立收通原生 ``pay_order_id``。"""
-    value = str(params.get("trade_no") or params.get("pay_order_id") or "").strip()
-    return value or None
-
-
-async def _gateway_candidates_for_notify(
-    db: AsyncSession, order: RechargeOrder | None
-) -> list[PaymentGateway]:
-    """回调验签用的候选网关，按优先级返回。
-
-    订单上有 ``gateway_id`` 就用那一家的密钥——切换网关后，旧订单的回调
-    仍然要用旧密钥才能验过；订单没关联网关（异常数据）时退回当前启用的
-    网关，再退回全部启用中的网关，最后尝试迁移前遗留的配置。
-    """
-    candidates: list[PaymentGateway] = []
-    if order is not None and order.gateway_id is not None:
-        gateway = await db.get(PaymentGateway, order.gateway_id)
-        if gateway is not None:
-            return [gateway]
-
-    active = await payment_gateway_service.get_active_gateway(db)
-    if active is not None:
-        candidates.append(active)
-
-    result = await db.execute(select(PaymentGateway).where(PaymentGateway.enabled.is_(True)))
-    for gateway in result.scalars().all():
-        if all(gateway.id != item.id for item in candidates):
-            candidates.append(gateway)
-    return candidates
+    expected = epay_service.generate_sign(params, key)
+    return hmac.compare_digest(signature.lower(), expected)
 
 
 async def handle_notify(
@@ -333,7 +208,7 @@ async def handle_notify(
     Returns:
         True 表示已确认（可回 ``ok``），False 表示应回 ``fail``。
     """
-    trade_no = _notify_trade_no(params)
+    trade_no = params.get("out_trade_no")
     if not trade_no:
         logger.warning("Recharge notify without order number")
         return False
@@ -346,37 +221,22 @@ async def handle_notify(
         logger.warning("Recharge notify for unknown order: %s", trade_no)
         return False
 
-    gateways = await _gateway_candidates_for_notify(db, existing)
-    if not gateways:
-        # 迁移前遗留配置：老库里只有 payment_settings 一套凭据
-        setting = await get_or_create_payment_setting(db)
-        if not setting.epay_key:
-            logger.warning("Recharge notify received but no gateway key is configured")
+    if existing.gateway_id is not None:
+        gateway = await db.get(PaymentGateway, existing.gateway_id)
+        if gateway is None:
             return False
-        legacy_key = setting.epay_key
-        received = str(params.get("sign") or "").strip().upper()
-        legacy_ok = bool(received) and any(
-            hmac.compare_digest(received, candidate)
-            for candidate in _sign_candidates(params, legacy_key)
-        )
-        if not legacy_ok:
-            logger.warning("Recharge notify signature mismatch: %s", trade_no)
-            return False
-    else:
-        if not any(_notify_signature_ok(params, gateway) for gateway in gateways):
-            logger.warning("Recharge notify signature mismatch: %s", trade_no)
-            return False
-
-    if not _notify_is_paid(params):
-        logger.info(
-            "Recharge notify non-success status: %s (%s)",
-            params.get("trade_status") or params.get("state"),
-            trade_no,
-        )
+        merchant_id, key = gateway.merchant_id, gateway.secret_key
+    elif existing.gateway_name:
+        # A deleted gateway cannot be replaced by another merchant's credentials.
         return False
-
-    # 金额校验：上游回传金额必须与订单金额一致，防止金额被篡改
-    notified_money = _notify_amount(params)
+    else:
+        setting = await get_or_create_payment_setting(db)
+        merchant_id, key = setting.epay_id, setting.epay_key
+    if not _signed_receipt_ok(params, merchant_id, key):
+        return False
+    if params.get("type") != existing.payment_method:
+        return False
+    notified_money = epay_service.parse_money(params.get("money"))
     if notified_money is None:
         logger.warning(
             "Recharge notify has invalid money: %s", params.get("money") or params.get("amount")
@@ -397,7 +257,7 @@ async def handle_notify(
     wallet_service = get_wallet_service(db)
     completed = await wallet_service.complete_recharge(
         trade_no,
-        epay_trade_no=_notify_upstream_trade_no(params),
+        epay_trade_no=params["trade_no"],
         notify_payload=json.dumps(params, ensure_ascii=False),
     )
     return completed is not None

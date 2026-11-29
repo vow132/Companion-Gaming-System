@@ -9,6 +9,7 @@ import router from '@/router'
 import { syncServerTime } from '@/utils/display'
 import { getNextRetryDelayMs, shouldRetryRequest } from '@/utils/apiRetry'
 import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
+import { announceRefresh, findRefreshedTokens, isNewerRefresh, refreshClaims } from '@/utils/tokenStorage'
 import { pendingSessionRotation } from '@/utils/sessionRotation'
 
 const rawApiBaseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
@@ -34,6 +35,7 @@ api.interceptors.request.use(
   (config) => {
     const authStore = useAuthStore()
     const token = authStore.accessToken
+    config.authGeneration = authStore.sessionGeneration
     
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
@@ -46,32 +48,46 @@ api.interceptors.request.use(
   }
 )
 
-// ── Token refresh lock ──
-// When multiple requests get 401 at the same time, only ONE refresh is
-// issued.  The others wait for the same promise.
-let refreshPromise = null
+const pendingRefresh = new Map()
 
-// 刷新请求必须带超时：裸 axios 默认 timeout=0（无限等），弱网/黑洞下一旦
-// 挂起，所有等 401 恢复的请求都会被这个单飞锁一起卡死（审核弹窗"提交中
-// ..."永不结束、必须刷新页面的根因之一）。15 秒拿不到就按会话失效处理。
 export function refreshAccessToken(authStore) {
-  if (!refreshPromise) {
-    refreshPromise = axios
-      .post(
-        apiPath('/auth/refresh'),
-        { refresh_token: authStore.refreshToken },
-        { timeout: 15000 },
-      )
-      .then((res) => {
-        const { access_token, refresh_token } = res.data
-        authStore.setTokens(access_token, refresh_token)
-        return access_token
-      })
-      .finally(() => {
-        refreshPromise = null
-      })
+  const original = authStore.refreshToken
+  if (pendingRefresh.has(original)) return pendingRefresh.get(original)
+
+  async function rotate() {
+    const alreadyRotated = () => isNewerRefresh(original, authStore.refreshToken) && authStore.accessToken
+    const adopt = (tokens) => {
+      if (authStore.refreshToken === original && tokens?.access && tokens.refresh) {
+        authStore.setTokens(tokens.access, tokens.refresh)
+        return tokens.access
+      }
+      return alreadyRotated()
+    }
+    const existing = alreadyRotated() || adopt(await findRefreshedTokens(original))
+    if (existing) return existing
+    if (authStore.refreshToken !== original) throw new Error('登录会话已切换')
+    try {
+      const { data } = await axios.post(apiPath('/auth/refresh'), { refresh_token: original }, { timeout: 15000 })
+      const access = adopt({ access: data.access_token, refresh: data.refresh_token })
+      if (!access) throw new Error('登录会话已切换')
+      announceRefresh(authStore.accessToken, authStore.refreshToken)
+      return access
+    } catch (error) {
+      // 无 Web Locks 的浏览器可能同时提交旧一代。读取同会话获胜者的结果。
+      if (error.response?.status === 401) {
+        const fresh = alreadyRotated() || adopt(await findRefreshedTokens(original, 1500, true))
+        if (fresh) return fresh
+      }
+      throw error
+    }
   }
-  return refreshPromise
+
+  const sid = refreshClaims(original)?.sid
+  const locks = globalThis.navigator?.locks
+  const request = sid && locks ? locks.request(`gbp-refresh-${sid}`, rotate) : rotate()
+  const result = request.finally(() => pendingRefresh.delete(original))
+  pendingRefresh.set(original, result)
+  return result
 }
 
 // ── Error message extraction ──
@@ -154,8 +170,16 @@ api.interceptors.response.use(
     }
 
     // Handle 401 Unauthorized
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry
+      && !originalRequest.skipAuthRecovery && !/^\/auth\/login(?:\/|$)/.test(originalRequest.url)) {
       originalRequest._retry = true
+      if (originalRequest.authGeneration !== authStore.sessionGeneration) {
+        return Promise.reject({ message: '登录会话已切换' })
+      }
+      const sentToken = originalRequest.headers?.Authorization
+      if (sentToken && authStore.accessToken && sentToken !== `Bearer ${authStore.accessToken}`) {
+        return api(originalRequest)
+      }
 
       // 设备被挤下线：直接按 device-limit 登出，不再尝试 refresh
       //（refresh 也必然失败，且会多一次无意义请求）。
@@ -174,7 +198,7 @@ api.interceptors.response.use(
         if (rotation) {
           await rotation
           const rotatedToken = authStore.accessToken
-          if (rotatedToken) {
+          if (rotatedToken && originalRequest.authGeneration === authStore.sessionGeneration) {
             originalRequest.headers = originalRequest.headers || {}
             originalRequest.headers.Authorization = `Bearer ${rotatedToken}`
             return api(originalRequest)
@@ -183,11 +207,18 @@ api.interceptors.response.use(
       }
 
       if (authStore.refreshToken) {
+        const attemptedToken = authStore.refreshToken
         try {
           const newToken = await refreshAccessToken(authStore)
           originalRequest.headers.Authorization = `Bearer ${newToken}`
           return api(originalRequest)
         } catch (refreshError) {
+          if (originalRequest.authGeneration !== authStore.sessionGeneration || attemptedToken !== authStore.refreshToken) {
+            return Promise.reject({ message: '登录会话已切换' })
+          }
+          if (!refreshError.response || refreshError.response.status !== 401) {
+            return Promise.reject({ message: readableApiError(refreshError), status: refreshError.response?.status })
+          }
           // 已由 WS 4002/其他并发 401 写入的精确原因优先，不能被并发请求
           // 改写成笼统的「登录过期」；没有既有原因时才按刷新失败的 detail
           // code 映射（session_expired / password_changed / admin_reset...）。

@@ -20,7 +20,7 @@ import logging
 import mimetypes
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -60,7 +60,7 @@ _COS_TIMEOUT_SECONDS = 15
 _CONFIG_CACHE: dict[str, Any] = {"value": None, "expires_at": 0.0}
 # CosS3Client 按 (bucket, region, secret_id, timeout) 缓存；client 内部自带
 # requests 连接池，重建会丢掉 keep-alive，上传/回源都会明显变慢。
-_CLIENT_CACHE: dict[tuple[str, str, str, float], Any] = {}
+_CLIENT_CACHE: dict[tuple[str, str, str, str, float], Any] = {}
 
 
 class StorageError(Exception):
@@ -303,6 +303,28 @@ async def get_cos_config(db) -> StorageConfig | None:
     )
 
 
+async def get_backup_config(db, record=None) -> StorageConfig | None:
+    """New backups use dedicated credentials. Old records retain their original bucket."""
+    if record is not None and not record.dedicated_storage:
+        media = await get_cos_config(db)
+        if media is None:
+            return None
+        return replace(media, bucket=record.storage_bucket or media.bucket,
+                       region=record.storage_region or media.region, cdn_domain=None)
+
+    bucket = (record.storage_bucket if record is not None else settings.BACKUP_COS_BUCKET) or ""
+    region = (record.storage_region if record is not None else settings.BACKUP_COS_REGION) or ""
+    secret_id = settings.BACKUP_COS_SECRET_ID.strip()
+    secret_key = settings.BACKUP_COS_SECRET_KEY.strip()
+    if not all((bucket.strip(), region.strip(), secret_id, secret_key)):
+        return None
+    media_bucket = await db.scalar(select(SiteSetting.cos_bucket).where(SiteSetting.id == 1))
+    if bucket.strip() == (media_bucket or "").strip():
+        return None
+    return StorageConfig(mode="COS", bucket=bucket.strip(), region=region.strip(),
+                         secret_id=secret_id, secret_key=secret_key)
+
+
 def peek_storage_config() -> StorageConfig | None:
     """读取（不刷新）尚未过期的缓存配置；未命中返回 None。
 
@@ -349,7 +371,7 @@ def _cos_client(cfg: StorageConfig, timeout_seconds: float | None = None):
     )
     if timeout <= 0:
         timeout = float(_COS_TIMEOUT_SECONDS)
-    cache_key = (cfg.bucket, cfg.region, cfg.secret_id, timeout)
+    cache_key = (cfg.bucket, cfg.region, cfg.secret_id, cfg.secret_key, timeout)
     client = _CLIENT_CACHE.get(cache_key)
     if client is not None:
         return client
@@ -366,6 +388,8 @@ def _cos_client(cfg: StorageConfig, timeout_seconds: float | None = None):
             Timeout=timeout,
         )
     )
+    if len(_CLIENT_CACHE) >= 8:
+        _CLIENT_CACHE.clear()
     _CLIENT_CACHE[cache_key] = client
     return client
 
@@ -647,7 +671,7 @@ def _cos_read_prefix(client, bucket: str, key: str, length: int) -> bytes:
     if body is None:
         return b""
     try:
-        return body.read(1024) or b""
+        return body.read(length) or b""
     finally:
         raw = getattr(body, "_rt", None)
         closer = getattr(raw, "close", None)

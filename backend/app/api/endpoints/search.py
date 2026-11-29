@@ -3,14 +3,16 @@
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import String, Text, cast, func, or_, select
 
-from app.api.deps import DatabaseSession
+from app.api.rate_limit import enforce_hall_list_limit
+from app.api.deps import DatabaseSession, OptionalCurrentUser
+from app.models.user import UserRole
 from app.core.security import escape_like
 from app.models.booster_service import BoosterService
 from app.models.game import Game, GameCategory, GamePlatform
-from app.models.order import Order, OrderStatus
+from app.models.order import ClaimStatus, Order, OrderStatus
 from app.schemas.booster_service import BoosterServiceListResponse, BoosterServiceResponse
 from app.schemas.order import OrderListResponse, OrderResponse
 from app.schemas.search import SearchResponse, SearchType
@@ -25,9 +27,7 @@ def _build_order_response(
     page_size: int,
 ) -> OrderListResponse:
     pages = (total + page_size - 1) // page_size if total > 0 else 0
-    # Search is public (no auth). Never expose game_account or boss_contact
-    # to anonymous viewers — only the owner, assigned booster, or admin may
-    # see them via the authenticated /orders endpoints.
+
     def _to_public(item: Order) -> OrderResponse:
         response = OrderResponse.model_validate(item)
         return response.model_copy(
@@ -62,6 +62,7 @@ def _build_service_response(
 @router.get("/", response_model=SearchResponse)
 async def search(
     db: DatabaseSession,
+    current_user: OptionalCurrentUser,
     q: Annotated[str, Query(description="关键词")] = "",
     type: Annotated[SearchType, Query(description="搜索类型")] = SearchType.ALL,
     game_id: Annotated[int | None, Query(description="游戏ID")] = None,
@@ -79,11 +80,17 @@ async def search(
     order_results: OrderListResponse | None = None
     service_results: BoosterServiceListResponse | None = None
 
-    if type in (SearchType.ORDERS, SearchType.ALL):
-        # 匿名公开搜索只展示大厅公开单：指定派单只对指定人可见，
-        # 不得通过搜索泄漏。
+    hall_allowed = current_user is not None and current_user.role in (UserRole.BOOSTER, UserRole.ADMIN)
+    if type == SearchType.ORDERS and not hall_allowed:
+        raise HTTPException(403 if current_user else 401, "仅打手和管理员可搜索大厅订单")
+    if hall_allowed and type in (SearchType.ORDERS, SearchType.ALL):
+        if current_user.role != UserRole.ADMIN:
+            await enforce_hall_list_limit(current_user.id)
+        # 搜索结果遵循公开大厅的开放状态与角色权限。
         order_filters = [
             Order.status == OrderStatus.PENDING,
+            Order.is_archived.is_(False),
+            Order.claim_status == ClaimStatus.OPEN,
             Order.designated_booster_id.is_(None),
         ]
         order_stmt = select(Order)

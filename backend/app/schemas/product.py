@@ -5,10 +5,13 @@ platform products, SKUs, categories, booster (达人) profiles and product order
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import parse_qs, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer, field_validator
 
+from app.services.media_access import is_public_key
+from app.services.html_sanitizer import sanitize_announcement_html
 from app.schemas.serializers import serialize_datetime_utc
 
 BoosterLevelValue = Literal["NORMAL", "ACE"]
@@ -81,12 +84,29 @@ class ProductSkuResponse(BaseModel):
 # ── 商品 ─────────────────────────────────────────────────────────────────
 
 
+def _stable_product_cover(url: str) -> str:
+    """Recover historical COS signed product links saved by older admin clients."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return url
+    path = parsed.path.lstrip("/")
+    if (parsed.scheme == "https" and (parsed.hostname or "").endswith(".myqcloud.com")
+            and "q-signature" in parse_qs(parsed.query) and path.startswith("products/")
+            and is_public_key(path)):
+        return "/uploads/" + path
+    return url
+
+
+ProductCover = Annotated[str, AfterValidator(_stable_product_cover)]
+
+
 class ProductBase(BaseModel):
     title: str = Field(min_length=1, max_length=150)
     subtitle: str | None = Field(default=None, max_length=255)
     category_id: int | None = Field(default=None, ge=1)
     game_id: int | None = Field(default=None, ge=1)
-    cover_images: list[str] = Field(default_factory=list, max_length=9)
+    cover_images: list[ProductCover] = Field(default_factory=list, max_length=9)
     detail: str | None = Field(default=None, max_length=20000)
     tags: list[str] = Field(default_factory=list, max_length=10)
     sold_count: int = Field(default=0, ge=0)
@@ -111,7 +131,7 @@ class ProductUpdate(BaseModel):
     subtitle: str | None = Field(default=None, max_length=255)
     category_id: int | None = Field(default=None, ge=1)
     game_id: int | None = Field(default=None, ge=1)
-    cover_images: list[str] | None = Field(default=None, max_length=9)
+    cover_images: list[ProductCover] | None = Field(default=None, max_length=9)
     detail: str | None = Field(default=None, max_length=20000)
     tags: list[str] | None = Field(default=None, max_length=10)
     sold_count: int | None = Field(default=None, ge=0)
@@ -125,6 +145,7 @@ class ProductUpdate(BaseModel):
 
 
 class ProductListItem(BaseModel):
+    ace_only: bool = False
     id: int
     title: str
     subtitle: str | None
@@ -132,7 +153,7 @@ class ProductListItem(BaseModel):
     category_name: str | None = None
     game_id: int | None
     game_name: str | None = None
-    cover_image: str | None = None
+    cover_image: ProductCover | None = None
     tags: list[str] = Field(default_factory=list)
     min_price: Decimal | None = None
     sold_count: int
@@ -142,8 +163,8 @@ class ProductListItem(BaseModel):
 
 
 class ProductDetail(ProductListItem):
-    cover_images: list[str] = Field(default_factory=list)
-    detail: str | None = None
+    cover_images: list[ProductCover] = Field(default_factory=list)
+    detail: Annotated[str, AfterValidator(sanitize_announcement_html)] | None = None
     skus: list[ProductSkuResponse] = Field(default_factory=list)
     sort_order: int = 0
     booster_count: int = 0
@@ -171,7 +192,7 @@ class BoosterServiceBrief(BaseModel):
     price: Decimal | None
     price_unit: str = "ORDER"
     sold_count: int = 0
-    cover_image: str | None = None
+    cover_image: ProductCover | None = None
 
 
 class BoosterCard(BaseModel):
@@ -249,7 +270,7 @@ class ProductOrderCreate(BaseModel):
     designated_booster_id: int | None = Field(default=None, ge=1)
     game_account: str | None = Field(default=None, max_length=255)
     game_password: str | None = Field(default=None, max_length=100)
-    server: str | None = Field(default=None, max_length=100)
+    server: str | None = Field(default=None, max_length=50)
     # 老板联系 ID（游戏 ID / 微信等），打手接单后用来联系老板；与自定义发单一样必填
     boss_contact: str = Field(min_length=1, max_length=64)
     notes: str | None = Field(default=None, max_length=1000)

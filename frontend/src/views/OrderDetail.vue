@@ -1,4 +1,5 @@
 <script setup>
+import { safeNote } from '@/utils/safeHtml'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -18,7 +19,7 @@ import { useOrdersStore } from '@/stores/orders'
 import { useSiteStore } from '@/stores/site'
 import { getGameImage } from '@/data/gameImages'
 import api from '@/utils/api'
-import { formatDateTime, formatDueCountdown, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay, formatShortDate, getAcceptWaitMeta, payoutDelayInfo, serverNow } from '@/utils/display'
+import { formatDateTime, formatDueCountdown, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay, formatShortDate, getAcceptWaitMeta, payoutDelayInfo, serverNow, serviceFeeBreakdown } from '@/utils/display'
 import { CANCEL_PENDING_CLAIM_META, getClaimSettlementMeta, getOrderStatusBadgeClass, getOrderStatusLabel, getOrderStatusMeta, getHumanStatusLabel, getHumanStatusSubtitle } from '@/utils/order'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
 
@@ -239,7 +240,7 @@ const chatTargetUserId = computed(() => {
     return null
   }
   if (isOwner.value) {
-    return order.value.booster_id || null
+    return order.value.booster_id || order.value.designated_booster_id || null
   }
   if (isAssignedBooster.value) {
     return order.value.user_id || null
@@ -249,7 +250,7 @@ const chatTargetUserId = computed(() => {
     return order.value.user_id || null
   }
   // 代练在 PENDING 状态下也可以和老板聊（接单前沟通）
-  if (isBooster.value && !isOwner.value && order.value.status === 'PENDING') {
+  if (isBooster.value && !isOwner.value && canAcceptOrder.value) {
     return order.value.user_id || null
   }
   return null
@@ -511,6 +512,7 @@ const hasClaimed = computed(() => {
   if (!order.value || !currentUser.value) {
     return false
   }
+  if (myClaim.value) return myClaim.value.status !== 'CANCELLED'
   if (isAssignedBooster.value) {
     return true
   }
@@ -638,7 +640,17 @@ function payoutDelayIsDefault(o) {
   return payoutDelayInfo(o).isDefault
 }
 
+const myCommission = ref(null)
+watch(isBooster, async (enabled) => {
+  if (enabled) myCommission.value = await api.get('/me/commission').then((r) => r.data).catch(() => null)
+  else myCommission.value = null
+}, { immediate: true })
+
 const serviceFeeView = computed(() => {
+  if (viewRole.value === 'booster' && myCommission.value?.enabled && order.value?.service_fee_source === 'GLOBAL') {
+    const breakdown = serviceFeeBreakdown(order.value.price, myCommission.value.current_rate)
+    return breakdown.fee > 0 ? { ...breakdown, rate: formatFeeRate(breakdown.ratePercent) } : null
+  }
   const fee = Number(order.value?.service_fee_amount ?? 0)
   if (!(fee > 0)) return null
   return {
@@ -892,12 +904,8 @@ async function handleConfirmClaim() {
     } else {
       // 失败（含 409 重复确认）：保留页面顶部错误提示，同时中央强提醒。
       showClaimModal.value = false
-      // 验证码无论因何失败都已被服务端消费（校验成功后才可能落到其他
-      // 业务错误），必须换一张；错误码/业务提示仍按原分支展示。
-      if (claimCaptchaRequired.value) {
-        claimCaptchaCode.value = ''
-        refreshAcceptCaptcha()
-      }
+      claimCaptchaCode.value = ''
+      claimCaptchaId.value = ''
       errorMessage.value = result.error || '接单失败，请稍后重试'
       const dailyLimit = parseDailyLimitInfo(result.detail)
       if (dailyLimit) {
@@ -1442,12 +1450,23 @@ function onAfterSaleAccepted() {
 // 避免老板点进申请页、填完表单才被拒。拉不到时按「无已裁定售后」处理，
 // 后端那层校验仍是最终权威。
 const afterSaleApproved = ref(false)
+const otherAfterSaleEligible = ref(false)
 // 售后处理中弹窗（老板侧）：查看案情 / 撤回售后
 const showAfterSaleStatusModal = ref(false)
 
 // 售后申请：已完成或已取消单可发起（路由见 router/index.js afterSaleApply）。
 // 已取消但从未被接单的订单不在此处额外拦截：是否能申请由后端判定并以
 // 400 提示为准，避免前端规则与后端分成/责任口径不一致。
+function returnToOrderList() {
+  const back = window.history.state?.back
+  if (typeof back === 'string' && back.startsWith('/') && !back.startsWith('//')
+      && ['orders', 'boss-orders', 'hall'].includes(router.resolve(back).name)) {
+    router.back()
+    return
+  }
+  router.push({ name: authStore.isBoss ? 'boss-orders' : 'orders' })
+}
+
 function goToAfterSaleApply(orderId) {
   router.push({ name: 'afterSaleApply', params: { id: orderId } })
 }
@@ -1455,11 +1474,13 @@ function goToAfterSaleApply(orderId) {
 async function refreshAfterSaleGate(orderId = order.value?.id) {
   // 非老板、非已完成/已取消没有售后入口；PENDING 与 APPROVED 互斥，进行中时无需再拉
   const status = order.value?.status
+  otherAfterSaleEligible.value = false
   if (!isOwner.value || orderId == null || (status !== 'COMPLETED' && status !== 'CANCELLED')) {
     afterSaleApproved.value = false
     return
   }
-  if (order.value?.after_sale_pending) {
+  const multiple = Number(order.value?.max_claims) > 1 || status === 'CANCELLED'
+  if (order.value?.after_sale_pending && !multiple) {
     afterSaleApproved.value = false
     return
   }
@@ -1467,7 +1488,20 @@ async function refreshAfterSaleGate(orderId = order.value?.id) {
   // 期间换单/换号：丢弃不属于当前订单的结果
   if (String(order.value?.id) !== String(orderId)) return
   if (!result.success) return
-  afterSaleApproved.value = (result.data || []).some((item) => item.status === 'APPROVED')
+  const cases = result.data || []
+  if (multiple) {
+    const claims = Number(ordersStore.claimsOrderId) === Number(orderId)
+      ? { success: true, data: ordersStore.claims } : await ordersStore.fetchClaims(orderId)
+    if (String(order.value?.id) !== String(orderId) || !claims.success) return
+    const active = (claims.data || []).filter((c) => c.status === 'SETTLED' || status === 'CANCELLED')
+    const resolved = new Set(cases.filter((item) => item.status === 'APPROVED' || item.status === 'PENDING').map((item) => item.booster_id))
+    otherAfterSaleEligible.value = active.some((c) => !resolved.has(c.booster_id))
+    if (active.length) {
+      afterSaleApproved.value = !order.value.after_sale_pending && !otherAfterSaleEligible.value
+      return
+    }
+  }
+  afterSaleApproved.value = !order.value.after_sale_pending && cases.some((item) => item.status === 'APPROVED')
 }
 
 // 撤回成功：售后由 PENDING 转 CLOSED，需同时刷新订单标记与「已裁定」判据
@@ -1660,7 +1694,7 @@ onUnmounted(() => {
         class="fixed inset-x-0 z-30 border-t border-line-1 bg-surface p-3 xl:hidden"
         style="bottom: calc(56px + env(safe-area-inset-bottom))"
       >
-        <button type="button" class="btn-secondary w-full py-3" @click="router.push({ name: 'orders' })">
+        <button type="button" class="btn-secondary w-full py-3" @click="returnToOrderList">
           返回列表
         </button>
       </div>
@@ -1769,6 +1803,15 @@ onUnmounted(() => {
           <p v-if="myClaim && order.boss_contact" class="mt-1 text-xs text-ink-3">接单后请尽快添加老板好友沟通进度</p>
         </div>
 
+        <div v-if="myClaim && (order.game_account || order.game_password)" class="mt-4 info-tile">
+          <p class="info-tile__label">游戏登录信息</p>
+          <p v-if="order.game_account" class="break-all">账号 {{ order.game_account }}</p>
+          <details v-if="order.game_password">
+            <summary class="cursor-pointer">显示游戏密码</summary>
+            <p class="break-all">{{ order.game_password }}</p>
+          </details>
+        </div>
+
         <div v-if="order.description_raw || order.notes || order.user?.username || order.booster" class="mt-6 grid gap-4 sm:grid-cols-2">
           <div v-if="order.description_raw" class="info-tile min-w-0">
             <p class="info-tile__label">需求</p>
@@ -1777,7 +1820,7 @@ onUnmounted(() => {
           <div v-if="order.notes" class="info-tile min-w-0">
             <p class="info-tile__label">备注</p>
             <!-- 备注支持HTML（与公告同一套后端清洗）：老数据纯文本已转义，新数据保留排版 -->
-            <div class="info-tile__value rich-note break-words" v-html="order.notes"></div>
+            <div class="info-tile__value rich-note break-words" v-html="safeNote(order.notes)"></div>
           </div>
           <div v-if="order.user?.username" class="info-tile min-w-0">
             <p class="info-tile__label">用户</p>
@@ -2117,7 +2160,7 @@ onUnmounted(() => {
               class="od-ops__chip btn-secondary w-full py-3"
               disabled
             >
-              {{ getClaimSettlementMeta(myClaim, now.value).label }}
+              {{ getClaimSettlementMeta(myClaim, now).label }}
             </button>
 
             <button
@@ -2202,6 +2245,8 @@ onUnmounted(() => {
               {{ afterSaleApproved ? '售后已处理' : (order.after_sale_pending ? '售后处理中' : '售后') }}
             </button>
 
+            <button v-if="isOwner && order.after_sale_pending && otherAfterSaleEligible" type="button" class="od-ops__chip btn-secondary" @click="goToAfterSaleApply(order.id)">为其他打手申请售后</button>
+
             <!-- 重建 / 续单：老板要求所有订单都可操作（不限状态，打手交全部单/
                  进行中单争议无回应时先派再谈），带原单进创建页预填 -->
             <button
@@ -2259,7 +2304,7 @@ onUnmounted(() => {
               </button>
             </template>
 
-            <button class="od-ops__back btn-secondary w-full py-3" @click="router.push({ name: 'orders' })">返回列表</button>
+            <button class="od-ops__back btn-secondary w-full py-3" @click="returnToOrderList">返回列表</button>
           </div>
         </aside>
       </div>
@@ -2322,7 +2367,7 @@ onUnmounted(() => {
       <div class="empty-state__icon" aria-hidden="true">⏳</div>
       <h2 class="empty-state__title">该单已被接走或已下架</h2>
       <p class="empty-state__copy">这条订单刚刚被其他打手接走或已停止接单，看看大厅里的其他订单吧。</p>
-      <button type="button" class="btn-secondary mt-4 !px-5 !py-2.5" @click="router.push({ name: 'orders' })">
+      <button type="button" class="btn-secondary mt-4 !px-5 !py-2.5" @click="returnToOrderList">
         返回大厅
       </button>
     </section>
@@ -2496,7 +2541,7 @@ onUnmounted(() => {
             <div class="mt-4 rounded-tile border border-line-1 bg-surface-2 p-4">
               <p class="info-tile__label">固定到账金额</p>
               <p class="mt-1 text-2xl font-semibold tabular-nums text-price">
-                {{ formatMoneyFixed(Number(order?.net_amount ?? order?.price ?? 0)) }}
+                {{ formatMoneyFixed(Number(serviceFeeView?.net ?? order?.price ?? 0)) }}
               </p>
               <p class="mt-2 text-xs leading-5 text-ink-2">
                 审核通过后按此固定金额立即结算到对方钱包，不可调整。

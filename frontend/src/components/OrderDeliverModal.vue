@@ -1,4 +1,5 @@
 <script setup>
+import SignedImage from '@/components/SignedImage.vue'
 import { computed, ref, watch } from 'vue'
 import { useOrdersStore } from '@/stores/orders'
 import { compressImageFile } from '@/utils/imageCompress'
@@ -322,7 +323,7 @@ async function handleSubmit() {
               <p class="helper-text mb-2">已保存的草稿附件（{{ existingAttachments.length }} 张）</p>
               <div class="grid grid-cols-3 gap-3 sm:grid-cols-5">
                 <div v-for="(attachment, index) in existingAttachments" :key="attachment.id || attachment.url || index" class="relative overflow-hidden rounded-tile border border-line-1 bg-surface-2">
-                  <img v-if="attachment?.url" :src="attachment.url" :alt="attachment.filename || attachment.name || `已保存附件 ${index + 1}`" class="h-20 w-full object-cover" />
+                  <SignedImage v-if="attachment?.url" :raw-url="attachment.url" :alt="attachment.filename || attachment.name || `已保存附件 ${index + 1}`" class="h-20 w-full object-cover" />
                   <div v-else class="flex h-20 items-center justify-center px-2 text-center text-xs text-ink-3">{{ attachment.filename || attachment.name || `已保存附件 ${index + 1}` }}</div>
                   <button
                     v-if="Array.isArray(existingAttachments)"

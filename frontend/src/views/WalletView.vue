@@ -1,4 +1,7 @@
 <script setup>
+import { checkoutDraft, setCheckoutTrade } from '@/utils/checkoutDraft'
+import { rawKeyFor } from '@/utils/signedImage'
+import SignedImage from '@/components/SignedImage.vue'
 import BoosterIncomePanel from '@/components/wallet/BoosterIncomePanel.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -25,6 +28,8 @@ import { describeRefreshRule, quotaNotice, validateWithdrawAmount } from '@/util
 
 const route = useRoute()
 const router = useRouter()
+const checkoutRecharge = ref(false)
+const resumeCheckout = computed(() => checkoutDraft(authStore.user?.id))
 const walletStore = useWalletStore()
 const authStore = useAuthStore()
 const ordersStore = useOrdersStore()
@@ -162,6 +167,7 @@ async function submitRecharge() {
 
   rechargeMessage.value = { type: 'success', text: '正在跳转到支付页面…' }
   showRechargeModal.value = false
+  if (checkoutRecharge.value && result.data?.trade_no) setCheckoutTrade(authStore.user.id, result.data.trade_no)
   submitPayForm(result.data?.pay_url, result.data?.params)
   await Promise.all([walletStore.fetchMyRecharges({ page: 1 }), walletStore.fetchWallet()])
 }
@@ -237,7 +243,7 @@ async function submitDepositTransfer() {
   }
   depositMessage.value = { type: 'success', text: '保证金已转入并冻结' }
   depositForm.value.amount = ''
-  await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet()])
+  await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 }), fetchReviewClaims()])
 }
 
 async function fetchDepositData() {
@@ -277,7 +283,7 @@ async function submitDepositReturn() {
   }
   depositMessage.value = { type: 'success', text: '保证金已转回可用余额' }
   depositReturnForm.value.amount = ''
-  await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet()])
+  await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 }), fetchReviewClaims()])
 }
 
 const withdrawForm = ref({ amount: '', channel: 'ALIPAY', account_name: '', account_no: '' })
@@ -433,6 +439,12 @@ const transactionsPagination = computed(() => walletStore.transactionsPagination
 const myWithdrawals = computed(() => walletStore.myWithdrawals)
 const myWithdrawalsPagination = computed(() => walletStore.myWithdrawalsPagination)
 const myRecharges = computed(() => walletStore.myRecharges)
+watch(myRecharges, (items) => {
+  const draft = checkoutDraft(authStore.user?.id)
+  if (!draft?.tradeNo || !items.some((item) => item.trade_no === draft.tradeNo && item.status === 'SUCCESS')) return
+  setCheckoutTrade(authStore.user.id, null)
+  router.replace({ name: 'boss-checkout', params: { id: draft.productId }, query: { resume: '1' } })
+})
 const myRechargesPagination = computed(() => walletStore.myRechargesPagination)
 
 function messageClass(type) {
@@ -493,7 +505,7 @@ async function submitWithdrawal() {
     account_no: withdrawForm.value.account_no.trim(),
   }
   if (qrcode.value?.url) {
-    payload.qrcode_url = qrcode.value.url
+    payload.qrcode_url = rawKeyFor(qrcode.value.url) || qrcode.value.url
   }
   const result = await walletStore.createWithdrawal(payload)
 
@@ -555,11 +567,12 @@ async function refreshAll() {
 onMounted(() => {
   // 从接单失败弹窗「去充值」跳转过来：直接打开充值弹层，并清掉 URL 参数避免重进再弹
   if (route.query.recharge === '1' && !authStore.isAdmin) {
+    checkoutRecharge.value = resumeCheckout.value?.productId === Number(route.query.checkout)
     openRecharge()
     // 老板端下单余额不足时会带上差额（?amount=），直接预填充值金额
     const amount = Number(route.query.amount)
     if (Number.isFinite(amount) && amount > 0) rechargeForm.value.amount = String(Math.ceil(amount))
-    router.replace({ query: { ...route.query, recharge: undefined, amount: undefined } })
+    router.replace({ query: { ...route.query, recharge: undefined, amount: undefined, checkout: undefined } })
   }
   // 并行拉取：钱包数据与审核中报名单互不依赖，串行会放大远程库延迟
   // 渠道开关单独一路：拉不到（如 403）不阻塞页面，isChannelEnabled 会按默认全开兜底
@@ -584,6 +597,7 @@ onUnmounted(() => {
           <p class="eyebrow">资金中心</p>
           <h1 class="section-title">我的钱包</h1>
           <div class="flex flex-wrap items-center gap-2.5">
+            <router-link v-if="resumeCheckout" class="btn-secondary" :to="{ name: 'boss-checkout', params: { id: resumeCheckout.productId }, query: { resume: '1' } }">返回结算</router-link>
             <button
               v-if="rechargeConfig.enabled"
               type="button"
@@ -646,11 +660,11 @@ onUnmounted(() => {
             </div>
             <div class="shrink-0 text-right">
               <p class="text-sm font-semibold tabular-nums text-price">{{ claim.order ? formatOrderPrice(claim.order) : formatPrice(0) }}</p>
-              <p :class="['mt-0.5 text-xs', getClaimSettlementMeta(claim, now.value).tagClass]">{{ getClaimSettlementMeta(claim, now.value).label }}</p>
-              <p v-if="getClaimSettlementMeta(claim, now.value).isPendingSettlement && claim.settlement_due_at" class="mt-1 text-xs text-ink-3">
+              <p :class="['mt-0.5 text-xs', getClaimSettlementMeta(claim, now).tagClass]">{{ getClaimSettlementMeta(claim, now).label }}</p>
+              <p v-if="getClaimSettlementMeta(claim, now).isPendingSettlement && claim.settlement_due_at" class="mt-1 text-xs text-ink-3">
                 预计 {{ formatDateTime(claim.settlement_due_at) }} 自动结算
               </p>
-              <p v-if="getClaimSettlementMeta(claim, now.value).countdown" class="mt-1 text-xs text-ink-3">
+              <p v-if="getClaimSettlementMeta(claim, now).countdown" class="mt-1 text-xs text-ink-3">
                 {{ formatDateTime(claim.settlement_due_at) }} 自动入账
               </p>
             </div>
@@ -752,7 +766,7 @@ onUnmounted(() => {
             </p>
             <p v-else class="helper-text">
               转回后保证金减少，档位权益会随之变化。最后一单完结后冷却
-              {{ depositOverview?.return_cooldown_days || 7 }} 天即可转回。
+              {{ depositOverview?.return_cooldown_days ?? 7 }} 天即可转回。
             </p>
           </div>
           <button
@@ -923,8 +937,8 @@ onUnmounted(() => {
         <div v-if="showQrcodeUpload" class="lg:col-span-2">
           <label class="label" for="withdraw-qrcode">收款二维码（可选）</label>
           <div v-if="qrcode" class="flex flex-wrap items-center gap-4">
-            <img
-              :src="qrcode.url"
+            <SignedImage
+              :raw-url="qrcode.url"
               alt="收款二维码"
               class="h-24 w-24 rounded-tile border border-line-1 bg-surface-2 object-cover"
             />

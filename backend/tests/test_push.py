@@ -5,7 +5,7 @@ import pytest
 from tests.conftest import auth_header
 
 SUBSCRIPTION = {
-    "endpoint": "https://push.example.test/subscription-a",
+    "endpoint": "https://fcm.googleapis.com/subscription-a",
     "p256dh": "p256dh-original",
     "auth": "auth-original",
 }
@@ -78,3 +78,8 @@ async def test_reposting_endpoint_updates_keys(client, registered_user):
         assert len(subscriptions) == 1
         assert subscriptions[0].p256dh == "p256dh-updated"
         assert subscriptions[0].auth == "auth-updated"
+
+async def test_subscription_requires_browser_provider(client, registered_user):
+    payload = {**SUBSCRIPTION, "endpoint": "https://example.org/subscription"}
+    response = await client.post("/push/subscribe", json=payload, headers=auth_header(registered_user))
+    assert response.status_code == 422

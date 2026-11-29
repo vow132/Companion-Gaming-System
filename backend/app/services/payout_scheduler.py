@@ -285,14 +285,14 @@ async def _scan_due_payouts_page(
                 # database state before settling.
                 locked_order = (
                     await db.execute(
-                        select(Order).where(Order.id == order.id).with_for_update()
+                        select(Order).where(Order.id == order.id).with_for_update().execution_options(populate_existing=True)
                     )
                 ).scalar_one_or_none()
                 locked_claim = (
                     await db.execute(
                         select(OrderClaim)
                         .where(OrderClaim.id == claim.id)
-                        .with_for_update()
+                        .with_for_update().execution_options(populate_existing=True)
                     )
                 ).scalar_one_or_none()
                 if locked_order is None or locked_claim is None:
@@ -354,21 +354,22 @@ async def _scan_due_payouts_page(
                     locked_order,
                     locked_claim,
                 )
-            if done:
-                # 每个名额结算完立刻提交：行锁只持有到本名额结束，不再跨名额
-                # 累积到整轮扫描结束——此前审核/取消/接单会撞上调度器持锁窗口。
-                try:
-                    await db.commit()
-                except Exception as exc:
-                    logger.warning(
-                        "Payout scan commit failed for claim %s (order %s): %s",
-                        claim.id,
-                        order.id,
-                        exc,
-                    )
-                    await db.rollback()
-                    continue
-                settled_claim_ids.append(claim.id)
+            if not done:
+                continue
+            # 每个名额结算完立刻提交：行锁只持有到本名额结束，不再跨名额
+            # 累积到整轮扫描结束——此前审核/取消/接单会撞上调度器持锁窗口。
+            try:
+                await db.commit()
+            except Exception as exc:
+                logger.warning(
+                    "Payout scan commit failed for claim %s (order %s): %s",
+                    claim.id,
+                    order.id,
+                    exc,
+                )
+                await db.rollback()
+                continue
+            settled_claim_ids.append(claim.id)
         except Exception as exc:
             logger.warning(
                 "Payout delay auto-settle failed for claim %s (order %s): %s",

@@ -10,8 +10,7 @@ MySQL / 改备份逻辑后执行），失败即说明备份不可用，需要立
     # 校验本地文件（CI 用）
     python -m scripts.verify_backup_restore --file /tmp/backup.sql.gz
 
-需要 MYSQL_ROOT_PASSWORD（建/删临时库需要 root 权限；compose 已注入后端
-容器）。校验项：
+需要 MYSQL_ROOT_PASSWORD（建/删临时库需要 root 权限；由独立恢复演练容器提供）。校验项：
 1. dump 能被 mysql 客户端完整导入（无报错）；
 2. 临时库的 alembic 版本与代码 head 一致；
 3. 临时库的表集合与生产库一致；
@@ -25,6 +24,7 @@ import argparse
 import asyncio
 import gzip
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,16 +54,17 @@ def _root_url(database: str | None = None):
 
 
 def _defaults_file() -> Path:
+    from app.services.db_backup_service import _quote_option_value
     url = _root_url()
     lines = [
         "[client]",
-        f"host={url.host or '127.0.0.1'}",
+        f"host={_quote_option_value(url.host or '127.0.0.1')}",
         f"port={int(url.port or 3306)}",
-        f"user={url.username}",
+        f"user={_quote_option_value(url.username)}",
         "default-character-set=utf8mb4",
     ]
     if url.password:
-        lines.append(f'password="{url.password}"')
+        lines.append(f"password={_quote_option_value(url.password)}")
     fd, name = tempfile.mkstemp(prefix="restore-check-", suffix=".cnf")
     with os.fdopen(fd, "w") as handle:
         handle.write("\n".join(lines) + "\n")
@@ -90,17 +91,20 @@ def _import_dump(dump_path: Path, database: str) -> None:
             *_client_tls_args(),
             database,
         ]
-        with gzip.open(dump_path, "rb") as source:
-            proc = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-            assert proc.stdin is not None
-            while True:
-                chunk = source.read(1024 * 1024)
-                if not chunk:
-                    break
-                proc.stdin.write(chunk)
-            proc.stdin.close()
-            stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
-            code = proc.wait()
+        with gzip.open(dump_path, "rb") as source, tempfile.TemporaryFile() as errors:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=errors) as proc:
+                assert proc.stdin is not None
+                try:
+                    with proc.stdin:
+                        shutil.copyfileobj(source, proc.stdin, 1024 * 1024)
+                except BrokenPipeError:
+                    pass
+                except BaseException:
+                    proc.kill()
+                    raise
+                code = proc.wait()
+            errors.seek(0)
+            stderr = errors.read(2048).decode("utf-8", "replace")
         if code != 0:
             raise RuntimeError(f"导入失败（exit {code}）：{stderr.strip()[:500]}")
     finally:
@@ -110,7 +114,7 @@ def _import_dump(dump_path: Path, database: str) -> None:
 async def _download_latest(destination: Path) -> str:
     from app.models.database_backup import DatabaseBackup
     from app.services import storage_service
-    from app.services.db_backup_service import STATUS_SUCCESS, _load_cos_config, _new_session
+    from app.services.db_backup_service import STATUS_SUCCESS, _new_session
 
     async with _new_session() as session:
         from sqlalchemy import select
@@ -125,7 +129,8 @@ async def _download_latest(destination: Path) -> str:
         ).scalar_one_or_none()
     if record is None or not record.object_key:
         raise RuntimeError("没有成功的备份记录")
-    config = await _load_cos_config()
+    async with _new_session() as session:
+        config = await storage_service.get_backup_config(session, record)
     if config is None:
         raise RuntimeError("COS 未配置，无法下载备份")
     opened = await storage_service.open_stream_for_config(

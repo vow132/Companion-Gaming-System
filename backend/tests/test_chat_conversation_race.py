@@ -258,6 +258,10 @@ async def test_unique_conflict_recovery_after_rollback_returns_winner(
     order = await _create_order(client, publisher)
     order_id = order["id"]
 
+    # Exercise the unique-conflict fallback when a legacy RR reader has a
+    # snapshot predating the concurrent commit. READ COMMITTED sees the winner
+    # directly and never needs the fallback.
+    await db_session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
     publisher_obj = (
         await db_session.execute(
             select(User).where(User.id == publisher["user"]["id"])

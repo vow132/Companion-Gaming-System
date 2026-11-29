@@ -1,7 +1,7 @@
 """Admin and booster-application related schemas."""
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, field_serializer
@@ -73,6 +73,7 @@ class AdminWalletAdjustRequest(BaseModel):
     """Request body for a manual wallet adjustment."""
 
     amount: Decimal = Field(
+        max_digits=12, decimal_places=2,
         description="调整金额，正数加余额、负数扣余额",
         examples=[50.00, -20.00],
     )
@@ -84,7 +85,10 @@ class AdminWalletAdjustRequest(BaseModel):
         """Convert string amounts to Decimal and reject non-finite values."""
         if isinstance(v, str):
             v = v.replace("¥", "").replace("元", "").replace(",", "").strip()
-        d = Decimal(str(v))
+        try:
+            d = Decimal(str(v))
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("调整金额必须是有效数字") from exc
         if not d.is_finite():
             raise ValueError("调整金额必须是有效数字")
         return d

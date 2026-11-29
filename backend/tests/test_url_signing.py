@@ -97,7 +97,6 @@ def fake_cos(monkeypatch) -> _FakePresignClient:
     """把 COS client 换成纯本地替身，并复位签名模块的进程内状态。"""
     client = _FakePresignClient()
     monkeypatch.setattr(url_signing, "_build_client", lambda config: client)
-    monkeypatch.setattr(url_signing, "_CLIENT_CACHE", {})
     # 清理节流是进程内全局变量：不复位的话第一个用例跑完就不再清理了。
     monkeypatch.setattr(url_signing, "_last_cleanup_at", 0.0)
     return client
@@ -267,7 +266,7 @@ async def test_sign_url_reuses_cached_row_within_the_same_window(
 
     rows = (
         await db_session.execute(
-            select(SignedUrlCache).where(SignedUrlCache.object_key == "orders/stable.jpg")
+            select(SignedUrlCache).where(SignedUrlCache.object_key.endswith("/orders/stable.jpg"))
         )
     ).scalars().all()
     assert len(rows) == 1
@@ -300,7 +299,7 @@ async def test_sign_url_regenerates_when_remaining_below_safety_and_upserts(
     rows = (
         await db_session.execute(
             select(SignedUrlCache).where(
-                SignedUrlCache.object_key == "orders/near-expiry.jpg"
+                SignedUrlCache.object_key.endswith("/orders/near-expiry.jpg")
             )
         )
     ).scalars().all()
@@ -324,7 +323,7 @@ async def test_sign_url_generates_new_row_in_a_new_window(
     rows = (
         await db_session.execute(
             select(SignedUrlCache).where(
-                SignedUrlCache.object_key == "orders/next-window.jpg"
+                SignedUrlCache.object_key.endswith("/orders/next-window.jpg")
             )
         )
     ).scalars().all()
@@ -376,7 +375,8 @@ async def test_payload_signing_rewrites_managed_urls_only(db_session, cos_mode, 
             ],
         }
     )
-    signed = await url_signing.sign_urls_in_payload(db_session, response)
+    viewer = await _make_user(db_session, username="signer", role=UserRole.ADMIN)
+    signed = await url_signing.sign_urls_in_payload(db_session, response, viewer)
     assert signed.attachments[0].url.startswith("https://")
     # 原对象不能被就地改写（避免污染 ORM/共享响应）
     assert response.attachments[0].url == "/uploads/orders/pic.jpg"
@@ -495,6 +495,9 @@ async def test_authorize_delivery_attachment_for_claimant(db_session, cos_mode):
         db_session, publisher=publisher, url="/uploads/orders/other-3.jpg"
     )
     claim = await _make_claim(db_session, order=order, booster=claimant)
+    second_booster = await _make_user(db_session, username="second3", role=UserRole.BOOSTER)
+    await _make_claim(db_session, order=order, booster=second_booster)
+    order.max_claims = 2
     claim.delivery_attachments = [
         {
             "url": delivery_url,
@@ -505,6 +508,7 @@ async def test_authorize_delivery_attachment_for_claimant(db_session, cos_mode):
     ]
     await db_session.commit()
 
+    assert not await url_signing.authorize_url(db_session, second_booster, delivery_url)
     assert await url_signing.authorize_url(db_session, claimant, delivery_url) is True
     assert await url_signing.authorize_url(db_session, publisher, delivery_url) is True
     assert await url_signing.authorize_url(db_session, stranger, delivery_url) is False
@@ -593,7 +597,7 @@ async def test_authorize_owner_scoped_images(db_session, cos_mode):
     for url in (qr_url, after_sale_url, booster_proof_url):
         assert await url_signing.authorize_url(db_session, owner, url) is True
         assert await url_signing.authorize_url(db_session, admin, url) is True
-        assert await url_signing.authorize_url(db_session, other, url) is False
+        assert await url_signing.authorize_url(db_session, other, url) is (url == after_sale_url)
         assert await url_signing.authorize_url(db_session, None, url) is False
 
 
@@ -619,7 +623,9 @@ async def test_resign_for_user_returns_raw_url_in_local_mode(db_session, local_m
     url = "/uploads/orders/resign-7.jpg"
     await _make_order_with_attachment(db_session, publisher=publisher, url=url)
     await db_session.commit()
-    assert await url_signing.resign_for_user(db_session, publisher, url) == url
+    renewed = await url_signing.resign_for_user(db_session, publisher, url)
+    assert renewed.startswith(url + "?expires=")
+    assert "signature=" in renewed
 
 
 # =============================================================================
@@ -756,14 +762,15 @@ async def test_payload_keeps_local_urls_when_object_missing(
     monkeypatch.setattr(_storage_service, "exists_for_config", _per_key_exists)
     monkeypatch.setattr(url_signing, "_EXISTS_CACHE", {})
     try:
-        result = await url_signing.sign_urls_in_payload(db_session, payload)
+        viewer = await _make_user(db_session, username="localmedia", role=UserRole.ADMIN)
+        result = await url_signing.sign_urls_in_payload(db_session, payload, viewer)
     finally:
         monkeypatch.undo()
         _COS_EXISTS_STATE.value = original_exists
 
     legacy = result["attachments"][0]["url"]
     migrated = result["attachments"][1]["url"]
-    assert legacy == "/uploads/orders/legacy.png", "未迁移图必须保持相对路径"
+    assert legacy.startswith("/uploads/orders/legacy.png?expires="), "未迁移图必须保持相对路径"
     assert migrated.startswith("https://"), "已迁移图应签成 COS 直链"
     assert result["other"] == "https://cdn/x.jpg", "外部 URL 不得改写"
 
@@ -784,3 +791,15 @@ async def test_head_failure_falls_back_to_local_url(db_session, cos_mode, fake_c
     finally:
         _storage_service.exists_for_config = original
         url_signing._EXISTS_CACHE.clear()
+
+async def test_private_local_capability_is_bound_to_file_and_expiration(monkeypatch):
+    from app.services import media_access
+    from urllib.parse import urlsplit
+    key = "orders/private-check.jpg"
+    url = urlsplit(media_access.local_media_url(key))
+    query = url.query.encode()
+    assert media_access.valid_local_signature(key, query)
+    assert not media_access.valid_local_signature("orders/different.jpg", query)
+    assert not media_access.valid_local_signature("db-backups/full.sql.gz", query)
+    monkeypatch.setattr(media_access.time, "time", lambda: 10**12)
+    assert not media_access.valid_local_signature(key, query)

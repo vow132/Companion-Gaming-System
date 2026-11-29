@@ -1,4 +1,5 @@
 <script setup>
+import { rawKeyFor } from '@/utils/signedImage'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -10,7 +11,7 @@ import { useSiteStore } from '@/stores/site'
 import LeaderboardWidget from '@/components/leaderboard/LeaderboardWidget.vue'
 // 带签名 URL 解析与过期重试的图片组件（COS 私有读图片直连对象存储）
 import SignedImage from '@/components/SignedImage.vue'
-import { formatCount, formatPayoutDelay, formatPrice, formatShortDate, getAcceptWaitMeta, serverNow } from '@/utils/display'
+import { formatCount, formatPayoutDelay, formatPrice, formatShortDate, getAcceptWaitMeta, serverNow, serviceFeeBreakdown } from '@/utils/display'
 import { getHallOrderDisplayBadgeClass, getHallOrderDisplayStatus } from '@/utils/order'
 import api from '@/utils/api'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
@@ -233,7 +234,7 @@ function getAttachment(order) {
   const attachments = order.attachments || order.attachment_urls || []
   const first = Array.isArray(attachments) ? attachments[0] : attachments
   const url = typeof first === 'string' ? first : first?.url || ''
-  return typeof url === 'string' && url.startsWith('/uploads/orders/') ? url : ''
+  return rawKeyFor(url)?.startsWith('/uploads/orders/') ? url : ''
 }
 
 // 打手分成档位（/me/commission）：按全局费率收费的订单，结算时用打手自己的档位费率
@@ -254,7 +255,7 @@ function getTakeHome(order) {
   const tierApplies = myCommission.value?.enabled && order.service_fee_source === 'GLOBAL'
   const rate = tierApplies ? Number(myCommission.value.current_rate) : Number(order.service_fee_rate || 0)
   if (!Number.isFinite(rate) || rate <= 0) return null
-  return Math.round(price * (1 - rate / 100) * 100) / 100
+  return serviceFeeBreakdown(price, rate).net
 }
 
 // 元信息拆成独立 chip：炸单赔偿 / 到账时效 / 当前情况各自换行也不互相截断。

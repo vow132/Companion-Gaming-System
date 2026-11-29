@@ -10,14 +10,13 @@ const helpers = vi.hoisted(() => ({
   resolveImageUrl: vi.fn((url) => url),
   handleImageError: vi.fn(),
   isSignedCosUrl: vi.fn(() => true),
-  hasSignedUrlCacheEntry: vi.fn(() => false),
 }))
 
 vi.mock('@/utils/signedImage', () => ({
   resolveImageUrl: helpers.resolveImageUrl,
   handleImageError: helpers.handleImageError,
   isSignedCosUrl: helpers.isSignedCosUrl,
-  hasSignedUrlCacheEntry: helpers.hasSignedUrlCacheEntry,
+  rawKeyFor: (url) => url.startsWith('/uploads/') ? url : null,
 }))
 
 import SignedImageSfc from '../SignedImage.vue'
@@ -138,8 +137,6 @@ beforeEach(() => {
   helpers.handleImageError.mockResolvedValue(null)
   helpers.isSignedCosUrl.mockReset()
   helpers.isSignedCosUrl.mockReturnValue(true)
-  helpers.hasSignedUrlCacheEntry.mockReset()
-  helpers.hasSignedUrlCacheEntry.mockReturnValue(false)
 })
 
 afterEach(() => {
@@ -211,13 +208,21 @@ describe('SignedImage 组件', () => {
     unmount()
   })
 
-  it('非 COS 签名地址（如 LOCAL 的 /uploads 路径）不触发重签请求', async () => {
+  it('公开本地资源不触发重签请求', async () => {
     helpers.isSignedCosUrl.mockReturnValue(false)
-    const { root, unmount } = mountSignedImage({ rawUrl: RAW })
+    const { root, unmount } = mountSignedImage({ rawUrl: '/uploads/site/logo.png' })
 
     await emitImageError(root)
     await nextTick()
     expect(helpers.handleImageError).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('直接上传后首次显示本地私有附件时可以申请签名', async () => {
+    helpers.isSignedCosUrl.mockReturnValue(false)
+    const { root, unmount } = mountSignedImage({ rawUrl: RAW })
+    await emitImageError(root)
+    expect(helpers.handleImageError).toHaveBeenCalledWith(RAW)
     unmount()
   })
 

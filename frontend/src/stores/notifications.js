@@ -219,6 +219,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
   // 两处刷新都是异步失败静默，不阻塞通知入列与未读数更新。
   function refreshPublishPermissionAfterReview(payload) {
     if (payload?.type !== 'APPLICATION_APPROVED' && payload?.type !== 'APPLICATION_REJECTED') return
+    if (payload.link === '/apply') {
+      authStore.fetchCurrentUser().catch(() => {})
+      return
+    }
     if (payload?.link !== '/publish-permission') return
     authStore.fetchCurrentUser().catch(() => {})
     usePublishPermissionStore().fetchMine().catch(() => {})

@@ -1,21 +1,4 @@
-"""/uploads 回源中间件：COS 模式下从对象存储读取，未迁移老文件回源本地磁盘。
-
-背景：历史上所有上传都落在本地磁盘 ``UPLOAD_DIR``，由 ``StaticFiles`` 直接
-服务；数据库里保存的是 ``/uploads/<key>`` 这类相对 URL。切到 COS 后同一
-URL 契约不变，只是文件字节换了个存放位置，因此读路径必须按当前生效的存储
-后端回源，而不改任何客户端/前端。
-
-行为约定：
-- LOCAL 模式：完全不介入，零行为变化（继续由 StaticFiles 服务）。
-- COS 模式：先查 COS；命中即返回，附带 immutable 缓存头（文件名是 uuid，
-  内容永不变化）。
-- COS 未命中 -> 回源本地磁盘（部分迁移期间老图仍在本地，绝不能平白 404）。
-- 两边都没有 -> 交给下游（StaticFiles）产生标准 404/405 响应。
-- 配置 CDN 域名时直接 302 到 ``https://<cdn>/<key>``，省掉服务器带宽。
-
-这个中间件自己开短会话取配置（不依赖 request.state），并在进入网络 I/O 前
-关闭会话——否则一次几 MB 的图片回源会长时间占用一条数据库连接。
-"""
+"""Serve public upload keys and verify capabilities for private local images."""
 
 from __future__ import annotations
 
@@ -25,6 +8,7 @@ from starlette.responses import RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.services import storage_service
+from app.services.media_access import is_public_key, valid_local_signature
 
 logger = logging.getLogger(__name__)
 
@@ -48,12 +32,14 @@ class UploadsStorageMiddleware:
             await self.app(scope, receive, send)
             return
 
-        try:
-            key = storage_service.key_from_url(path)
-        except ValueError:
-            # 路径穿越/空 key：直接 404，不触碰磁盘或网络。
-            await self._send_simple(scope, receive, send, 404, b"Not Found")
+        key = path[len(_UPLOADS_PREFIX):]
+        if not is_public_key(key):
+            if valid_local_signature(key, scope.get("query_string", b"")):
+                await self.app(scope, receive, send)
+            else:
+                await self._send_simple(scope, receive, send, 404, b"Not Found")
             return
+
         config = await self._resolve_config()
         if config is None or config.mode != "COS":
             # LOCAL 模式（或配置读取彻底失败）：交给原来的 StaticFiles。

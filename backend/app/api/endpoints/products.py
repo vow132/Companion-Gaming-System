@@ -128,7 +128,7 @@ async def order_product(
             },
         )
     await broadcast_new_order(db, order=order, publisher=current_user, request=request)
-    return await sign_urls_in_payload(db, OrderResponse.model_validate(order))
+    return await sign_urls_in_payload(db, OrderResponse.model_validate(order), current_user)
 
 
 # ── 达人 ─────────────────────────────────────────────────────────────────

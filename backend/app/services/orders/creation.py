@@ -3,6 +3,7 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from app.services.order_attachments import owned_attachments
 from app.services.orders.common import *  # noqa: F401,F403
 
 
@@ -284,6 +285,7 @@ class OrderCreationMixin:
             payable = escrow_required - coupon_discount
             wallet_service = get_wallet_service(self._db)
             publisher_wallet = await wallet_service.get_or_create_wallet(user.id)
+            publisher_wallet = await wallet_service._lock_wallet(publisher_wallet.id)
             if _to_decimal(publisher_wallet.available_balance) < payable:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -294,9 +296,12 @@ class OrderCreationMixin:
                 status_code=status.HTTP_400_BAD_REQUEST, detail="管理员发单不走托管，不能使用优惠券"
             )
 
+        fee_enabled = order_data.service_fee_enabled if user.role == UserRole.ADMIN else None
+        fee_rate = order_data.service_fee_rate if user.role == UserRole.ADMIN else None
         title_rules = normalize_rules(setting.order_title_replacements)
         order = Order(
             user_id=user.id,
+            requires_escrow=user.role != UserRole.ADMIN,
             game_id=game.id if game is not None else order_data.game_id,
             game_name=game.name if game is not None else game_name,
             current_rank=current_rank,
@@ -315,7 +320,7 @@ class OrderCreationMixin:
             designated_booster_id=designated_booster_id,
             claim_status=ClaimStatus.OPEN,
             deadline=order_data.deadline,
-            attachments=order_data.attachments,
+            attachments=await owned_attachments(self._db, order_data.attachments, user.id) or None,
             # 需求描述自 2026-10-19 起可选：空串归一为 NULL，
             # 避免列表卡片拿到 "" 却又不回退到 AI 摘要/标题
             description_raw=(
@@ -337,10 +342,10 @@ class OrderCreationMixin:
             # 新订单在服务端按后台逐单服务费开关解析费率并烙盘；
             # 总开关关闭时一律按全局费率（任何发布者身份都一样）。
             service_fee_rate=await self._resolve_order_service_fee(
-                order_data.service_fee_enabled, order_data.service_fee_rate
+                fee_enabled, fee_rate
             ),
             service_fee_source=await self._resolve_order_service_fee_source(
-                order_data.service_fee_enabled, order_data.service_fee_rate
+                fee_enabled, fee_rate
             ),
             status=OrderStatus.PENDING,
         )
@@ -401,6 +406,7 @@ class OrderCreationMixin:
         # accept_order/assign_order rule: any registered USER may be assigned.
         booster_result = await self._db.execute(
             select(User).where(User.id == service.booster_id).with_for_update()
+            .execution_options(populate_existing=True)
         )
         booster = booster_result.scalar_one_or_none()
         if booster is None or not booster.is_active or booster.role != UserRole.BOOSTER:
@@ -408,6 +414,12 @@ class OrderCreationMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="该服务的代练已不可用",
             )
+
+        if not booster.can_accept or booster.work_status == "RESTING":
+            raise HTTPException(400, "该打手当前不可接单")
+        if await is_user_blacklisted(self._db, current_user.id, booster.id, for_update=True):
+            raise HTTPException(403, ACCEPT_BLOCKED_DETAIL)
+        await self._daily_accept_gate(booster.id)
 
         active_count = await self._active_claim_count(booster.id)
         limit = await self._global_quota_limit()
@@ -471,6 +483,7 @@ class OrderCreationMixin:
         if not is_admin_buyer:
             wallet_service = get_wallet_service(self._db)
             buyer_wallet = await wallet_service.get_or_create_wallet(current_user.id)
+            buyer_wallet = await wallet_service._lock_wallet(buyer_wallet.id)
             if _to_decimal(buyer_wallet.available_balance) < _to_decimal(price):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -485,6 +498,7 @@ class OrderCreationMixin:
         )
         order = Order(
             user_id=current_user.id,
+            requires_escrow=not is_admin_buyer,
             booster_id=service.booster_id,
             game_id=service.game_id,
             service_id=service.id,

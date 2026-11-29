@@ -48,7 +48,14 @@ const confirmAccept = ref(false)
 const assistLoading = ref(false)
 
 // 只操作进行中的那笔；没有（已被后台处理）时只展示最近一条终态
-const pending = computed(() => items.value.find((item) => item.status === 'PENDING') || null)
+const pendingItems = computed(() => items.value.filter((item) => item.status === 'PENDING'))
+const selectedCase = ref(null)
+const pending = computed(() => pendingItems.value.find((item) => item.id === selectedCase.value) || pendingItems.value[0] || null)
+watch(selectedCase, () => {
+  confirmWithdraw.value = false
+  confirmAccept.value = false
+  lightbox.value = { visible: false, index: 0 }
+})
 const latest = computed(() => (items.value.length ? items.value[0] : null))
 const display = computed(() => pending.value || latest.value)
 // 打手同意退款时实际最多扣款额：后端按平台承担服务费后的净额计算；
@@ -87,6 +94,7 @@ async function load() {
   loading.value = false
   if (result.success) {
     items.value = result.data || []
+    selectedCase.value = pendingItems.value[0]?.id ?? null
   } else {
     items.value = []
     error.value = result.error || '加载售后信息失败'
@@ -192,6 +200,12 @@ function close() {
         </div>
 
         <template v-else-if="display">
+          <label v-if="!isBoosterView && pendingItems.length > 1" class="mt-4 block">
+            <span class="label">进行中的售后</span>
+            <select v-model="selectedCase" class="input" :disabled="withdrawing">
+              <option v-for="item in pendingItems" :key="item.id" :value="item.id">#{{ item.id }} · {{ item.booster?.username || '打手' }} #{{ item.booster_id }} · {{ formatPrice(item.amount) }}</option>
+            </select>
+          </label>
           <p class="mt-3 text-sm text-ink-2">
             <template v-if="isBoosterView">
               老板发起了售后，平台核实处理期间该单暂不能提现；同意后将按你实际到账金额扣划给老板，平台已收取的服务费由平台承担，结案后提现限制解除。

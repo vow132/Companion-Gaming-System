@@ -91,7 +91,7 @@ async function updateProfile() {
 }
 
 async function handleLogout() {
-  authStore.logout()
+  await authStore.signOut().catch(() => {})
   router.push({ name: 'login' })
 }
 

@@ -1,6 +1,6 @@
 """本地文件 → 腾讯云 COS 的可中断迁移/清理任务。
 
-设计要点（单 uvicorn worker 部署）：
+设计要点：
 
 * 台账 ``storage_migrations`` 是唯一事实来源：扫描到的每个文件一行，
   ``DONE`` 行即幂等标记，重复执行迁移只会重试 ``PENDING`` 与未超次数的
@@ -16,7 +16,7 @@
 import asyncio
 import logging
 import mimetypes
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,7 +31,7 @@ from app.models.storage_migration import (
     STATUS_PURGED,
     StorageMigration,
 )
-from app.services import storage_service
+from app.services import storage_job, storage_service
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def _short_error(exc: BaseException) -> str:
 
 
 # =============================================================================
-# 任务进度（进程内状态；单 worker 部署，不做跨进程协调）
+# 运行中的任务维护计数，并将快照同步至共享上传卷。
 # =============================================================================
 
 @dataclass
@@ -114,6 +114,7 @@ def request_pause() -> None:
     """请求「当前文件处理完就停」，可重复调用。"""
     global _pause_requested
     _pause_requested = True
+    storage_job.ask_pause()
     migration_progress.paused = True
 
 
@@ -121,11 +122,12 @@ def clear_pause() -> None:
     """开始新一轮迁移前清除暂停标记。"""
     global _pause_requested
     _pause_requested = False
+    storage_job.clear_pause()
     migration_progress.paused = False
 
 
 def pause_requested() -> bool:
-    return _pause_requested
+    return _pause_requested or storage_job.should_pause()
 
 
 def reset_cleanup_progress() -> None:
@@ -153,7 +155,7 @@ def scan_local_files() -> list[tuple[str, int]]:
     files: list[tuple[str, int]] = []
     for path in root.rglob("*"):
         try:
-            if path.is_symlink() or not path.is_file():
+            if path.relative_to(root).parts[0] == storage_job.CONTROL_DIR or path.is_symlink() or not path.is_file():
                 continue
             files.append((path.relative_to(root).as_posix(), path.stat().st_size))
         except OSError as exc:
@@ -327,7 +329,7 @@ async def run_migration(app_db_factory) -> None:
         # 记录排除集合。批大小固定 20，每批新建会话。
         cursor = 0
         while True:
-            if _pause_requested:
+            if pause_requested():
                 migration_progress.paused = True
                 break
 
@@ -365,11 +367,12 @@ async def run_migration(app_db_factory) -> None:
 
                 for row_id, rel_path in batch:
                     cursor = max(cursor, row_id)
-                    if _pause_requested:
+                    if pause_requested():
                         migration_progress.paused = True
                         break
 
                     migration_progress.current_path = rel_path
+                    storage_job.save("migration", asdict(migration_progress))
                     try:
                         await _migrate_one(session, rel_path, cos_config)
                     except asyncio.CancelledError:
@@ -383,12 +386,13 @@ async def run_migration(app_db_factory) -> None:
 
                     await asyncio.sleep(ITEM_SLEEP_SECONDS)
 
-                if _pause_requested:
+                if pause_requested():
                     break
 
     finally:
         migration_progress.running = False
         migration_progress.current_path = None
+        storage_job.save("migration", asdict(migration_progress))
         # 刚才可能有一批对象刚写进 COS，签名层缓存里还记着「不存在」。
         # 不清掉的话这些图要等满 2 分钟缓存 TTL 才会变成 COS 直链。
         _invalidate_signing_exists_cache()
@@ -438,6 +442,7 @@ async def run_cleanup(app_db_factory) -> None:
                 await session.commit()
 
                 for row_id, rel_path in batch:
+                    storage_job.save("cleanup", asdict(cleanup_progress))
                     last_id = row_id
                     if not _local_path(rel_path).is_file():
                         # 本地已不在磁盘（上一轮清理过或人工删掉）：把台账落到
@@ -445,7 +450,10 @@ async def run_cleanup(app_db_factory) -> None:
                         await _mark_purged(session, rel_path)
                         continue
                     try:
-                        if not await storage_service.exists(rel_path, session):
+                        config = await storage_service.get_storage_config(session)
+                        if config.mode != "COS":
+                            raise storage_service.StorageError("存储已切回本地，停止清理")
+                        if not await storage_service.exists_for_config(rel_path, config):
                             message = "COS 中找不到该对象，已保留本地文件"
                             cleanup_progress.failed += 1
                             cleanup_progress.last_error = message
@@ -476,4 +484,5 @@ async def run_cleanup(app_db_factory) -> None:
         except OSError:  # pragma: no cover - 极端的目录不可读
             pass
         cleanup_progress.running = False
+        storage_job.save("cleanup", asdict(cleanup_progress))
         _invalidate_signing_exists_cache()

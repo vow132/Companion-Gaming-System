@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import token_session_version, verify_token
 from app.db.session import get_async_session
+from starlette.requests import HTTPConnection
+from app.models.admin_audit import AdminAuditLog
 from app.models.user import BOOSTER_ONLY_DETAIL, HALL_FORBIDDEN_DETAIL, User, UserRole
 from app.models.user_session import UserSession
 from app.services import user_session_service
@@ -26,6 +28,7 @@ security = HTTPBearer(
 
 
 async def get_current_user(
+    request: HTTPConnection,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None,
         Depends(security),
@@ -138,6 +141,11 @@ async def get_current_user(
             detail="账户已被禁用",
         )
 
+    method = request.scope.get("method")
+    if user.role == UserRole.ADMIN and method in ("POST", "PUT", "PATCH", "DELETE"):
+        log = AdminAuditLog(actor_id=user.id, method=method, path=request.url.path[:512])
+        db.add(log)
+        db.info["admin_audit"] = log
     return user
 
 
@@ -249,6 +257,7 @@ get_current_admin = require_role(UserRole.ADMIN)
 
 
 async def get_optional_current_user(
+    request: HTTPConnection,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None,
         Depends(security),
@@ -270,7 +279,7 @@ async def get_optional_current_user(
         return None
 
     try:
-        return await get_current_user(credentials, db)
+        return await get_current_user(request, credentials, db)
     except HTTPException:
         return None
 

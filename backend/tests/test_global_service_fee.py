@@ -388,13 +388,13 @@ async def test_non_admin_publish_bakes_global_rate_like_admin(
     assert resp.json()["service_fee_rate"] == "8.00"
 
 
-async def test_non_admin_publish_respects_individual_switch(
+async def test_non_admin_publish_keeps_global_rate_when_individual_switch_is_enabled(
     client: AsyncClient,
     admin_user: dict,
     registered_user: dict,
     db_session: AsyncSession,
 ):
-    """总开关开启后，普通用户发单同样可逐单关闭/自定义费率（与管理员一致）。"""
+    """开启逐单设置后，普通发布者仍按全局费率结算。"""
     from app.models.wallet import WalletTransactionType
     from app.services.wallet_service import WalletService
 
@@ -422,24 +422,24 @@ async def test_non_admin_publish_respects_individual_switch(
     assert resp.status_code == 201
     assert resp.json()["service_fee_rate"] == "8.00"
 
-    # 手填费率 → 逐单优先
+    # 普通发布者手填费率仍按全局费率
     resp = await client.post(
         "/orders/create",
         json=_order_payload(service_fee_enabled=True, service_fee_rate="20"),
         headers=auth_header(registered_user),
     )
     assert resp.status_code == 201
-    assert resp.json()["service_fee_rate"] == "20.00"
+    assert resp.json()["service_fee_rate"] == "8.00"
 
-    # 显式关闭 → 本单不收
+    # 普通发布者显式关闭仍按全局费率
     resp = await client.post(
         "/orders/create",
         json=_order_payload(service_fee_enabled=False),
         headers=auth_header(registered_user),
     )
     assert resp.status_code == 201
-    assert resp.json()["service_fee_rate"] == "0.00"
-    assert resp.json()["net_amount"] == "150.00"
+    assert resp.json()["service_fee_rate"] == "8.00"
+    assert resp.json()["net_amount"] == "138.00"
 
 
 async def test_public_service_fee_settings_readable_by_any_user(

@@ -6,6 +6,8 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
 
+from app.api.notification_utils import notify_user
+from app.models.notification import NotificationType
 from app.api.chat_utils import send_order_system_message
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
 from app.models.booster_service import BoosterService
@@ -209,6 +211,10 @@ async def order_from_service(
         current_user=current_user,
     )
 
+    await notify_user(
+        db, user_id=service.booster_id, type=NotificationType.ORDER_ACCEPTED,
+        title="服务卡收到新订单", content=order.title, link=f"/orders/{order.id}", ref_id=order.id,
+    )
     chat_service = get_chat_service(db)
     await chat_service.create_or_get_conversation(
         current_user=current_user,

@@ -119,7 +119,7 @@ onMounted(load)
                 <template v-else>有效期至 {{ formatDateTime(c.expires_at) }}</template>
               </p>
             </div>
-            <router-link v-if="c.status === 'UNUSED'" :to="c.scope === 'PRODUCT' ? { name: 'boss-category' } : { name: 'order-create' }" class="bx-btn bx-btn-ghost bx-btn-sm">去使用</router-link>
+            <router-link v-if="c.status === 'UNUSED'" :to="c.scope === 'CUSTOM' ? { name: 'order-create' } : { name: 'boss-category' }" class="bx-btn bx-btn-ghost bx-btn-sm">去使用</router-link>
           </li>
         </ul>
       </section>

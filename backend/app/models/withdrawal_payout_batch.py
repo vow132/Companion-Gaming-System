@@ -134,6 +134,8 @@ class WithdrawalPayoutBatch(Base):
         nullable=True,
     )
 
+    # 导出后冻结批次成员。
+    exported_at: Mapped[datetime | None] = mapped_column(nullable=True)
     # 导入回单的时间。
     imported_at: Mapped[datetime | None] = mapped_column(
         nullable=True,

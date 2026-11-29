@@ -16,6 +16,9 @@ LOCAL 模式或预签名失败时，前端继续走原有的 multipart 端点，
 """
 
 from pathlib import Path
+import re
+
+import anyio
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, status
@@ -30,6 +33,8 @@ from app.models.order import Order
 from app.models.user import User, UserRole
 from app.schemas.order import OrderAttachment, OrderDeliveryAttachment
 from app.services import storage_service
+from app.services.file_service import _validate_and_normalize_image
+from app.services.order_attachments import lock_order_for_attachment
 from app.services.order_service import get_order_service
 
 router = APIRouter(prefix="/uploads", tags=["直传"])
@@ -120,14 +125,7 @@ def _validate_name(name: str) -> str:
 async def _load_order_for_attachment(
     db, order_service, order_id: int, current_user: User
 ) -> Order:
-    order = await order_service.get_order_by_id(order_id, current_user)
-    if current_user.role not in (UserRole.ADMIN, UserRole.USER) or (
-        current_user.role != UserRole.ADMIN and order.user_id != current_user.id
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="无权修改此订单附件"
-        )
-    return order
+    return await lock_order_for_attachment(db, order_id, current_user)
 
 
 async def _load_claim_for_delivery(db, order_service, order_id: int, current_user: User):
@@ -179,7 +177,7 @@ async def presign_upload(
                 detail="每单最多上传5张交付附件",
             )
 
-    key = f"{_scope_prefix(payload.scope)}{uuid4().hex}{_SUFFIX_BY_TYPE[content_type]}"
+    key = f"staging/{_scope_prefix(payload.scope)}{payload.order_id}/{current_user.id}/{uuid4().hex}{_SUFFIX_BY_TYPE[content_type]}"
     upload_url = await storage_service.presign_put(
         key, content_type, db, expires=_PRESIGN_EXPIRES_SECONDS
     )
@@ -218,81 +216,54 @@ async def commit_upload(
     content_type = _normalize_content_type(payload.content_type)
     name = _validate_name(payload.name)
     prefix = _scope_prefix(payload.scope)
-    key = storage_service.normalize_key(payload.key)
-    # 只接受后端刚签发的随机 key 形态：scope 前缀 + uuid + 允许后缀。
-    if not key.startswith(prefix) or "/" in key[len(prefix):] or ".." in key:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="直传对象 key 无效"
-        )
-    if not key.endswith(_SUFFIX_BY_TYPE[content_type]):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="直传对象类型不匹配"
-        )
+    staging_prefix = f"staging/{prefix}{payload.order_id}/{current_user.id}/"
+    suffix = _SUFFIX_BY_TYPE[content_type]
+    key = payload.key
+    if not re.fullmatch(re.escape(staging_prefix) + r"[0-9a-f]{32}" + re.escape(suffix), key):
+        raise HTTPException(400, "直传对象 key 与本次订单、用户或类型不匹配")
+
+    order_service = get_order_service(db)
+    if payload.scope == _SCOPE_ORDER_ATTACHMENT:
+        owner = await lock_order_for_attachment(db, payload.order_id, current_user)
+        field = "attachments"
+        model = OrderAttachment
+    else:
+        _, owner = await _load_claim_for_delivery(db, order_service, payload.order_id, current_user)
+        field = "delivery_attachments"
+        model = OrderDeliveryAttachment
+
+    final_stem = f"/uploads/{prefix}{payload.order_id}/{Path(key).stem}"
+    items = [model.model_validate(item) for item in getattr(owner, field) or []]
+    for item in items:
+        if item.url.rsplit(".", 1)[0] == final_stem:
+            return item
+    if len(items) >= _MAX_ATTACHMENTS:
+        raise HTTPException(400, "最多上传5张图片")
 
     info = await storage_service.object_info(key, db)
-    if info is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="直传文件未找到，请重新上传",
-        )
-    size, actual_type = info
-    if size <= 0:
+    if not info:
+        raise HTTPException(400, "直传文件未找到")
+    size, mime = info
+    if not 0 < size <= _MAX_IMAGE_BYTES:
         await storage_service.delete(key, db)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="直传文件为空"
-        )
-    if size > _MAX_IMAGE_BYTES:
+        raise HTTPException(400, "图片大小不能超过10MB")
+    if (mime or "").split(";")[0].lower().strip() not in ("", content_type, "application/octet-stream"):
         await storage_service.delete(key, db)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="图片大小不能超过10MB",
-        )
-    actual_type = (actual_type or "").split(";")[0].strip().lower()
-    if actual_type and actual_type not in (content_type, "application/octet-stream"):
+        raise HTTPException(400, "直传对象类型不匹配")
+
+    # Read a bounded snapshot so reusing the browser's PUT URL can only change
+    # the staging object. Only backend-validated bytes reach the immutable key.
+    data = await storage_service.read_prefix(key, db, length=_MAX_IMAGE_BYTES + 1)
+    if not data or len(data) > _MAX_IMAGE_BYTES or not _looks_like_image(data, content_type):
         await storage_service.delete(key, db)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="直传对象类型不匹配"
-        )
-
-    # 内容必须是真正的图片：直传没有经过 PIL，这里按魔数兜底。
-    head = await storage_service.read_prefix(key, db, length=32)
-    if head is None or not _looks_like_image(head, content_type):
-        await storage_service.delete(key, db)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="图片内容无效"
-        )
-
-    url = f"/uploads/{key}"
-    order_service = get_order_service(db)
-
-    if payload.scope == _SCOPE_ORDER_ATTACHMENT:
-        order = await _load_order_for_attachment(
-            db, order_service, payload.order_id, current_user
-        )
-        attachments = _attachment_items(order)
-        if len(attachments) >= _MAX_ATTACHMENTS:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="订单最多上传5张图片"
-            )
-        item = OrderAttachment(url=url, name=name, size=size, content_type=content_type)
-        attachments.append(item)
-        order.attachments = [entry.model_dump() for entry in attachments]
-        await db.flush()
-        return item
-
-    order, claim = await _load_claim_for_delivery(
-        db, order_service, payload.order_id, current_user
+        raise HTTPException(400, "图片内容无效或超过10MB")
+    normalized, suffix, content_type = await anyio.to_thread.run_sync(
+        _validate_and_normalize_image, data, content_type, suffix
     )
-    items = _delivery_attachment_items(claim.delivery_attachments)
-    if len(items) >= _MAX_ATTACHMENTS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="每单最多上传5张交付附件",
-        )
-    item = OrderDeliveryAttachment(
-        url=url, name=name, size=size, content_type=content_type
-    )
-    items.append(item)
-    claim.delivery_attachments = [entry.model_dump() for entry in items]
+    url = final_stem + suffix
+    await storage_service.save_bytes(normalized, url.removeprefix("/uploads/"), content_type, db)
+    item = model(url=url, name=name, size=len(normalized), content_type=content_type)
+    setattr(owner, field, [entry.model_dump() for entry in [*items, item]])
     await db.flush()
+    await storage_service.delete(key, db)
     return item

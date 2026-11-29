@@ -33,6 +33,7 @@ class UserSession(Base):
     )
     sid: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     device_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    refresh_generation: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0", default=0)
     user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

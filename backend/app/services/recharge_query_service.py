@@ -37,6 +37,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.outbound import public_addresses
 from app.models.payment_gateway import PaymentGateway
 from app.models.recharge import RechargeOrder, RechargeStatus
 from app.services.payment_gateway_service import resolve_query_url
@@ -159,10 +160,22 @@ async def _fetch_upstream(
     )
     last_error = "上游查询失败"
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    url = httpx.URL(query_url)
+    if url.scheme != "https" or not url.host:
+        return None, "支付网关必须使用公网 HTTPS 地址"
+    try:
+        addresses = await asyncio.to_thread(public_addresses, url.host, url.port or 443)
+    except (ValueError, OSError):
+        return None, "支付网关地址解析失败或不是公网地址"
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
         for attempt in range(MAX_QUERY_RETRIES + 1):
             try:
-                response = await client.get(query_url, params=params)
+                address = addresses[attempt % len(addresses)][4][0]
+                response = await client.get(
+                    url.copy_with(host=address), params=params,
+                    headers={"Host": url.netloc.decode("ascii")},
+                    extensions={"sni_hostname": url.raw_host.decode("ascii")},
+                )
             except httpx.TimeoutException as err:
                 # 超时信息里不含查询参数，可以安全记录类型名
                 last_error = f"上游查询超时（{type(err).__name__}）"

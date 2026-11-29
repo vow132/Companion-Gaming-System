@@ -3,6 +3,7 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from app.services.order_attachments import owned_attachments
 from app.services.orders.common import *  # noqa: F401,F403
 
 
@@ -29,7 +30,12 @@ class OrderAdminMixin:
         Raises:
             HTTPException: If order cannot be updated.
         """
-        order = await self.get_order_by_id(order_id)
+        order = await self._db.scalar(
+            select(Order).where(Order.id == order_id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if order is None:
+            raise HTTPException(404, "订单不存在")
 
         # Only pending orders can be updated
         if order.status != OrderStatus.PENDING:
@@ -47,6 +53,11 @@ class OrderAdminMixin:
 
         # Update fields
         update_data = order_data.model_dump(exclude_unset=True)
+        if "attachments" in update_data:
+            update_data["attachments"] = await owned_attachments(self._db, order_data.attachments, order.user_id)
+        if user.role != UserRole.ADMIN:
+            update_data.pop("service_fee_enabled", None)
+            update_data.pop("service_fee_rate", None)
         # 指定派单单人单：v1 不支持改派，也不允许把名额改回多人（含显式 None，
         # 它会被下游 setattr 成 NULL 触发 CHECK 约束）。
         if (
@@ -58,6 +69,23 @@ class OrderAdminMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="指定派单只能保留 1 个接单名额",
             )
+        if any(update_data[k] is None for k in ("price", "max_claims") if k in update_data):
+            raise HTTPException(422, "价格和名额不能为空")
+        new_price = update_data.get("price", order.price)
+        new_limit = update_data.get("max_claims", order.max_claims)
+        if (new_price, new_limit) != (order.price, order.max_claims):
+            if (order.order_source != "CUSTOM" or order.coupon_id or order.claimed_count
+                    or order.is_archived or order.claim_status == ClaimStatus.CLOSED):
+                raise HTTPException(409, "仅未接单的开放自定义无券订单可修改价格和名额")
+            if await self._publisher_requires_escrow(order):
+                held = await self._publisher_escrow_held(order)
+                difference = new_price * new_limit - held
+                if difference > _ZERO:
+                    wallets = get_wallet_service(self._db)
+                    wallet = await wallets.get_or_create_wallet(order.user_id)
+                    await wallets.hold_escrow(wallet, amount=difference, order_id=order.id)
+                elif difference < _ZERO:
+                    await self.release_escrow(order, requested=-difference, reason="修改订单退回差额")
         if "game_password" in update_data:
             update_data["game_password"] = encrypt_text(update_data["game_password"])
         if "description" in update_data and "intro" not in update_data:
@@ -116,6 +144,9 @@ class OrderAdminMixin:
                 update_data.get("service_fee_enabled"),
                 update_data.get("service_fee_rate"),
             )
+            update_data["service_fee_source"] = await self._resolve_order_service_fee_source(
+                update_data.get("service_fee_enabled"), order_data.service_fee_rate,
+            )
             update_data.pop("service_fee_enabled", None)
 
         for field, value in update_data.items():
@@ -139,13 +170,16 @@ class OrderAdminMixin:
         actions = {"pause": ClaimStatus.PAUSED, "resume": ClaimStatus.OPEN, "close": ClaimStatus.CLOSED}
         if action not in actions and action != "archive":
             raise HTTPException(status_code=400, detail="不支持的抢单操作")
+        if action in ("resume", "pause") and (order.is_archived or order.claim_status == ClaimStatus.CLOSED):
+            raise HTTPException(409, "已退还未接名额托管的订单不能重新开放")
+        already_closed = order.is_archived or order.claim_status == ClaimStatus.CLOSED
         if action == "archive": order.is_archived = True
         else:
             if action == "resume" and order.claimed_count >= order.max_claims:
                 order.claim_status = ClaimStatus.FULL
             else: order.claim_status = actions[action]
         # 截止/归档后未接单名额不再可被领取：把这部分托管解冻回发布人
-        if action in ("close", "archive"):
+        if action in ("close", "archive") and not already_closed:
             unclaimed = max(int(order.max_claims) - int(order.claimed_count), 0)
             requested = _to_decimal(order.price) * unclaimed
             if requested > _ZERO:
@@ -172,50 +206,6 @@ class OrderAdminMixin:
         await self.release_all_escrow(order, reason="订单删除，托管解冻")
         await self._db.delete(order); await self._db.flush()
 
-    async def pay_order(self, order_id: int, user: User) -> Order:
-        """Simulate payment: UNPAID -> PAID. Locks the order row to prevent
-        double-payment races where two concurrent requests both read UNPAID."""
-        # Existence + access check (raises if user cannot view this order)
-        await self.get_order_by_id(order_id, user)
-
-        # Lock the order row so concurrent /pay calls serialize.
-        locked_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = locked_result.scalar_one_or_none()
-        if order is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="订单不存在",
-            )
-
-        if order.user_id != user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="只有下单用户才能支付",
-            )
-
-        # Block payment on terminal / closed states. Without this check a
-        # user could pay a CANCELLED or DISPUTED order, locking funds that
-        # the normal refund flow no longer covers cleanly.
-        if order.status in (OrderStatus.CANCELLED, OrderStatus.DISPUTED):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"订单当前状态为 {order.status.value}，无法支付",
-            )
-
-        if order.payment_status != PaymentStatus.UNPAID:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"当前支付状态为 {order.payment_status.value}，无法支付",
-            )
-
-        order.payment_status = PaymentStatus.PAID
-        order.paid_at = datetime.now(timezone.utc)
-        await self._db.flush()
-        await self._db.refresh(order)
-        return order
-
     async def refund_order(self, order_id: int, admin: User) -> Order:
         """Admin refund: PAID -> REFUNDED. Order must be CANCELLED or DISPUTED."""
         if admin.role != UserRole.ADMIN:
@@ -224,7 +214,11 @@ class OrderAdminMixin:
                 detail="只有管理员才能退款",
             )
 
-        order = await self.get_order_by_id(order_id, admin)
+        order = await self._db.scalar(
+            select(Order).where(Order.id == order_id).with_for_update().execution_options(populate_existing=True)
+        )
+        if order is None:
+            raise HTTPException(404, "订单不存在")
 
         if order.payment_status != PaymentStatus.PAID:
             raise HTTPException(

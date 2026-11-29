@@ -83,6 +83,7 @@ async function handleExport(batch) {
   const result = await payoutStore.exportBatch(batch.id)
   actionKey.value = ''
   if (result.success) {
+    batch.can_edit = false
     notice.value = { type: 'success', text: `已导出付款文件：${result.filename || '付款文件.xls'}` }
   } else {
     notice.value = { type: 'error', text: result.error || '导出付款文件失败' }
@@ -122,6 +123,27 @@ async function toggleDetail(batch) {
   const result = await payoutStore.fetchBatch(batch.id)
   if (!result.success) {
     notice.value = { type: 'error', text: result.error || '加载批次明细失败' }
+  }
+}
+
+async function removeFromBatch(batch, item = null) {
+  const dissolve = !item || payoutStore.currentBatch?.items?.length === 1
+  const question = item ? `确认移出提现单 W${item.id}？${dissolve ? '移出后空批次会自动解散。' : ''}` : `确认解散批次 #${batch.id}？提现单将恢复为可选。`
+  if (busy.value || !window.confirm(question)) return
+  actionKey.value = 'remove'
+  try {
+    const result = await payoutStore.removeFromBatch(batch.id, item?.id)
+    if (!result.success) {
+      notice.value = { type: 'error', text: result.error || '批次变更失败' }
+      return
+    }
+    if (dissolve) expandedId.value = null
+    else await payoutStore.fetchBatch(batch.id)
+    const page = dissolve && batches.value.length === 1 ? Math.max(1, pagination.value.page - 1) : pagination.value.page
+    await payoutStore.fetchBatches({ page })
+    notice.value = { type: 'success', text: dissolve ? '批次已解散' : '提现单已移出' }
+  } finally {
+    actionKey.value = ''
   }
 }
 
@@ -206,6 +228,7 @@ onMounted(() => {
           >
             {{ actionKey === `export-${batch.id}` ? '导出中...' : '导出付款文件' }}
           </button>
+          <button v-if="batch.can_edit" type="button" class="btn-ghost" :disabled="busy" @click="removeFromBatch(batch)">解散批次</button>
           <!-- 隐藏 file input + 样式化 label（与游戏管理「上传 Logo」同一套写法） -->
           <label class="btn-secondary min-h-[44px] !px-4 !py-2" :class="{ 'pointer-events-none opacity-50': busy }">
             <input
@@ -239,6 +262,7 @@ onMounted(() => {
                     <th>收款人</th>
                     <th>金额</th>
                     <th>状态</th>
+                    <th v-if="batch.can_edit">操作</th>
                     <th v-if="batch.status === 'CLOSED'">打款结果</th>
                   </tr>
                 </thead>
@@ -259,6 +283,7 @@ onMounted(() => {
                         {{ withdrawalStatusMeta(item.status).label }}
                       </span>
                     </td>
+                    <td v-if="batch.can_edit"><button type="button" class="btn-ghost" :disabled="busy" @click="removeFromBatch(batch, item)">移出</button></td>
                     <td v-if="batch.status === 'CLOSED'" :class="payoutResultClass(item.payout_result)">
                       {{ payoutResultLabel(item.payout_result) }}
                     </td>

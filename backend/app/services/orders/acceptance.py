@@ -348,10 +348,10 @@ class OrderAcceptanceMixin:
         # Concurrent accepts without this lock can both pass the count check
         # and exceed the quota.
         locked_booster_result = await self._db.execute(
-            select(User).where(User.id == booster.id).with_for_update()
+            select(User).where(User.id == booster.id).with_for_update().execution_options(populate_existing=True)
         )
         locked_booster = locked_booster_result.scalar_one_or_none()
-        if locked_booster is None or not locked_booster.is_active:
+        if locked_booster is None or not locked_booster.is_active or locked_booster.role != UserRole.BOOSTER:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="代练账号不可用",
@@ -487,7 +487,7 @@ class OrderAcceptanceMixin:
         result = await self._db.execute(
             select(Order)
             .where(Order.id == order_id)
-            .with_for_update()
+            .with_for_update().execution_options(populate_existing=True)
         )
         order = result.scalar_one_or_none()
 
@@ -592,7 +592,7 @@ class OrderAcceptanceMixin:
 
         # Lock booster row first to serialize quota checks.
         locked_booster_result = await self._db.execute(
-            select(User).where(User.id == booster_id).with_for_update()
+            select(User).where(User.id == booster_id).with_for_update().execution_options(populate_existing=True)
         )
         locked_booster = locked_booster_result.scalar_one_or_none()
         if locked_booster is None:
@@ -632,7 +632,7 @@ class OrderAcceptanceMixin:
         result = await self._db.execute(
             select(Order)
             .where(Order.id == order_id)
-            .with_for_update()
+            .with_for_update().execution_options(populate_existing=True)
         )
         order = result.scalar_one_or_none()
 
@@ -647,6 +647,9 @@ class OrderAcceptanceMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="只有待接单的订单才能派单",
             )
+
+        if order.is_archived or order.claim_status != ClaimStatus.OPEN:
+            raise HTTPException(409, "派单要求订单处于开放接单状态")
 
         if order.booster_id is not None:
             raise HTTPException(
@@ -686,16 +689,26 @@ class OrderAcceptanceMixin:
                 OrderClaim.booster_id == locked_booster.id,
             )
         )
-        claim_created = existing_claim.scalar_one_or_none() is None
-        if claim_created:
-            self._db.add(
-                OrderClaim(
-                    order_id=order.id,
-                    booster_id=locked_booster.id,
-                    status=ClaimLifecycleStatus.CLAIMED,
-                )
-            )
-            order.claimed_count += 1
+        previous_claim = existing_claim.scalar_one_or_none()
+        if previous_claim is None:
+            self._db.add(OrderClaim(
+                order_id=order.id, booster_id=locked_booster.id, status=ClaimLifecycleStatus.CLAIMED,
+            ))
+        else:
+            if previous_claim.status != ClaimLifecycleStatus.CANCELLED:
+                raise HTTPException(409, "该打手已有名额")
+            posted = await self._db.scalar(select(WalletTransaction.id).where(
+                WalletTransaction.order_id == order.id, WalletTransaction.booster_id == locked_booster.id,
+            ).limit(1))
+            if posted is not None:
+                raise HTTPException(409, "该打手的历史名额已产生资金流水，请另建订单或指派其他打手")
+            await self.reset_delivery_submission(previous_claim, order, "管理员重新派单")
+            previous_claim.delivery_rejection_reason = None
+            previous_claim.delivery_rejected_at = None
+            previous_claim.settled_at = None
+            previous_claim.settlement_paused = False
+            previous_claim.created_at = order.locked_at
+        order.claimed_count += 1
         if order.claimed_count >= order.max_claims:
             order.claim_status = ClaimStatus.FULL
 
@@ -703,7 +716,7 @@ class OrderAcceptanceMixin:
         # transaction. An insufficient balance raises and the request-level
         # rollback removes the assignment and claim together.
         compensation = _to_decimal(order.compensation_amount)
-        if claim_created and compensation > _ZERO and not exempt_compensation:
+        if compensation > _ZERO and not exempt_compensation:
             wallet_service = get_wallet_service(self._db)
             booster_wallet = await wallet_service.get_or_create_wallet(
                 locked_booster.id

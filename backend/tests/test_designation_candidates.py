@@ -156,11 +156,13 @@ async def test_search_matches_username_and_email_without_email_and_balances(
     assert set(item) == CANDIDATE_KEYS
     assert "email" not in item
 
-    # 登录账号命中（邮箱前缀），无钱包按 0；can_accept=False 保留。
-    resp = await _get_candidates(client, viewer, "beta.login")
+    partial = await _get_candidates(client, viewer, "beta.login")
+    assert partial.status_code == 200 and partial.json()["results"] == []
+    # 已知完整邮箱仍可找回候选人。
+    resp = await _get_candidates(client, viewer, "beta.login@example.com")
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["query"] == "beta.login"
+    assert body["query"] == "beta.login@example.com"
     assert body["recent"] == []
     item = body["results"][0]
     assert item["id"] == beta.id

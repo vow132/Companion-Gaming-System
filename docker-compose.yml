@@ -33,7 +33,7 @@ services:
       --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-256M}
       --max-connections=${MYSQL_MAX_CONNECTIONS:-500}
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -69,6 +69,10 @@ services:
     restart: unless-stopped
     environment:
       TZ: ${TZ:-UTC}
+      BACKUP_COS_BUCKET: ${BACKUP_COS_BUCKET:-}
+      BACKUP_COS_REGION: ${BACKUP_COS_REGION:-}
+      BACKUP_COS_SECRET_ID: ${BACKUP_COS_SECRET_ID:-}
+      BACKUP_COS_SECRET_KEY: ${BACKUP_COS_SECRET_KEY:-}
       DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-game_boosting}
       # 连接池按「每个 worker」计：总连接 ≈ WEB_CONCURRENCY × (POOL + OVERFLOW)，
       # 须小于 MySQL max_connections（默认 500）并留出备份/运维余量。
@@ -78,7 +82,6 @@ services:
       DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1200}
       DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
       DB_HEALTH_TIMEOUT: ${DB_HEALTH_TIMEOUT:-3}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?先运行 ./scripts/init-env.sh 生成 .env}
       # 多进程共享状态与 worker 数（WEB_CONCURRENCY>1 必须有 REDIS_URL）
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
@@ -88,6 +91,7 @@ services:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       SECRET_KEY: ${SECRET_KEY:?先运行 ./scripts/init-env.sh 生成 .env}
       # Web Push / VAPID（私钥仅从服务器 .env 注入，不提交到仓库）
+      SMTP_INTERNAL_RELAY: ${SMTP_INTERNAL_RELAY:-}
       PUSH_ENABLED: ${PUSH_ENABLED:-false}
       PUSH_VAPID_PUBLIC_KEY: ${PUSH_VAPID_PUBLIC_KEY:-}
       PUSH_VAPID_PRIVATE_KEY: ${PUSH_VAPID_PRIVATE_KEY:-}
@@ -98,7 +102,7 @@ services:
       API_V1_PREFIX: "/api/v1"
       BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:3000,http://127.0.0.1:3000}
       # JWT settings
-      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-120}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
       # Bootstrap admin account
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@gameboost.com}
@@ -128,6 +132,28 @@ services:
     volumes:
       - backend_uploads:/app/uploads
 
+  restore-drill:
+    image: ${BACKEND_IMAGE:-ghcr.io/vow132/game-boosting-platform-backend:latest}
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "scripts.restore_drill_worker"]
+    environment:
+      BACKUP_COS_BUCKET: ${BACKUP_COS_BUCKET:-}
+      BACKUP_COS_REGION: ${BACKUP_COS_REGION:-}
+      BACKUP_COS_SECRET_ID: ${BACKUP_COS_SECRET_ID:-}
+      BACKUP_COS_SECRET_KEY: ${BACKUP_COS_SECRET_KEY:-}
+      DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-game_boosting}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?先运行 ./scripts/init-env.sh}
+      SECRET_KEY: ${SECRET_KEY:?先运行 ./scripts/init-env.sh}
+      DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:?先运行 ./scripts/init-env.sh}
+      BACKUP_RESTORE_VERIFY_INTERVAL_HOURS: ${BACKUP_RESTORE_VERIFY_INTERVAL_HOURS:-168}
+    healthcheck:
+      disable: true
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - game-boosting-network
+
   # ===========================================================================
   # Frontend Service - Vue.js + Nginx
   # ===========================================================================
@@ -138,14 +164,14 @@ services:
     ports:
       # 只绑定宿主机回环：生产必须经已备案域名的宿主 nginx 反代访问。
       # 公网 IP+端口直连会被机房按“未备案/IP 端口建站”拦截并封禁。
-      - "127.0.0.1:${FRONTEND_PORT:-80}:80"
+      - "127.0.0.1:${FRONTEND_PORT:-80}:8080"
     networks:
       - game-boosting-network
     depends_on:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/nginx-health"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/nginx-health"]
       interval: 30s
       timeout: 10s
       retries: 3

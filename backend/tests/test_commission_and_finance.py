@@ -128,9 +128,9 @@ async def test_ace_tier_and_custom_rate_orders(client, admin_user, registered_us
     global_order = await _order_and_settle(client, registered_user, booster_user)
     assert await _income(db_session, global_order) == Decimal("96.00")
 
-    # 发布人逐单自定义 15%：不套档位
+    # 管理员逐单自定义 15%：不套档位
     custom = await _order_and_settle(
-        client, registered_user, booster_user, extra={"service_fee_enabled": True, "service_fee_rate": "15"}
+        client, admin_user, booster_user, extra={"service_fee_enabled": True, "service_fee_rate": "15"}
     )
     assert await _income(db_session, custom) == Decimal("85.00")
     detail = (await client.get(f"/orders/{custom}", headers=auth_header(booster_user))).json()

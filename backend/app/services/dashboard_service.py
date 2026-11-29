@@ -66,7 +66,7 @@ class DashboardService:
         disputed = status_map.get(OrderStatus.DISPUTED, 0)
 
         # 成交额：已完结派单的报酬总额（派单平台不走前置支付，按完结口径统计）
-        revenue_q = select(func.coalesce(func.sum(Order.price), 0)).where(
+        revenue_q = select(func.coalesce(func.sum(Order.price * Order.max_claims), 0)).where(
             Order.status == OrderStatus.COMPLETED,
         )
         total_revenue = float((await self.db.execute(revenue_q)).scalar_one())
@@ -114,9 +114,9 @@ class DashboardService:
             select(
                 date_label.label("date_label"),
                 func.count().label("cnt"),
-                func.coalesce(func.sum(Order.price), 0).label("revenue"),
+                func.coalesce(func.sum(Order.price * Order.max_claims), 0).label("revenue"),
             )
-            .where(Order.created_at >= start_utc)
+            .where(Order.created_at >= start_utc, Order.status != OrderStatus.CANCELLED)
             .group_by("date_label")
             .order_by("date_label")
         )
@@ -134,8 +134,9 @@ class DashboardService:
             select(
                 Order.game_name,
                 func.count().label("cnt"),
-                func.coalesce(func.sum(Order.price), 0).label("revenue"),
+                func.coalesce(func.sum(Order.price * Order.max_claims), 0).label("revenue"),
             )
+            .where(Order.status != OrderStatus.CANCELLED)
             .group_by(Order.game_name)
             .order_by(func.count().desc())
             .limit(20)

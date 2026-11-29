@@ -63,10 +63,9 @@ describe('售后中（AFTER_SALE）筛选值', () => {
     expect(fetchStart).toBeGreaterThan(-1)
     expect(fetchEnd).toBeGreaterThan(fetchStart)
     const fetchBody = listSource.slice(fetchStart, fetchEnd)
-    // 只有 DISPUTED 被归一成 undefined（本地过滤），AFTER_SALE 必须原样透传给服务端。
-    // 若有人把 AFTER_SALE 也加成"本地过滤"，这条断言会失败 —— 守住分页口径。
-    expect(fetchBody).toMatch(/claimStatus\.value === 'DISPUTED' \? undefined : \(claimStatus\.value \|\| undefined\)/)
-    expect(fetchBody).not.toMatch(/AFTER_SALE/)
+    expect(fetchBody).toContain('const serverStatus = claimStatus.value || undefined')
+    expect(fetchBody).toContain('fetchMyClaims(serverStatus, page')
+    expect(fetchBody).not.toContain("=== 'DISPUTED'")
   })
 })
 

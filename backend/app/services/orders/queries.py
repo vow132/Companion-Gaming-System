@@ -56,7 +56,8 @@ class OrderQueryMixin:
                 )
             ).scalar() is not None
             hall_visible = (
-                order.status in (OrderStatus.PENDING, OrderStatus.LOCKED)
+                user.role == UserRole.BOOSTER
+                and order.status in (OrderStatus.PENDING, OrderStatus.LOCKED)
                 and order.claim_status == ClaimStatus.OPEN
                 and not order.is_archived
                 # 指定单只对指定人开放大厅可见性；发布人/管理员/已有 claim
@@ -190,7 +191,7 @@ class OrderQueryMixin:
         # 省掉后续 pending_cancel_order_ids 的一次独立往返（结果在请求内缓存复用）。
         pending_cancel_exists = exists(
             select(OrderCancelRequest.id).where(
-                OrderCancelRequest.order_id == Order.id,
+                OrderCancelRequest.order_id == Order.id, self._cancel_view_scope(user),
                 OrderCancelRequest.status == OrderCancelRequestStatus.PENDING,
             )
         )
@@ -199,7 +200,7 @@ class OrderQueryMixin:
         # 「售后」按钮切为禁用态（与取消中标记同一手法，零额外往返）。
         after_sale_exists = exists(
             select(OrderAfterSale.id).where(
-                OrderAfterSale.order_id == Order.id,
+                OrderAfterSale.order_id == Order.id, self._after_sale_view_scope(user),
                 OrderAfterSale.status == AfterSaleStatus.PENDING,
             )
         )
@@ -239,12 +240,6 @@ class OrderQueryMixin:
         if cancel_pending_only:
             # 「申请取消中」：有待处理取消协商的订单（与订单状态正交，
             # 挂起期间订单本身仍处于 LOCKED/DELIVERED）。
-            pending_cancel_exists = exists(
-                select(OrderCancelRequest.id).where(
-                    OrderCancelRequest.order_id == Order.id,
-                    OrderCancelRequest.status == OrderCancelRequestStatus.PENDING,
-                )
-            )
             query = query.where(pending_cancel_exists)
             count_query = count_query.where(pending_cancel_exists)
         elif after_sale_only:
@@ -371,11 +366,11 @@ class OrderQueryMixin:
         # 本页「申请取消中」订单集合缓存，供 pending_cancel_order_ids 复用
         # （键为本次请求的订单集合，集合不同则回退独立查询，保证不串请求）。
         self._db.info["_gb_pending_cancel"] = (
-            frozenset(order.id for order in orders),
+            (frozenset(order.id for order in orders), user.id if user and user.role != UserRole.ADMIN else None),
             {row[0].id for row in rows if row[1]},
         )
         self._db.info["_gb_pending_after_sale"] = (
-            frozenset(order.id for order in orders),
+            (frozenset(order.id for order in orders), user.id if user and user.role != UserRole.ADMIN else None),
             {row[0].id for row in rows if row[2]},
         )
 

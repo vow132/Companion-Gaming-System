@@ -6,7 +6,6 @@ Handles conversation and message related business logic.
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from uuid import uuid4
 
 from fastapi import HTTPException, UploadFile, status
 from sqlalchemy import and_, func, or_, select
@@ -27,7 +26,8 @@ from app.models.chat import (
 from app.models.order import ClaimStatus, Order, OrderClaim, OrderStatus
 from app.models.user import User, UserRole
 from app.services.site_setting_service import get_order_title_replacements
-from app.services.url_signing import sign_urls_in_payload
+from app.services.url_signing import key_from_url, _sign_keys
+from app.services.media_access import is_private_key, local_media_url
 
 logger = logging.getLogger(__name__)
 
@@ -568,49 +568,16 @@ class ChatService:
             user_id=current_user.id,
         )
 
-        allowed_types = {
-            "image/jpeg": ".jpg",
-            "image/png": ".png",
-            "image/gif": ".gif",
-            "image/webp": ".webp",
-        }
+        from app.services.file_service import save_image_upload
 
-        if not file.content_type or file.content_type not in allowed_types:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="仅支持上传 jpg、png、gif、webp 图片",
-            )
-
-        max_size = 10 * 1024 * 1024
-        file_bytes = await file.read(max_size + 1)
-        if not file_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="上传图片不能为空",
-            )
-
-        if len(file_bytes) > max_size:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="图片大小不能超过10MB",
-            )
-
-        suffix = allowed_types[file.content_type]
-        file_name = f"{uuid4().hex}{suffix}"
-        # 延迟导入：chat_service 会被 app.services.__init__ 提前加载，包级
-        # ``from app.services import storage_service`` 会形成循环导入。
-        from app.services import storage_service
-
-        await storage_service.save_bytes(
-            file_bytes, f"chat/{file_name}", file.content_type, self._db
-        )
+        image_url = await save_image_upload(file, "chat", db=self._db, allow_gif=True)
 
         now = datetime.now(timezone.utc)
         message = Message(
             conversation_id=conversation_id,
             sender_id=current_user.id,
             message_type=MessageType.IMAGE,
-            content=f"/uploads/chat/{file_name}",
+            content=image_url,
             created_at=now,
         )
         self._db.add(message)
@@ -1037,7 +1004,7 @@ class ChatService:
         # 当前可接单。FULL/PAUSED/CLOSED 的订单只允许已参与打手与发布人
         # 继续沟通（_assert_order_contactable 对 PAUSED/CLOSED 已拦，
         # FULL 需要在这里按 claim_status 再拦一次）。
-        if order.status == OrderStatus.PENDING and order.claim_status == ClaimStatus.OPEN:
+        if order.status in (OrderStatus.PENDING, OrderStatus.LOCKED) and order.claim_status == ClaimStatus.OPEN and order.claimed_count < order.max_claims:
             # 指定派单：非指定人不能在接单前咨询发布人，避免其他用户
             # 把已点名订单当作普通大厅单骚扰发布人。
             if (
@@ -1048,7 +1015,7 @@ class ChatService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="该订单已指定给其他用户，暂无法发起订单咨询",
                 )
-            if not non_publisher.can_accept:
+            if non_publisher.role != UserRole.BOOSTER or not non_publisher.can_accept:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="该账号当前不可接单，暂无法发起订单咨询",
@@ -1345,20 +1312,17 @@ def get_chat_service(db: AsyncSession) -> ChatService:
 
 
 async def sign_chat_message_payloads(db, responses: list[Any]) -> list[Any]:
-    """COS 模式下把聊天消息里的 ``/uploads/chat/...`` 改写为预签名 URL。
-
-    消息历史 / 搜索 / 发送回显 / WS 新消息共用一个 hook：图片地址在序列化时
-    统一改写，数据库里仍保存 ``/uploads/chat/<file>`` 相对路径（历史消息与
-    切换存储模式前的旧消息都不受影响）。LOCAL 模式原样返回，零行为变化。
-
-    调用点本身已完成会话参与者校验（``get_participant_or_403``），因此这里
-    直接签发；需要独立鉴权的路径（前端过期重签）走 ``url_signing.authorize_url``。
-
-    Args:
-        db: 请求会话（签名台账的读写与 COS 调用都走它）。
-        responses: 已序列化的消息列表（``ChatMessageResponse`` 实例）。
-
-    Returns:
-        改写后的消息列表（可能是新对象，调用方必须使用返回值）。
-    """
-    return await sign_urls_in_payload(db, responses)
+    """Sign only stored IMAGE content after the caller's conversation membership check."""
+    images = {}
+    for index, response in enumerate(responses):
+        if response.message_type == MessageType.IMAGE:
+            key = key_from_url(response.content)
+            if key and key.startswith("chat/") and is_private_key(key):
+                images[index] = key
+    if not images:
+        return responses
+    signed = await _sign_keys(db, list(images.values()))
+    result = list(responses)
+    for index, key in images.items():
+        result[index] = responses[index].model_copy(update={"content": signed.get(key) or local_media_url(key)})
+    return result

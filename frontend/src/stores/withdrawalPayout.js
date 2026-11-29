@@ -97,6 +97,16 @@ export const useWithdrawalPayoutStore = defineStore('withdrawalPayout', () => {
     }
   }
 
+  async function removeFromBatch(batchId, withdrawalId) {
+    const path = `/admin/withdrawals/payout-batches/${batchId}`
+    try {
+      await api.delete(withdrawalId == null ? path : `${path}/items/${withdrawalId}`)
+      return { success: true }
+    } catch (e) {
+      return { success: false, error: e.message }
+    }
+  }
+
   async function fetchBatch(id) {
     currentBatchLoading.value = true
     error.value = ''
@@ -188,6 +198,7 @@ export const useWithdrawalPayoutStore = defineStore('withdrawalPayout', () => {
     // Actions
     fetchBatches,
     createBatch,
+    removeFromBatch,
     fetchBatch,
     exportBatch,
     importReceipt,

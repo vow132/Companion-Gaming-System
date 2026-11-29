@@ -112,3 +112,19 @@ async def test_attachment_delete_index_out_of_range(client: AsyncClient, admin_u
         f"/orders/{order['id']}/attachments/0", headers=auth_header(admin_user)
     )
     assert response.status_code == 400
+
+
+async def test_only_authorized_order_response_can_open_private_local_image(client, admin_user):
+    order = await create_order(client, admin_user)
+    uploaded = await upload(client, admin_user, order["id"])
+    assert uploaded.status_code == 201, uploaded.text
+    raw = uploaded.json()["url"]
+    assert (await client.get("http://test" + raw)).status_code == 404
+    detail = await client.get(f"/orders/{order['id']}", headers=auth_header(admin_user))
+    assert detail.status_code == 200, detail.text
+    signed = detail.json()["attachments"][0]["url"]
+    assert signed.startswith(raw + "?")
+    media = await client.get("http://test" + signed)
+    assert media.status_code == 200
+    assert media.content == PNG
+    assert "no-store" in media.headers["cache-control"]

@@ -49,6 +49,9 @@ class DatabaseBackup(Base):
 
     # 成功上传后的 COS 对象 key；失败的备份没有对象。
     object_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    storage_bucket: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    storage_region: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    dedicated_storage: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     # 开始时间（naive UTC）；失败重试间隔与保留排序都以它为基准。

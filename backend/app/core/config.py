@@ -115,6 +115,7 @@ class Settings(BaseSettings):
     PUSH_VAPID_PUBLIC_KEY: str = ""
     PUSH_VAPID_PRIVATE_KEY: str = ""
     PUSH_VAPID_SUBJECT: str = "mailto:admin@example.com"
+    SMTP_INTERNAL_RELAY: str = ""
     PUSH_ENABLED: bool = False
 
     # 共享状态（多 worker / 多副本必需）：验证码、限流、在线用户、WS 跨进程
@@ -135,6 +136,10 @@ class Settings(BaseSettings):
 
     # 备份恢复演练间隔（小时，0 = 关闭）：定期把最近一次备份恢复到临时库校验
     BACKUP_RESTORE_VERIFY_INTERVAL_HOURS: int = 168
+    BACKUP_COS_BUCKET: str = ""
+    BACKUP_COS_REGION: str = ""
+    BACKUP_COS_SECRET_ID: str = ""
+    BACKUP_COS_SECRET_KEY: str = ""
 
     # 排行榜等全站聚合结果的进程内缓存秒数（0 = 不缓存，测试使用）
     AGGREGATE_CACHE_SECONDS: int = 30

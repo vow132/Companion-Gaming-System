@@ -192,6 +192,7 @@ class WithdrawalListResponse(BaseModel):
 class AdminWithdrawalResponse(WithdrawalResponse):
     """Withdrawal record enriched with applicant info for admin views."""
 
+    payout_batch_id: int | None = None
     username: str | None = Field(default=None, description="申请人用户名")
     user_email: str | None = Field(default=None, description="申请人邮箱")
 

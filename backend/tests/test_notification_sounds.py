@@ -268,7 +268,7 @@ async def test_upload_keeps_existing_volume_and_enabled(
     response = await client.post(
         ADMIN_SOUNDS + "/upload",
         data={"slot": "claimed"},
-        files={"file": ("ok.wav", BytesIO(b"RIFF" + b"\x00" * 32), "audio/wav")},
+        files={"file": ("ok.wav", BytesIO(b"RIFF" + b"\x00" * 4 + b"WAVE" + b"\x00" * 24), "audio/wav")},
         headers=headers,
     )
     assert response.status_code == 200, response.text

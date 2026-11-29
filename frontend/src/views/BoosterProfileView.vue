@@ -158,7 +158,7 @@ onMounted(fetchProfile)
             </div>
             <h3 class="mt-3 text-sm font-medium text-ink-1 line-clamp-2">{{ svc.title }}</h3>
             <div class="mt-3 flex items-center justify-between text-sm">
-              <span class="font-semibold text-price">&yen;{{ svc.price_per_hour }}/h</span>
+              <span class="font-semibold text-price">&yen;{{ svc.price_per_hour }}/{{ svc.price_unit === 'ORDER' ? '单' : '时' }}</span>
               <span class="text-ink-2">{{ svc.order_count }} 单</span>
             </div>
           </article>

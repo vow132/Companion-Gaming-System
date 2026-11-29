@@ -16,6 +16,7 @@ from app.schemas.serializers import serialize_datetime_utc
 class CreateAfterSaleRequest(BaseModel):
     """老板对已完成订单发起售后申请。"""
 
+    booster_id: int | None = Field(default=None, ge=1)
     reason: str = Field(
         ...,
         min_length=5,

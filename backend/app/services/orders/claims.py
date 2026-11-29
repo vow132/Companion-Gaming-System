@@ -409,6 +409,7 @@ class OrderClaimsMixin:
         boss_contact: str | None = None,
         cancel_pending_only: bool = False,
         after_sale_only: bool = False,
+        disputed_only: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         Paginated claims of one booster (我的报名), newest first.
@@ -434,6 +435,8 @@ class OrderClaimsMixin:
             booster_id,
         )
         conditions = [OrderClaim.booster_id == booster_id]
+        if disputed_only:
+            conditions.append(Order.status == OrderStatus.DISPUTED)
         if cancel_pending_only:
             conditions.append(
                 exists(

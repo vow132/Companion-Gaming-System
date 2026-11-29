@@ -30,6 +30,7 @@ const FALLBACK_TTL_MS = 6 * 24 * 60 * 60 * 1000
 // 同一 key 的并发重签合并成一个请求：一次页面里多张同源图片 403 不该发多次
 // （后端该接口还有 120 次/分钟的限流，批量重试很容易打满）。
 const inflightResign = new Map()
+let cacheGeneration = 0
 
 function readCache() {
   try {
@@ -79,7 +80,7 @@ export function isSignedCosUrl(url) {
   if (typeof url !== 'string' || !url) return false
   if (url.startsWith('/uploads/')) return false
   const parsed = safeParseUrl(url)
-  if (!parsed) return false
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return false
   if (parsed.searchParams.has('q-signature') || parsed.searchParams.has('q-sign-algorithm')) {
     return true
   }
@@ -102,7 +103,12 @@ export function rawKeyFor(url) {
   if (url.startsWith('/uploads/')) {
     // 与后端 key_from_url 同一口径：拒绝查询串/片段/穿越
     if (url === '/uploads' || url === '/uploads/') return null
-    if (url.includes('?') || url.includes('#') || url.includes('\\')) return null
+    if (url.includes('#') || url.includes('\\')) return null
+    if (url.includes('?')) {
+      const parsed = safeParseUrl(url)
+      if (!parsed?.searchParams.has('signature') || !parsed.searchParams.has('expires')) return null
+      return rawKeyFor(url.split('?')[0])
+    }
     if (url.includes('/../') || url.includes('/./') || url.startsWith('/uploads/../')) return null
     return url
   }
@@ -153,6 +159,8 @@ export function cacheSignedUrl(rawUrl, signedUrl, expiresAt) {
 
 /** 清空签名缓存（登出 / 切换账号时调用，避免把上一个账号的签名带过去）。 */
 export function clearSignedUrlCache() {
+  cacheGeneration += 1
+  inflightResign.clear()
   try {
     globalThis.localStorage?.removeItem(STORAGE_KEY)
   } catch {
@@ -189,6 +197,10 @@ export function expiresAtFromSignedUrl(url) {
   if (typeof url !== 'string' || !url) return null
   const parsed = safeParseUrl(url)
   if (!parsed) return null
+  if (url.startsWith('/uploads/') && parsed.searchParams.has('signature')) {
+    const expires = Number(parsed.searchParams.get('expires'))
+    return Number.isFinite(expires) && expires > 0 ? expires * 1000 : null
+  }
   const signTime = parsed.searchParams.get('q-sign-time')
   if (!signTime) return null
   const end = Number(signTime.split(';')[1])
@@ -211,11 +223,12 @@ export async function handleImageError(rawUrl) {
 
   if (inflightResign.has(key)) return inflightResign.get(key)
 
+  const generation = cacheGeneration
   const task = (async () => {
     try {
       const response = await api.post('/storage/resign', { url: key })
       const signedUrl = response?.data?.url
-      if (typeof signedUrl !== 'string' || !signedUrl) return null
+      if (generation !== cacheGeneration || typeof signedUrl !== 'string' || !signedUrl) return null
       const expiresAt = expiresAtFromSignedUrl(signedUrl) || Date.now() + FALLBACK_TTL_MS
       cacheSignedUrl(key, signedUrl, expiresAt)
       return signedUrl
@@ -223,7 +236,7 @@ export async function handleImageError(rawUrl) {
       // 403（无权限）/ 401（登录失效）/ 网络失败：都不重试，交给调用方降级显示
       return null
     } finally {
-      inflightResign.delete(key)
+      if (generation === cacheGeneration) inflightResign.delete(key)
     }
   })()
 

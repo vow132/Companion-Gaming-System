@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin/backup", tags=["admin-backup"])
 
 # 备份只能落 COS：即使当前上传模式是 LOCAL，也不会退回本地磁盘。
-_COS_SETUP_HINT = "请先在对象存储中配置可用的腾讯云 COS（桶、地域、密钥）"
+_COS_SETUP_HINT = "请先配置独立的私有备份 COS 桶和 BACKUP_COS 凭据"
 
 
 def _utc_now_naive() -> datetime:
@@ -78,7 +78,7 @@ async def _settings_response(
 ) -> BackupSettingsResponse:
     """拼出 GET/PUT 共用的设置响应（含最近一次备份与下次运行时间）。"""
     last_run = await _latest_run(db)
-    cos_config = await storage_service.get_cos_config(db)
+    cos_config = await storage_service.get_backup_config(db)
     return BackupSettingsResponse(
         enabled=bool(setting.db_backup_enabled),
         interval_minutes=int(setting.db_backup_interval_minutes),
@@ -135,12 +135,13 @@ async def update_backup_settings(
         ) from exc
 
     # 开启自动备份前必须确认 COS 可用，避免调度器每轮都失败并刷失败记录。
-    if payload.enabled and await storage_service.get_cos_config(db) is None:
+    if payload.enabled and await storage_service.get_backup_config(db) is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"{_COS_SETUP_HINT}后再启用备份",
         )
 
+    setting.updated_by = current_admin.id
     setting.db_backup_enabled = payload.enabled
     setting.db_backup_interval_minutes = payload.interval_minutes
     setting.db_backup_retention_count = payload.retention_count
@@ -173,7 +174,7 @@ async def request_backup_run(
             status_code=status.HTTP_409_CONFLICT,
             detail="已有备份正在执行，请稍后再试",
         )
-    if await storage_service.get_cos_config(db) is None:
+    if await storage_service.get_backup_config(db) is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"{_COS_SETUP_HINT}后再执行备份",
@@ -358,7 +359,7 @@ async def _downloadable_record(db, run_id: int) -> DatabaseBackup:
 
 
 async def _stream_backup(db, record: DatabaseBackup, admin_id: int) -> Response:
-    cos_config = await storage_service.get_cos_config(db)
+    cos_config = await storage_service.get_backup_config(db, record)
     if cos_config is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

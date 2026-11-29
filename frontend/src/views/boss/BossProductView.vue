@@ -1,4 +1,5 @@
 <script setup>
+import { safeHtml } from '@/utils/safeHtml'
 /** 商品详情：封面、价格、已售、标签、规格选择、服务详情、立即预约。 */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -154,7 +155,7 @@ onMounted(async () => {
             </div>
 
             <div class="mt-8 hidden gap-3 md:flex">
-              <router-link :to="{ name: 'boss-boosters', query: {} }" class="bx-btn bx-btn-ghost">看看达人</router-link>
+              <router-link :to="{ name: 'boss-boosters', query: { product: product.id, category: product.category_id } }" class="bx-btn bx-btn-ghost">看看达人</router-link>
               <button type="button" class="bx-btn bx-btn-primary flex-1" :disabled="limitReached" @click="book">
                 {{ limitReached ? '今日已达限购数量' : '立即预约' }}
               </button>
@@ -169,7 +170,7 @@ onMounted(async () => {
           <span class="bx-divider flex-1" />
         </div>
         <!-- 后端已用 html_sanitizer 清洗 -->
-        <div v-if="product.detail" class="bx-prose mt-6" v-html="product.detail" />
+        <div v-if="product.detail" class="bx-prose mt-6" v-html="safeHtml(product.detail)" />
         <p v-else class="mt-6 bx-muted">暂无更多说明，可下单后与达人沟通细节。</p>
       </section>
     </div>

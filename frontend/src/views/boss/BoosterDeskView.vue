@@ -18,13 +18,14 @@ const STATUSES = [
 const profile = reactive({ work_status: 'AVAILABLE', gender: null, bio: '' })
 const products = ref([])
 const selected = ref(new Set())
+const catalogReady = ref(false)
 const saving = ref(false)
 const savingProducts = ref(false)
 const message = ref('')
 const error = ref('')
 
 const level = computed(() => authStore.user?.booster_level || 'NORMAL')
-const lockedFor = (product) => level.value !== 'ACE' && product.skus?.every?.((s) => s.required_level === 'ACE')
+const lockedFor = (product) => level.value !== 'ACE' && product.ace_only
 
 function flash(text) {
   message.value = text
@@ -73,10 +74,18 @@ onMounted(async () => {
     profile.gender = user.gender
     profile.bio = user.bio || ''
   }
-  const [list, mine] = await Promise.all([bossApi.products({ page_size: 50 }), bossApi.myProducts()])
-  // 列表接口不含规格，逐个取详情拿到规格等级要求
-  products.value = await Promise.all(list.items.map((item) => bossApi.product(item.id)))
-  selected.value = new Set(mine.product_ids)
+  try {
+    const [first, mine] = await Promise.all([bossApi.products({ page: 1, page_size: 50 }), bossApi.myProducts()])
+    products.value = first.items
+    for (let page = 2; page <= first.pages; page += 1) {
+      const next = await bossApi.products({ page, page_size: 50 })
+      products.value.push(...next.items)
+    }
+    selected.value = new Set(mine.product_ids)
+    catalogReady.value = true
+  } catch (e) {
+    error.value = errorText(e, '可接服务加载失败')
+  }
 })
 </script>
 
@@ -146,14 +155,14 @@ onMounted(async () => {
               <span class="min-w-0 flex-1 text-left">
                 <span class="block truncate font-medium">{{ product.title }}</span>
                 <span class="mt-0.5 block text-xs bx-faint">
-                  {{ product.skus.map((s) => `${s.name} ¥${formatMoney(s.price)}`).join(' · ') }}
+                  {{ product.min_price != null ? `¥${formatMoney(product.min_price)} 起` : '暂无可售规格' }}
                   <template v-if="lockedFor(product)"> · 仅王牌打手可接</template>
                 </span>
               </span>
             </button>
           </li>
         </ul>
-        <button type="button" class="bx-btn bx-btn-primary mt-5" :disabled="savingProducts" @click="saveProducts">保存可接服务</button>
+        <button type="button" class="bx-btn bx-btn-primary mt-5" :disabled="savingProducts || !catalogReady" @click="saveProducts">保存可接服务</button>
       </section>
     </div>
   </BossShell>

@@ -291,7 +291,10 @@ export function serviceFeeBreakdown(price, ratePercent) {
   if (!Number.isFinite(rate) || rate <= 0) {
     return { ratePercent: 0, fee: 0, net: amount }
   }
-  const fee = Math.round(((amount * rate) / 100) * 100) / 100
-  const net = Math.round((amount - fee) * 100) / 100
+  const cents = Math.round(amount * 100)
+  const basisPoints = Math.round(rate * 100)
+  const feeCents = Math.round(cents * basisPoints / 10000)
+  const fee = feeCents / 100
+  const net = (cents - feeCents) / 100
   return { ratePercent: rate, fee, net }
 }

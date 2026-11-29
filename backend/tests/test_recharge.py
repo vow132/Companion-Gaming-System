@@ -241,9 +241,11 @@ async def test_create_recharge_returns_signed_form(
 
 
 async def test_notify_url_follows_request_origin(
-    client: AsyncClient, admin_user: dict, registered_user: dict
+    client: AsyncClient, admin_user: dict, registered_user: dict, monkeypatch
 ):
     """回调地址 = 用户下单时访问的站点地址（Origin 优先）。"""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "BACKEND_CORS_ORIGINS", "https://shop.example.com")
     await _configure(client, admin_user)
     data = await _create_order(
         client, registered_user, amount=10, origin="https://shop.example.com"
@@ -253,14 +255,16 @@ async def test_notify_url_follows_request_origin(
     assert params["return_url"] == "https://shop.example.com/wallet"
 
 
-async def test_notify_url_falls_back_to_request_host(
-    client: AsyncClient, admin_user: dict, registered_user: dict
+async def test_notify_url_uses_configured_site_for_unknown_origin(
+    client: AsyncClient, admin_user: dict, registered_user: dict, monkeypatch
 ):
-    """没有 Origin 时退回请求自身地址（测试客户端为 http://test）。"""
+    """未配置的来源不能改变回调站点。"""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "BACKEND_CORS_ORIGINS", "https://shop.example.com")
     await _configure(client, admin_user)
-    data = await _create_order(client, registered_user, amount=10)
+    data = await _create_order(client, registered_user, amount=10, origin="https://unconfigured.example")
     params = data["params"]
-    assert params["notify_url"] == "http://test/api/v1/wallet/recharge/notify"
+    assert params["notify_url"] == "https://shop.example.com/api/v1/wallet/recharge/notify"
 
 
 async def test_create_recharge_persists_pending_order(

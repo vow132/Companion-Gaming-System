@@ -5,30 +5,22 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, field_serializer
+from app.services.html_sanitizer import sanitize_footer_html
 from app.core.title_rules import normalize_rules
 from app.schemas.notification_sound import normalize_sounds
 from app.schemas.serializers import serialize_datetime_utc
 
-# 页脚 HTML 里绝不能出现的片段：脚本、内嵌框架、伪协议。
-# 这段 HTML 会被 v-html 渲染给所有访客，管理员账号一旦被盗就是全站 XSS，
-# 所以在保存处做一次最小拦截（不做完整清洗，避免把正常标签也吃掉）。
-_FOOTER_HTML_FORBIDDEN = ("<script", "<iframe", "<object", "<embed", "javascript:")
-_FOOTER_HTML_EVENT_ATTR = re.compile(r"\son[a-z]+\s*=", re.IGNORECASE)
-
-
 def validate_footer_html(value: str | None) -> str | None:
-    """校验页脚 HTML：去首尾空白，拒绝脚本类内容；空串表示不显示。"""
     if value is None:
         return None
     text = value.strip()
-    if not text:
-        return ""
-    lowered = text.lower()
-    if any(fragment in lowered for fragment in _FOOTER_HTML_FORBIDDEN):
-        raise ValueError("页脚 HTML 不能包含脚本、内嵌框架或 javascript: 链接")
-    if _FOOTER_HTML_EVENT_ATTR.search(text):
-        raise ValueError("页脚 HTML 不能包含 onclick 等事件属性")
-    return text
+    safe = sanitize_footer_html(text)
+    # Preserve validation feedback for common unsafe submissions, while allowing
+    # harmless HTML5 normalization (quote style, capitalization, omitted end tags).
+    forbidden = r"<\s*(?:script|iframe|object|embed|svg|math)\b|(?:[\s/])on[a-z]+\s*=|javascript\s*:"
+    if safe != text and re.search(forbidden, text, re.IGNORECASE):
+        raise ValueError("页脚仅支持安全的基础排版和链接，请检查标签和属性")
+    return safe
 
 
 class OrderTitleReplacementRule(BaseModel):
@@ -149,6 +141,8 @@ class SiteSettingUpdate(BaseModel):
 
 
 class SiteSettingResponse(BaseModel):
+    _safe_footer = field_validator("footer_html")(sanitize_footer_html)
+
     id: int
     site_name: str
     site_description: str | None

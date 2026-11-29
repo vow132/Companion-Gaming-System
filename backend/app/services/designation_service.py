@@ -144,7 +144,7 @@ async def search_candidates(
     viewer: User,
     keyword: str,
 ) -> list[DesignationCandidate]:
-    """按昵称/登录账号模糊搜索候选人，最多 10 人。
+    """昵称支持模糊搜索，登录邮箱仅支持完整匹配，最多 10 人。
 
     登录账号只用于匹配，绝不出现在响应；精确命中优先，其次前缀命中，
     同档按昵称排序。
@@ -161,7 +161,6 @@ async def search_candidates(
     )
     prefix_match = or_(
         User.username.ilike(prefix_pattern),
-        User.email.ilike(prefix_pattern),
     )
     match_rank = case(
         (exact_match, 0),
@@ -185,10 +184,7 @@ async def search_candidates(
         .outerjoin(counts, counts.c.user_id == User.id)
         .outerjoin(Wallet, Wallet.user_id == User.id)
         .where(
-            or_(
-                User.username.ilike(contains_pattern),
-                User.email.ilike(contains_pattern),
-            ),
+            or_(User.username.ilike(contains_pattern), User.email == keyword),
             *_candidate_filters(),
         )
         .order_by(match_rank.asc(), User.username.asc(), User.id.asc())

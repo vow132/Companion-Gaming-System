@@ -127,13 +127,13 @@ describe('售后申请页（AfterSaleApplyView）', () => {
     expect(applySource).toMatch(/售后原因至少填写 \$\{REASON_MIN\} 个字/)
   })
 
-  it('caps vouchers at 9 JPG/PNG files of 10MB and uploads each on pick', () => {
+  it('caps vouchers at 9 JPG/PNG/WebP files of 10MB and uploads each on pick', () => {
     expect(applySource).toMatch(/const MAX_FILES = 9/)
     expect(applySource).toMatch(/const MAX_SIZE = 10 \* 1024 \* 1024/)
-    expect(applySource).toMatch(/accept="image\/jpeg,image\/png"/)
+    expect(applySource).toMatch(/accept="image\/jpeg,image\/png,image\/webp"/)
     expect(applySource).toMatch(/await compressImageFile\(file\)/)
     expect(applySource).toMatch(/await afterSalesStore\.uploadAfterSaleImage\(orderId, prepared\)/)
-    expect(applySource).toMatch(/仅支持 JPG \/ PNG 格式/)
+    expect(applySource).toMatch(/仅支持 JPG \/ PNG \/ WebP 格式/)
     expect(applySource).toMatch(/单张不能超过 10MB/)
     // 上传期间禁用提交
     expect(applySource).toMatch(/&& !uploading\.value/)
@@ -146,9 +146,9 @@ describe('售后申请页（AfterSaleApplyView）', () => {
     expect(applySource).toMatch(/@click="removeImage\(index\)"/)
   })
 
-  it('bounds the amount by the order price with the required error copy', () => {
+  it('bounds the amount by the discounted price per claim', () => {
     expect(applySource).toMatch(/:max="orderPrice \|\| undefined"/)
-    expect(applySource).toMatch(/售后金额不能超过订单派单价 \$\{formatPrice\(orderPrice\.value\)\}/)
+    expect(applySource).toMatch(/售后金额不能超过每个名额的实付金额 \$\{formatPrice\(orderPrice\.value\)\}/)
     expect(applySource).toMatch(/售后金额必须大于 0/)
   })
 
@@ -156,7 +156,7 @@ describe('售后申请页（AfterSaleApplyView）', () => {
     const submit = slice(applySource, 'async function handleSubmit(', '\n  } catch')
     expect(submit).toMatch(/reason: reason\.value\.trim\(\)/)
     expect(submit).toMatch(/amount: amountValue\.value/)
-    expect(submit).toMatch(/images: images\.value\.map\(\(item\) => item\.url\)\.filter\(Boolean\)/)
+    expect(submit).toMatch(/images: images\.value\.map\(\(item\) => rawKeyFor\(item\.url\) \|\| item\.url\)\.filter\(Boolean\)/)
     expect(submit).toMatch(/await afterSalesStore\.createAfterSale\(orderId, \{/)
     expect(submit).toMatch(/submitError\.value = result\.error \|\| '提交失败，请稍后重试'/)
     expect(applySource).toMatch(/router\.back\(\)/)
@@ -203,8 +203,8 @@ describe('管理后台售后管理 tab（AdminView）', () => {
   it('registers the afterSales tab key, button and lazy fetch', () => {
     expect(adminSource).toMatch(/const TAB_KEYS = \[[^\]]*'afterSales'[^\]]*\]/)
     expect(adminSource).toMatch(/activeTab === 'afterSales' \? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'afterSales'">售后管理/)
-    const watchBlock = slice(adminSource, 'watch(activeTab, (tab) => {', '\n})')
-    expect(watchBlock).toMatch(/if \(tab === 'afterSales'\) \{[\s\S]*?fetchAfterSales\(1\)/)
+    expect(adminSource).toContain('watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })')
+    expect(adminSource).toContain("if (tab === 'afterSales') return fetchAfterSales(1)")
   })
 
   it('loads the list through the store with status/order/q filters', () => {

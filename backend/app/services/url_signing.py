@@ -17,13 +17,13 @@
    所以「谁能看这张图」必须在签发这一刻算清楚。替用户签发一个无权访问的
    key 就等于把该对象公开 7 天。
 
-存储模式仍由 ``storage_service.get_storage_config`` 决定：LOCAL 模式本模块
-完全不介入（返回 None / 原字符串），历史 ``/uploads`` 静态直读行为不变。
+本地私有资源和未迁移资源通过短时签名链接读取。仅公开媒体前缀可匿名访问。
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -32,11 +32,13 @@ from typing import Any
 
 import anyio
 from pydantic import BaseModel
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import bindparam, delete, func, or_, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 
-from app.models.chat import ConversationParticipant, Message
+from app.models.chat import ConversationParticipant, Message, MessageType
 from app.models.order import Order, OrderClaim
+from app.models.order_after_sale import OrderAfterSale
+from app.services.media_access import is_private_key, is_public_key, local_media_url
 from app.models.signed_url_cache import SignedUrlCache
 from app.models.user import User, UserRole
 
@@ -55,10 +57,6 @@ _FORBIDDEN_MESSAGE = "无权访问该图片"
 
 # COS SDK 是同步阻塞的（requests），所有调用必须走线程池。
 _COS_TIMEOUT_HINT = "图片签名服务暂不可用，请稍后重试"
-
-# (bucket, region, secret_id) -> CosS3Client。签名不访问网络，复用 client 只是
-# 为了避免每次签名都重建配置对象；缓存与 storage_service 的 client 缓存互不影响。
-_CLIENT_CACHE: dict[tuple[str, str, str], Any] = {}
 
 # 过期行清理节流：这是纯运维动作，不能挂在每个大厅轮询请求上（大厅每 10 秒
 # 就来一次，每次多一条写语句是纯粹的写放大）。进程内每小时最多清一次。
@@ -156,32 +154,9 @@ async def _load_config(db) -> Any:
 
 
 def _build_client(config: Any) -> Any:
-    """按 (bucket, region, secret_id) 懒建 COS client。
+    from app.services.storage_service import _cos_client
 
-    ``get_presigned_url`` 是纯本地 HMAC 计算，不发网络请求；client 缓存只是
-    省掉重复构造配置对象的开销。
-    """
-    cache_key = (
-        str(getattr(config, "bucket", "") or ""),
-        str(getattr(config, "region", "") or ""),
-        str(getattr(config, "secret_id", "") or ""),
-    )
-    client = _CLIENT_CACHE.get(cache_key)
-    if client is not None:
-        return client
-
-    from qcloud_cos import CosConfig, CosS3Client
-
-    client = CosS3Client(
-        CosConfig(
-            Region=config.region,
-            SecretId=config.secret_id,
-            SecretKey=config.secret_key,
-            Scheme="https",
-        )
-    )
-    _CLIENT_CACHE[cache_key] = client
-    return client
+    return _cos_client(config)
 
 
 def _presign(client: Any, bucket: str, key: str, expired: int) -> str:
@@ -215,13 +190,13 @@ def _now_dt(now: int) -> datetime:
 #
 # 正确语义是：**只有确认存在于 COS 的对象才直连 COS，否则保留 /uploads 相对
 # 路径**，让中间件自己按 COS → 本地磁盘的顺序回源。这样部分迁移期间两种图
-# 都能打开，也符合「本地历史图保持匿名可读」的产品决定。
+# 都能打开。
 #
 # 代价：每次签发多一次 HEAD 往返。因此结果进进程内缓存（含「不存在」的否定
 # 结果），TTL 远短于签名窗口：迁移完成后最多等待一个 TTL 就会自动变为直连。
 
 # key -> (是否存在, 缓存到期时刻 monotonic)
-_EXISTS_CACHE: dict[str, tuple[bool, float]] = {}
+_EXISTS_CACHE: dict[tuple[str, str], tuple[bool, float]] = {}
 _EXISTS_CACHE_TTL_SECONDS = 120.0
 # 单次 HEAD 的并发上限：一次请求可能带几十张图，全打并发会把 COS 打爆。
 _EXISTS_CONCURRENCY = 8
@@ -232,6 +207,11 @@ def _prune_exists_cache(now_monotonic: float) -> None:
     stale = [k for k, (_, exp) in _EXISTS_CACHE.items() if exp <= now_monotonic]
     for key in stale:
         _EXISTS_CACHE.pop(key, None)
+
+
+def _config_id(config) -> str:
+    fields = (config.bucket, config.region, config.secret_id, config.secret_key)
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:24]
 
 
 async def _filter_existing_in_cos(config: Any, keys: list[str]) -> list[str]:
@@ -246,10 +226,11 @@ async def _filter_existing_in_cos(config: Any, keys: list[str]) -> list[str]:
     from app.services import storage_service
 
     now_monotonic = time.monotonic()
+    config_id = _config_id(config)
     pending: list[str] = []
     confirmed: list[str] = []
     for key in keys:
-        entry = _EXISTS_CACHE.get(key)
+        entry = _EXISTS_CACHE.get((config_id, key))
         if entry is not None and entry[1] > now_monotonic:
             if entry[0]:
                 confirmed.append(key)
@@ -272,7 +253,7 @@ async def _filter_existing_in_cos(config: Any, keys: list[str]) -> list[str]:
         results = await asyncio.gather(*(probe(key) for key in pending))
         expires = time.monotonic() + _EXISTS_CACHE_TTL_SECONDS
         for key, exists in results:
-            _EXISTS_CACHE[key] = (exists, expires)
+            _EXISTS_CACHE[(config_id, key)] = (exists, expires)
             if exists:
                 confirmed.append(key)
 
@@ -295,7 +276,7 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
     一次调用只做固定次数的 DB 往返（1 次查缓存行 + 1 次清理过期行 + 1 次
     批量 upsert + 1 次回读），与 key 数量无关；签名本身是本地 HMAC 计算。
     """
-    unique_keys = sorted({key for key in keys if key})
+    unique_keys = sorted({key for key in keys if is_public_key(key) or is_private_key(key)})
     if not unique_keys:
         return {}
 
@@ -319,14 +300,15 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
     expire_at_int = next_expire_at(now)
     remaining = expire_at_int - now
     expire_at_dt = _expire_dt(expire_at_int)
+    cache_prefix = _config_id(config) + "/"
 
     result = await db.execute(
         select(SignedUrlCache.object_key, SignedUrlCache.url).where(
-            SignedUrlCache.object_key.in_(unique_keys),
+            SignedUrlCache.object_key.in_([cache_prefix + key for key in unique_keys]),
             SignedUrlCache.expire_at == expire_at_dt,
         )
     )
-    cached = {row.object_key: row.url for row in result}
+    cached = {row.object_key.removeprefix(cache_prefix): row.url for row in result}
 
     await _cleanup_stale_rows(db, now)
 
@@ -352,7 +334,7 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
         return cached
 
     rows = [
-        {"object_key": key, "expire_at": expire_at_dt, "url": url}
+        {"object_key": cache_prefix + key, "expire_at": expire_at_dt, "url": url}
         for key, url in signed.items()
         if isinstance(url, str) and url
     ]
@@ -365,11 +347,11 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
     # 同一窗口内对外始终是「台账里那一串」，浏览器缓存键不会因并发而抖动。
     result = await db.execute(
         select(SignedUrlCache.object_key, SignedUrlCache.url).where(
-            SignedUrlCache.object_key.in_(need_sign),
+            SignedUrlCache.object_key.in_([cache_prefix + key for key in need_sign]),
             SignedUrlCache.expire_at == expire_at_dt,
         )
     )
-    return {row.object_key: row.url for row in result}
+    return {**cached, **{row.object_key.removeprefix(cache_prefix): row.url for row in result}}
 
 
 async def _cleanup_stale_rows(db, now: int) -> None:
@@ -477,29 +459,26 @@ def _rewrite_managed_urls(value: Any, signed: dict[str, str]) -> Any:
     return value
 
 
-async def sign_urls_in_payload(db, obj):
-    """把响应体里所有 COS 托管的 ``/uploads`` 路径改写成签名 URL。
-
-    支持 dict / list / str / pydantic 模型（含嵌套）；LOCAL 模式、无 URL、
-    签名失败时原样返回（**始终返回可用对象**，调用方必须使用返回值）。
-    """
-    if obj is None:
-        return obj
-
-    config = await _load_config(db)
-    if config is None or getattr(config, "mode", None) != _COS_MODE:
-        return obj
-
+async def sign_urls_in_payload(db, obj, viewer: User | None = None):
+    """Issue private capabilities only after checking the actual recipient."""
     urls: list[str] = []
     _collect_managed_urls(obj, urls)
-    if not urls:
-        return obj
-
-    keys = [key for key in (key_from_url(url) for url in urls) if key]
+    unique = {url: key_from_url(url) for url in urls}
+    keys = []
+    order_urls = [url for url, key in unique.items() if key and key.startswith("orders/") and is_private_key(key)]
+    if viewer and order_urls:
+        allowed = set(order_urls) if _is_admin(viewer) else await _visible_order_attachment_urls(db, viewer, order_urls)
+        keys.extend(unique[url] for url in allowed)
+    for url, key in unique.items():
+        if not key or key.startswith("orders/"):
+            continue
+        if is_public_key(key) or (viewer and await authorize_url(db, viewer, url)):
+            keys.append(key)
     signed = await _sign_keys(db, keys)
-    if not signed:
-        return obj
-    return _rewrite_managed_urls(obj, signed)
+    for key in keys:
+        if is_private_key(key):
+            signed.setdefault(key, local_media_url(key))
+    return _rewrite_managed_urls(obj, signed) if signed else obj
 
 
 # =============================================================================
@@ -519,55 +498,51 @@ def _json_contains_candidates(url: str) -> list[Any]:
     ]
 
 
-async def _order_ids_with_url(db, column, url: str) -> set[int]:
-    """找出 JSON 列里引用了该 URL 的订单 id（对象数组与纯字符串数组都覆盖）。"""
-    conditions = [
-        func.json_contains(column, candidate)
-        for candidate in _json_contains_candidates(url)
-    ]
-    result = await db.execute(select(Order.id).where(or_(*conditions)))
-    return {int(row[0]) for row in result}
+async def _visible_order_attachment_urls(db, user: User, urls: list[str]) -> set[str]:
+    """Check an entire hall page in one database round trip, including legacy copies."""
+    statement = text("""
+        SELECT COALESCE(image.object_url, image.raw_url) AS url
+        FROM orders o
+        JOIN JSON_TABLE(o.attachments, '$[*]' COLUMNS (
+            object_url VARCHAR(500) COLLATE utf8mb4_bin PATH '$.url',
+            raw_url VARCHAR(500) COLLATE utf8mb4_bin PATH '$' NULL ON ERROR
+        )) AS image
+        LEFT JOIN order_claims c ON c.order_id = o.id AND c.booster_id = :viewer
+        WHERE COALESCE(image.object_url, image.raw_url) IN :urls
+        GROUP BY COALESCE(image.object_url, image.raw_url)
+        HAVING COUNT(DISTINCT o.user_id) = 1 AND MAX(
+            o.user_id = :viewer OR c.id IS NOT NULL OR (
+                :booster AND o.status IN ('PENDING', 'LOCKED') AND o.claim_status = 'OPEN'
+                AND NOT o.is_archived AND o.claimed_count < o.max_claims
+                AND (o.deadline IS NULL OR o.deadline > UTC_TIMESTAMP())
+                AND (o.designated_booster_id IS NULL OR o.designated_booster_id = :viewer)
+            )
+        )
+    """).bindparams(bindparam("urls", expanding=True))
+    rows = await db.scalars(statement, {"urls": urls, "viewer": user.id, "booster": user.role == UserRole.BOOSTER})
+    return set(rows)
 
 
 async def _authorize_order_attachment(db, user: User, url: str) -> bool:
-    """订单附件/交付附件：发布人、该单任意报名打手（OrderClaim）、管理员。"""
-    order_ids = await _order_ids_with_url(db, Order.attachments, url)
-    order_ids |= await _order_ids_with_url(db, Order.delivery_attachments, url)
-    if not order_ids:
-        claim_result = await db.execute(
-            select(OrderClaim.order_id).where(
-                or_(
-                    *(
-                        func.json_contains(OrderClaim.delivery_attachments, candidate)
-                        for candidate in _json_contains_candidates(url)
-                    )
-                )
-            )
-        )
-        order_ids = {int(row[0]) for row in claim_result}
-    if not order_ids:
-        return False
-
-    result = await db.execute(
-        select(Order.id, Order.user_id).where(Order.id.in_(order_ids))
-    )
-    owners = {int(row.id): int(row.user_id) for row in result}
-    if any(owner_id == user.id for owner_id in owners.values()):
+    if url.startswith("/uploads/orders/"):
+        return url in await _visible_order_attachment_urls(db, user, [url])
+    candidates = _json_contains_candidates(url)
+    in_claim = or_(*(func.json_contains(OrderClaim.delivery_attachments, c) for c in candidates))
+    if await db.scalar(select(OrderClaim.id).join(Order, Order.id == OrderClaim.order_id).where(
+        in_claim, or_(Order.user_id == user.id, OrderClaim.booster_id == user.id)
+    ).limit(1)) is not None:
         return True
-
-    claim_result = await db.execute(
-        select(OrderClaim.id).where(
-            OrderClaim.order_id.in_(order_ids),
-            OrderClaim.booster_id == user.id,
-        )
-    )
-    return claim_result.first() is not None
+    # Legacy single-claim orders can predate the claim attachment column.
+    legacy = or_(*(func.json_contains(Order.delivery_attachments, c) for c in candidates))
+    return await db.scalar(select(Order.id).where(
+        legacy, or_(Order.user_id == user.id, (Order.max_claims == 1) & (Order.booster_id == user.id))
+    ).limit(1)) is not None
 
 
 async def _authorize_chat_image(db, user: User, url: str) -> bool:
     """聊天图片：该会话参与者（含被拉进会话的管理员）。"""
     result = await db.execute(
-        select(Message.conversation_id).where(Message.content == url)
+        select(Message.conversation_id).where(Message.content == url, Message.message_type == MessageType.IMAGE, Message.recalled_at.is_(None))
     )
     conversation_ids = {int(row[0]) for row in result}
     if not conversation_ids:
@@ -615,27 +590,26 @@ async def authorize_url(db, user: User | None, url: str) -> bool:
     注意本函数只回答「能不能读」，不判断对象是否真实存在：对外文案统一为
     无权访问，绝不能成为「对象是否存在」的探测接口。
     """
-    if user is None:
+    key = key_from_url(url)
+    if user is None or key is None:
+        return False
+    if is_public_key(key):
+        return True
+    if not is_private_key(key):
         return False
     if _is_admin(user):
         return True
-    if not is_managed_url(url):
-        return False
-
-    key = key_from_url(url)
-    if key is None:
-        return False
-
     kind, owner_id = _owner_from_path(url)
     if owner_id is not None:
-        if kind == "withdrawal":
-            # 提现二维码：仅申请人本人（管理员已在上方放行）
-            if owner_id == user.id:
-                return True
-            # 归属目录之外的提现单若引用了该图（理论上不可能），仍按归属判定
-            return False
         if owner_id == user.id:
             return True
+        if kind == "after_sale":
+            return await db.scalar(select(OrderAfterSale.id).where(
+                OrderAfterSale.requester_id == owner_id,
+                OrderAfterSale.booster_id == user.id,
+                or_(*(func.json_contains(OrderAfterSale.images, candidate)
+                      for candidate in _json_contains_candidates(url))),
+            ).limit(1)) is not None
         return False
 
     if key.startswith("chat/"):
@@ -657,12 +631,6 @@ async def resign_for_user(db, user: User | None, raw_url: str) -> str | None:
     if not await authorize_url(db, user, raw_url):
         return None
 
-    config = await _load_config(db)
-    if config is None or getattr(config, "mode", None) != _COS_MODE:
-        # LOCAL 模式本来就是匿名的历史行为：原样返回，前端无需再处理。
-        return raw_url
-
     key = key_from_url(raw_url)
-    if key is None:
-        return None
-    return await sign_url(db, key)
+    signed = await sign_url(db, key)
+    return signed or (local_media_url(key) if is_private_key(key) else raw_url)

@@ -317,7 +317,9 @@ async def test_after_sale_images_must_belong_to_requester(
         client, publisher, order["id"], images=[own, own]
     )
     assert deduped.status_code == 201, deduped.text
-    assert deduped.json()["images"] == [own]
+    images = deduped.json()["images"]
+    assert len(images) == 1
+    assert images[0].startswith(own + "?expires=")
 
 
 async def test_pending_after_sale_blocks_booster_withdrawal(

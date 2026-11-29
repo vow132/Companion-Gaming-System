@@ -9,6 +9,7 @@
 前端不必处理「半份配置」。
 """
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -18,6 +19,7 @@ SOUND_SLOTS = ("new_order", "claimed", "cancel_requested", "chat_message")
 # 自定义音频必须落在后端存储的 sounds/ 目录下，前端把它当站内相对 URL 播放。
 SOUND_URL_PREFIX = "/uploads/sounds/"
 DEFAULT_VOLUME = 80
+_SOUND_URL = re.compile(r"/uploads/sounds/[A-Za-z0-9_-]+\.(?:mp3|wav)")
 
 
 def _default_slot() -> dict[str, Any]:
@@ -49,7 +51,7 @@ class NotificationSoundSlot(BaseModel):
         text = value.strip()
         if not text:
             return None
-        if not text.startswith(SOUND_URL_PREFIX):
+        if not _SOUND_URL.fullmatch(text):
             raise ValueError(f"音频地址必须以 {SOUND_URL_PREFIX} 开头")
         return text
 
@@ -101,7 +103,7 @@ def _coerce_slot(raw: Any) -> dict[str, Any]:
     url = raw.get("url")
     if isinstance(url, str):
         text = url.strip()
-        if text.startswith(SOUND_URL_PREFIX):
+        if _SOUND_URL.fullmatch(text):
             slot["url"] = text
 
     volume = raw.get("volume", DEFAULT_VOLUME)

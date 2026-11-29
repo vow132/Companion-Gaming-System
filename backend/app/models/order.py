@@ -154,6 +154,8 @@ class Order(Base):
 
     # 订单来源（2026-11-29 老板端）：PRODUCT 平台商品 / SERVICE 打手服务卡 /
     # CUSTOM 自定义发单（存量订单全部是 CUSTOM）
+    # Legacy/manual records without a snapshot resolve through the publisher role.
+    requires_escrow: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     order_source: Mapped[str] = mapped_column(
         String(20), default="CUSTOM", server_default="CUSTOM", nullable=False, index=True
     )

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import socket
 import ssl
 from dataclasses import dataclass
 from email.headerregistry import Address
@@ -15,6 +16,9 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 import anyio
+
+from app.core.config import settings
+from app.core.outbound import public_addresses
 
 logger = logging.getLogger(__name__)
 
@@ -70,15 +74,37 @@ def _build_message(config: SmtpConfig, to: str, subject: str, text: str, html: s
     return message
 
 
+class _SMTP(smtplib.SMTP):
+    def _get_socket(self, host, port, timeout):
+        allowed = settings.SMTP_INTERNAL_RELAY
+        if allowed and f"{host}:{port}" == allowed:
+            return super()._get_socket(host, port, timeout)
+        for family, kind, proto, _, addr in public_addresses(host, port):
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.settimeout(timeout)
+                sock.connect(addr)
+                return sock
+            except OSError:
+                sock.close()
+        raise OSError("SMTP connection failed")
+
+
+class _SMTPSSL(_SMTP):
+    def _get_socket(self, host, port, timeout):
+        sock = super()._get_socket(host, port, timeout)
+        return ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+
+
 def _send_sync(config: SmtpConfig, message: EmailMessage) -> None:
     context = ssl.create_default_context()
     try:
         if config.security == "ssl":
-            server: smtplib.SMTP = smtplib.SMTP_SSL(
-                config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS, context=context
+            server: smtplib.SMTP = _SMTPSSL(
+                config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS
             )
         else:
-            server = smtplib.SMTP(config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS)
+            server = _SMTP(config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS)
         with server:
             server.ehlo()
             if config.security == "starttls":
@@ -95,7 +121,7 @@ def _send_sync(config: SmtpConfig, message: EmailMessage) -> None:
         raise MailError("发件地址被邮件服务器拒绝（通常需与登录账号一致）") from exc
     except (smtplib.SMTPException, ssl.SSLError) as exc:
         raise MailError(f"邮件服务器返回错误：{type(exc).__name__}") from exc
-    except (TimeoutError, OSError) as exc:
+    except (ValueError, OSError) as exc:
         raise MailError("无法连接邮件服务器，请检查地址、端口和加密方式") from exc
 
 

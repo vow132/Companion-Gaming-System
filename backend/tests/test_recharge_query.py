@@ -64,6 +64,7 @@ def _patch_client(monkeypatch, handler) -> None:
         # 不传 base_url：被测代码用的是完整查询地址
         return _REAL_ASYNC_CLIENT(*args, **kwargs)
 
+    monkeypatch.setattr(service, "public_addresses", lambda host, port: [(None, None, None, "", ("192.0.2.10", port))])
     monkeypatch.setattr(httpx, "AsyncClient", factory)
     monkeypatch.setattr(service, "_RETRY_BACKOFF_SECONDS", 0.0)
 
@@ -112,6 +113,9 @@ async def test_paid_status_returns_paid_and_calls_standard_query_endpoint(monkey
     assert result.outcome is service.QueryOutcome.PAID
     assert len(calls) == 1
     request = calls[0]
+    assert request.url.host == "192.0.2.10"
+    assert request.headers["host"] == _gateway().submit_url.split("/")[2]
+    assert request.extensions["sni_hostname"] == request.headers["host"]
     assert request.method == "GET"
     assert request.url.path == "/xpay/epay/api.php"
     assert request.url.params["act"] == "order"

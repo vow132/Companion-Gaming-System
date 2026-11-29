@@ -39,7 +39,7 @@ from sqlalchemy.orm import aliased
 
 from app.core.security import escape_like
 from app.models.notification import NotificationType
-from app.models.order import Order, OrderStatus
+from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.order_after_sale import AfterSaleStatus, OrderAfterSale
 from app.models.user import User, UserRole
 from app.models.wallet import WalletTransaction, WalletTransactionType
@@ -423,6 +423,17 @@ async def _notify_after_sale_withdrawn(
         )
 
 
+async def after_sale_max_amount(db: AsyncSession, order: Order) -> Decimal:
+    price = _to_decimal(order.price)
+    discount = _to_decimal(order.coupon_discount or 0)
+    if discount <= _ZERO:
+        return price
+    from app.services.marketing_service import _subsidy_ledger
+    _, _, gross = await _subsidy_ledger(db, order.id)
+    slots = max(int(gross / price), 1) if gross and price else max(int(order.max_claims or 1), 1)
+    return max(price - (discount / slots).quantize(_CENT, rounding=ROUND_HALF_UP), _ZERO)
+
+
 async def create_after_sale(
     db: AsyncSession,
     *,
@@ -431,6 +442,7 @@ async def create_after_sale(
     reason: str,
     amount: Decimal,
     images: list[str] | None,
+    booster_id: int | None = None,
 ) -> OrderAfterSale:
     """老板对已完成/已取消订单发起售后申请。
 
@@ -447,11 +459,18 @@ async def create_after_sale(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="仅已完成或已取消的订单可以申请售后",
         )
-    if order.booster_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="该订单没有接单打手，无法申请售后",
-        )
+    claims = (await db.execute(select(OrderClaim.booster_id, OrderClaim.status).where(
+        OrderClaim.order_id == order.id,
+    ))).all()
+    eligible = {uid for uid, claim_status in claims if claim_status == ClaimLifecycleStatus.SETTLED
+                or order.status == OrderStatus.CANCELLED}
+    if not claims and order.booster_id is not None:
+        eligible.add(order.booster_id)
+    if booster_id is None and len(eligible) == 1:
+        booster_id = next(iter(eligible))
+    if booster_id not in eligible:
+        raise HTTPException(400, "请选择此订单对应名额的接单打手" if eligible else "该订单没有接单打手可以处理该笔售后")
+    await db.execute(select(User.id).where(User.id == booster_id).with_for_update())
 
     reason_text = (reason or "").strip()
     if len(reason_text) < 5:
@@ -472,21 +491,16 @@ async def create_after_sale(
         )
     # 用了优惠券的订单：老板实际只付了「派单价 - 本名额分摊的优惠」，平台补贴
     # 的部分不能经售后退成老板可提现的现金（多名额订单按名额平均分摊优惠）。
-    coupon_discount = _to_decimal(getattr(order, "coupon_discount", None) or 0)
-    if coupon_discount > _ZERO:
-        share = (coupon_discount / max(int(order.max_claims or 1), 1)).quantize(_CENT, rounding=ROUND_HALF_UP)
-        paid_cap = max(_to_decimal(order.price) - share, _ZERO)
-        if amount_value > paid_cap:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"售后金额不能超过实付 ¥{paid_cap}（平台优惠券补贴的 ¥{share} 不退）",
-            )
+    paid_cap = await after_sale_max_amount(db, order)
+    if amount_value > paid_cap:
+        raise HTTPException(400, f"售后金额不能超过实付 ¥{paid_cap}（平台优惠券补贴不退）")
     image_urls = _normalize_images(images, user_id=requester.id)
 
     pending_result = await db.execute(
         select(OrderAfterSale.id)
         .where(
             OrderAfterSale.order_id == order.id,
+            OrderAfterSale.booster_id == booster_id,
             OrderAfterSale.status == AfterSaleStatus.PENDING,
         )
         .with_for_update()
@@ -504,6 +518,7 @@ async def create_after_sale(
         select(OrderAfterSale.id)
         .where(
             OrderAfterSale.order_id == order.id,
+            OrderAfterSale.booster_id == booster_id,
             OrderAfterSale.status == AfterSaleStatus.APPROVED,
         )
         .limit(1)
@@ -517,7 +532,7 @@ async def create_after_sale(
     after_sale = OrderAfterSale(
         order_id=order.id,
         requester_id=requester.id,
-        booster_id=order.booster_id,
+        booster_id=booster_id,
         reason=reason_text[:500],
         images=image_urls,
         amount=amount_value,
@@ -537,9 +552,11 @@ async def create_after_sale(
     return after_sale
 
 
-async def list_order_after_sales(db: AsyncSession, order_id: int) -> list[dict[str, Any]]:
+async def list_order_after_sales(db: AsyncSession, order_id: int, *, booster_id: int | None = None) -> list[dict[str, Any]]:
     """单个订单的全部售后记录（创建时间倒序）。"""
     query, _requester, _booster = _after_sale_query()
+    if booster_id is not None:
+        query = query.where(OrderAfterSale.booster_id == booster_id)
     result = await db.execute(
         query
         .where(OrderAfterSale.order_id == order_id)
@@ -738,6 +755,7 @@ async def review_after_sale(
             select(OrderAfterSale.id)
             .where(
                 OrderAfterSale.order_id == after_sale.order_id,
+                OrderAfterSale.booster_id == after_sale.booster_id,
                 OrderAfterSale.status == AfterSaleStatus.APPROVED,
                 OrderAfterSale.id != after_sale.id,
             )
@@ -1160,6 +1178,7 @@ async def accept_after_sale_as_booster(
         select(OrderAfterSale.id)
         .where(
             OrderAfterSale.order_id == after_sale.order_id,
+            OrderAfterSale.booster_id == after_sale.booster_id,
             OrderAfterSale.status == AfterSaleStatus.APPROVED,
             OrderAfterSale.id != after_sale.id,
         )
@@ -1217,6 +1236,7 @@ async def has_pending_after_sale_for_booster(db: AsyncSession, booster_id: int) 
 
 
 __all__ = [
+    "after_sale_max_amount",
     "accept_after_sale_as_booster",
     "admin_list_after_sales",
     "create_after_sale",

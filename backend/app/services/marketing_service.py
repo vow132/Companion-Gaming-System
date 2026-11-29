@@ -182,8 +182,16 @@ async def on_user_registered(db: AsyncSession, user: User, invite_code: str | No
 
 async def on_order_completed(db: AsyncSession, order: Order) -> None:
     """被邀请人第一张完成的订单 → 给邀请人发返利券（每个被邀请人只返一次）。"""
+    if _dec(order.price) * max(order.max_claims or 1, 1) <= _dec(order.coupon_discount):
+        return
     publisher = await db.get(User, order.user_id)
     if publisher is None or publisher.invited_by_id is None:
+        return
+    paid_by_publisher = await db.scalar(select(func.sum(-WalletTransaction.amount)).where(
+        WalletTransaction.order_id == order.id,
+        WalletTransaction.type.in_((WalletTransactionType.ESCROW_HOLD, WalletTransactionType.ESCROW_RELEASE)),
+    ))
+    if _dec(paid_by_publisher) <= _ZERO:
         return
     exists = (
         await db.execute(select(InviteReward.id).where(InviteReward.invitee_id == publisher.id))
@@ -270,7 +278,7 @@ async def reserve_for_order(
     """校验并锁定一张券，返回 (券, 实际优惠)；调用方建单后调 ``attach_to_order``。"""
     await _lock_user(db, user.id)
     coupon = (
-        await db.execute(select(UserCoupon).where(UserCoupon.id == coupon_id).with_for_update())
+        await db.execute(select(UserCoupon).where(UserCoupon.id == coupon_id).with_for_update().execution_options(populate_existing=True))
     ).scalar_one_or_none()
     if coupon is None or coupon.user_id != user.id:
         raise _bad("优惠券不存在")

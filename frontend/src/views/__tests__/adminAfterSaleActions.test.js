@@ -78,7 +78,9 @@ describe('publisher withdraw modal', () => {
   })
 
   it('only offers withdraw while a PENDING after-sale exists', () => {
-    expect(modalSource).toMatch(/const pending = computed\(\(\) => items\.value\.find\(\(item\) => item\.status === 'PENDING'\) \|\| null\)/)
+    expect(modalSource).toContain("items.value.filter((item) => item.status === 'PENDING')")
+    expect(modalSource).toContain('pendingItems.value.find((item) => item.id === selectedCase.value) || pendingItems.value[0] || null')
+    expect(modalSource).toContain('v-model="selectedCase"')
     expect(modalSource).toMatch(/v-if="pending"/)
   })
 })

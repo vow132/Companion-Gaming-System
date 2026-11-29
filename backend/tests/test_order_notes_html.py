@@ -212,3 +212,9 @@ async def test_notes_at_max_length_accepted(
     resp = await _create_order_with_notes(client, admin_user, "x" * 1000)
     assert resp.status_code == 201, resp.text
     assert resp.json()["notes"] == "x" * 1000
+
+
+def test_notes_preserve_formatting_without_document_styles():
+    notes = sanitize_note_html('<meta charset="utf-8"><input><style>p { color: red }</style>'
+                               '<p style="position: fixed">任务 <b>重点</b></p>')
+    assert notes == "<p>任务 <b>重点</b></p>"

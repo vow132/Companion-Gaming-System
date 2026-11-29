@@ -44,6 +44,7 @@ async function load(reset = true) {
       work_status: status.value,
       level: level.value,
       category_id: categoryId.value,
+      product_id: route.query.product,
       q: q.value.trim(),
       page: page.value,
       page_size: 12,
@@ -62,6 +63,7 @@ watch([status, level, categoryId], () => {
       status: status.value || undefined,
       level: level.value || undefined,
       category: categoryId.value || undefined,
+      product: route.query.product,
       q: q.value.trim() || undefined,
     },
   })

@@ -1,4 +1,5 @@
 <script setup>
+import { safeHtml } from '@/utils/safeHtml'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useSiteStore } from '@/stores/site'
 import { useAdminUsersStore } from '@/stores/adminUsers'
@@ -501,7 +502,7 @@ onMounted(async () => {
           不能包含 &lt;script&gt;、&lt;iframe&gt;、onclick 等脚本内容；保存后立即全站生效。
         </p>
         <div v-if="footerPreview" class="mt-3 rounded-tile border border-dashed border-line-1 px-3 py-2 text-center text-xs leading-6 text-ink-3">
-          <span class="mr-2 opacity-70">预览</span><span v-html="footerPreview"></span>
+          <span class="mr-2 opacity-70">预览</span><span v-html="safeHtml(footerPreview)"></span>
         </div>
         <p v-else-if="footerPreviewBlocked" class="mt-3 text-xs leading-5 text-danger">
           内容包含脚本类片段，保存会被拒绝，请先删除相关代码。

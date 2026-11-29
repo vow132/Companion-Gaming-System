@@ -69,6 +69,22 @@ async def test_user_publish_escrow_freezes_balance(
     assert Decimal(str(wallet["available_balance"])) == Decimal("700.00")
     assert Decimal(str(wallet["frozen_balance"])) == Decimal("300.00")
 
+    for price, limit, frozen in [("125.00", 4, 500), ("50.00", 2, 100)]:
+        edited = await client.put(
+            f"/orders/{order['id']}", json={"price": price, "max_claims": limit},
+            headers=auth_header(publisher),
+        )
+        assert edited.status_code == 200, edited.text
+        updated = await _wallet(client, publisher)
+        assert Decimal(updated["frozen_balance"]) == frozen
+        assert Decimal(updated["available_balance"]) == 1000 - frozen
+
+    insufficient = await client.put(
+        f"/orders/{order['id']}", json={"price": "600.00"}, headers=auth_header(publisher),
+    )
+    assert insufficient.status_code == 400
+    assert Decimal((await _wallet(client, publisher))["frozen_balance"]) == 100
+
     # 余额不足的另一个用户发单被拒
     poor = await _register(client, "escrow.poor@example.com", "EscrowPoor")
     resp = await client.post(
@@ -312,3 +328,28 @@ async def test_publisher_sees_claim_counts_in_detail_and_list(
     listed = {item["id"]: item for item in publisher_list.json()["items"]}
     assert listed[order_id]["pending_review_count"] == 0
     assert listed[order_id]["settled_count"] == 1
+
+async def test_unfunded_legacy_order_cannot_consume_other_orders_escrow(
+    client: AsyncClient, admin_user: dict, registered_user: dict, booster_user: dict, db_session,
+):
+    """A historical order missing its own funding must leave both wallets unchanged."""
+    from app.models.order import Order
+
+    await _adjust_balance(client, admin_user, registered_user, "100.00")
+    valid = await client.post("/orders/create", json={"game_name": "王者荣耀", "price": "100.00"},
+                              headers=auth_header(registered_user))
+    assert valid.status_code == 201, valid.text
+    legacy = Order(user_id=registered_user["user"]["id"], game_name="王者荣耀",
+                   title="历史订单", current_rank="钻石", target_rank="王者",
+                   price=Decimal("30.00"), requires_escrow=True)
+    db_session.add(legacy)
+    await db_session.commit()
+    path = f"/orders/{legacy.id}"
+    for action in ("accept", "deliver"):
+        result = await client.put(f"{path}/{action}", headers=auth_header(booster_user))
+        assert result.status_code == 200, result.text
+    before = await _wallet(client, booster_user)
+    denied = await client.put(f"{path}/confirm", headers=auth_header(registered_user))
+    assert denied.status_code == 409
+    assert (await _wallet(client, booster_user))["available_balance"] == before["available_balance"]
+    assert Decimal((await _wallet(client, registered_user))["frozen_balance"]) == 100

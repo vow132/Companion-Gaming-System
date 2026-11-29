@@ -224,7 +224,7 @@ async def test_recover_stale_runs_marks_running_as_failed(db_session):
     record = DatabaseBackup(
         status=STATUS_RUNNING,
         trigger=TRIGGER_MANUAL,
-        started_at=_naive_utc_now() - timedelta(minutes=5),
+        started_at=_naive_utc_now() - timedelta(hours=db_backup_service.STALE_RUN_HOURS + 1),
         include_notifications=False,
     )
     db_session.add(record)
@@ -263,6 +263,9 @@ async def test_run_backup_success_uploads_and_cleans_old_backup(
         status=STATUS_SUCCESS,
         trigger=TRIGGER_SCHEDULED,
         object_key=old_object_key,
+        storage_bucket=COS_CONFIG.bucket,
+        storage_region=COS_CONFIG.region,
+        dedicated_storage=True,
         size_bytes=10,
         started_at=_naive_utc_now() - timedelta(hours=2),
         finished_at=_naive_utc_now() - timedelta(hours=1, minutes=55),
@@ -383,3 +386,27 @@ def test_mysqldump_tls_args_follow_client_type(monkeypatch):
     monkeypatch.setattr(db_backup_service.settings, "MYSQLDUMP_BIN", "mysqldump")
     args = db_backup_service._mysqldump_base_args(Path("/tmp/x.cnf"))
     assert "--skip-ssl" not in args
+
+async def test_backup_storage_uses_recorded_buckets(db_session, monkeypatch):
+    from app.core.config import settings
+    from dataclasses import replace
+    media = replace(COS_CONFIG, bucket="media-current")
+    async def get_media(_db):
+        return media
+    monkeypatch.setattr(storage_service, "get_cos_config", get_media)
+    for field, value in (("BUCKET", "backup-new"), ("REGION", "ap-guangzhou"),
+                         ("SECRET_ID", "backup-id"), ("SECRET_KEY", "backup-key")):
+        monkeypatch.setattr(settings, "BACKUP_COS_" + field, value)
+    older = DatabaseBackup(storage_bucket="media-old", storage_region="ap-chengdu", dedicated_storage=False)
+    legacy = await storage_service.get_backup_config(db_session, older)
+    assert (legacy.bucket, legacy.region, legacy.secret_id) == ("media-old", "ap-chengdu", media.secret_id)
+    new = await storage_service.get_backup_config(db_session)
+    assert (new.bucket, new.secret_id) == ("backup-new", "backup-id")
+    site = await db_session.get(SiteSetting, 1)
+    site.cos_bucket = "backup-new"
+    await db_session.flush()
+    assert await storage_service.get_backup_config(db_session) is None
+    older.dedicated_storage = True
+    older.storage_bucket = "backup-old"
+    dedicated = await storage_service.get_backup_config(db_session, older)
+    assert (dedicated.bucket, dedicated.secret_id) == ("backup-old", "backup-id")

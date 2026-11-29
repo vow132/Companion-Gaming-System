@@ -27,7 +27,7 @@ from sqlalchemy.exc import (
 
 from app.api.router import api_router
 from app.core.config import settings
-from app.core.metrics import MetricsMiddleware, track_job
+from app.core.metrics import MetricsMiddleware
 from app.core.request_timing import RequestTimingMiddleware
 from app.db.session import async_session_factory, close_db, engine, init_db
 from app.middleware_uploads import UploadsStorageMiddleware
@@ -60,12 +60,7 @@ _db_backup_task: asyncio.Task | None = None
 
 
 async def _db_backup_loop() -> None:
-    """定时检查数据库备份是否到期，到期则 dump 到 COS。
-
-    多 worker / 多副本下用全局锁保证同一时刻只有一个进程在备份。遗留的
-    RUNNING 记录（上次持锁进程中断）在**持锁**时收尾：所有备份都在锁内执行，
-    拿到锁就意味着没有别的备份在跑。单次失败只 log，等待下一轮。
-    """
+    """在全局锁内定期回收超时记录并调度到期备份。"""
     from app.core.singleton import run_exclusive
     from app.services.db_backup_service import recover_stale_runs, run_if_due
 
@@ -77,8 +72,7 @@ async def _db_backup_loop() -> None:
 
     while True:
         try:
-            async with track_job("db_backup_tick"):
-                await run_exclusive("db_backup", _locked_run)
+            await run_exclusive("db_backup", _locked_run, metric="db_backup_tick")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -97,10 +91,9 @@ async def _payout_scan_loop() -> None:
     while True:
         await asyncio.sleep(PAYOUT_SCAN_INTERVAL_SECONDS)
         try:
-            async with track_job("payout_scan"):
-                _ran, settled_ids = await run_exclusive(
-                    "payout_scan", scan_due_payouts_batched
-                )
+            _ran, settled_ids = await run_exclusive(
+                "payout_scan", scan_due_payouts_batched, metric="payout_scan"
+            )
             if settled_ids:
                 logger.info(
                     "Payout delay scheduler settled %s claims", len(settled_ids)
@@ -151,8 +144,7 @@ async def _notification_cleanup_loop() -> None:
     while True:
         await asyncio.sleep(settings.NOTIFICATION_CLEANUP_INTERVAL_SECONDS)
         try:
-            async with track_job("notification_cleanup"):
-                await run_exclusive("notification_cleanup", _cleanup)
+            await run_exclusive("notification_cleanup", _cleanup, metric="notification_cleanup")
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -178,8 +170,7 @@ async def _recharge_sync_loop() -> None:
     while True:
         await asyncio.sleep(RECHARGE_SYNC_INTERVAL_SECONDS)
         try:
-            async with track_job("recharge_sync"):
-                _ran, summary = await run_exclusive("recharge_sync", _sync)
+            _ran, summary = await run_exclusive("recharge_sync", _sync, metric="recharge_sync")
             summary = summary or {}
             if summary.get("paid"):
                 logger.info(
@@ -265,48 +256,6 @@ def _check_deployment_config() -> None:
         )
 
 
-_restore_verify_task: asyncio.Task | None = None
-
-
-async def _restore_verify_loop() -> None:
-    """定期备份恢复演练：失败计入 background_job_runs_total{result="error"} 并触发告警。"""
-    import os
-    import tempfile
-    from pathlib import Path as _Path
-
-    from app.core.singleton import run_exclusive
-
-    interval_hours = settings.BACKUP_RESTORE_VERIFY_INTERVAL_HOURS
-    if interval_hours <= 0 or not os.environ.get("MYSQL_ROOT_PASSWORD"):
-        return
-
-    async def _verify() -> None:
-        from scripts.verify_backup_restore import _download_latest, verify
-
-        with tempfile.TemporaryDirectory() as workdir:
-            dump = _Path(workdir) / "latest.sql.gz"
-            try:
-                label = await _download_latest(dump)
-            except RuntimeError as exc:
-                # 还没有任何成功备份 / COS 未配置：不算演练失败
-                logger.info("Backup restore drill skipped: %s", exc)
-                return
-            problems = await verify(dump)
-        if problems:
-            raise RuntimeError(f"备份恢复演练失败 {label}: {problems}")
-        logger.info("Backup restore drill passed: %s", label)
-
-    while True:
-        await asyncio.sleep(interval_hours * 3600)
-        try:
-            async with track_job("backup_restore_verify"):
-                await run_exclusive("backup_restore_verify", _verify)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Backup restore drill failed")
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
@@ -372,8 +321,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     )
 
     # 备份恢复演练（默认每周一次）
-    global _restore_verify_task
-    _restore_verify_task = asyncio.create_task(_restore_verify_loop())
 
     # 数据库容灾备份调度后台任务
     _db_backup_task = asyncio.create_task(_db_backup_loop())
@@ -417,12 +364,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         _db_backup_task = None
         logger.info("Database backup scheduler stopped")
-    if _restore_verify_task is not None:
-        _restore_verify_task.cancel()
-        try:
-            await _restore_verify_task
-        except asyncio.CancelledError:
-            pass
     await get_connection_manager().stop()
     from app.core.redis_client import close_redis
 
@@ -436,9 +377,9 @@ app = FastAPI(
     title=settings.APP_NAME,
     description="游戏代练服务平台 API - Game Boosting Platform API",
     version="1.0.0",
-    openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
-    docs_url=f"{settings.API_V1_PREFIX}/docs",
-    redoc_url=f"{settings.API_V1_PREFIX}/redoc",
+    openapi_url=f"{settings.API_V1_PREFIX}/openapi.json" if settings.DEBUG else None,
+    docs_url=f"{settings.API_V1_PREFIX}/docs" if settings.DEBUG else None,
+    redoc_url=f"{settings.API_V1_PREFIX}/redoc" if settings.DEBUG else None,
     lifespan=lifespan,
 )
 
@@ -476,8 +417,14 @@ class UploadCacheControlMiddleware:
         if scope["type"] == "http" and scope.get("path", "").startswith("/uploads/"):
             async def send_with_cache(message) -> None:
                 if message["type"] == "http.response.start":
+                    from app.services.media_access import is_public_key
+
                     headers = MutableHeaders(scope=message)
-                    headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                    public = is_public_key(scope["path"].removeprefix("/uploads/"))
+                    if public and message["status"] in (200, 206, 304):
+                        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                    else:
+                        headers["Cache-Control"] = "private, no-store"
                 await send(message)
 
             await self.app(scope, receive, send_with_cache)
@@ -673,6 +620,6 @@ async def root() -> dict:
     """
     return {
         "message": "欢迎使用游戏代练服务平台 API",
-        "docs": f"{settings.API_V1_PREFIX}/docs",
-        "redoc": f"{settings.API_V1_PREFIX}/redoc",
+        "docs": app.docs_url,
+        "redoc": app.redoc_url,
     }

@@ -131,7 +131,8 @@ async def recharge_notify(
         return PlainTextResponse("fail")
 
     try:
-        ok = await recharge_service.handle_notify(db, params=params)
+        async with db.begin_nested():
+            ok = await recharge_service.handle_notify(db, params=params)
     except HTTPException:
         raise
     except Exception:

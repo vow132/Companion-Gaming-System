@@ -42,8 +42,26 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
   async function fetchBulkPreview() { try { const r = await api.get('/admin/users/bulk-publish-permission/preview'); return { success: true, data: r.data } } catch (e) { return fail(e) } }
   // POST /admin/users/bulk-publish-permission —— { scope:'selected'|'all_non_admin', user_ids?, can_publish }
   async function bulkPublishPermission(payload) { try { const r = await api.post('/admin/users/bulk-publish-permission', payload); return { success: true, data: r.data } } catch (e) { return fail(e) } }
-  async function adjustBalance(id, amount, reason) { try { const r = await api.post(`/admin/users/${id}/adjust-balance`, { amount: Number(amount), reason }); return { success: true, data: r.data } } catch (e) { return fail(e) } }
-  async function adjustDeposit(id, delta, remark) { try { const r = await api.post(`/admin/users/${id}/adjust-deposit`, { delta: Number(delta), remark }); return { success: true, data: r.data } } catch (e) { return fail(e) } }
+  async function confirmAdjustment(id, amount, reason, type) {
+    const preview = await getUser(id)
+    if (!preview.success) return preview
+    const isDeposit = type === 'deposit'
+    const label = isDeposit ? '保证金' : '可用余额'
+    const before = Number(isDeposit ? preview.data.wallet.deposit_balance : preview.data.wallet.available)
+    const projected = (Math.round(before * 100) + Math.round(amount * 100)) / 100
+    if (projected < 0) return { success: false, error: `本次扣减超过用户${label}` }
+    const prompt = [
+      `确认调整 ${preview.data.username}（#${id}）的${label}？`,
+      `变动 ${amount > 0 ? '+' : ''}${amount.toFixed(2)} 元，¥${before.toFixed(2)} → 预计 ¥${projected.toFixed(2)}`,
+      `原因：${reason}`,
+    ].join('\n')
+    if (!window.confirm(prompt)) return { success: false, cancelled: true }
+    try {
+      const body = isDeposit ? { delta: amount, remark: reason } : { amount, reason }
+      const { data } = await api.post(`/admin/users/${id}/adjust-${type}`, body)
+      return { success: true, data }
+    } catch (e) { return fail(e) }
+  }
   async function fetchUserTransactions(id, page = 1) {
     try {
       const r = await api.get(`/admin/users/${id}/transactions`, { params: { page, page_size: 20 } })
@@ -63,5 +81,5 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
   }
   function replace(user) { const index = users.value.findIndex((item) => item.id === user?.id); if (index >= 0) users.value.splice(index, 1, user) }
   function fail(e) { return { success: false, error: e.message || '操作失败' } }
-  return { users, pagination, loading, error, fetchUsers, getUser, updateUser, resetPassword, setStatus, setRestrictions, fetchBulkPreview, bulkPublishPermission, adjustBalance, adjustDeposit, fetchUserTransactions, fetchUserOrders }
+  return { users, pagination, loading, error, fetchUsers, getUser, updateUser, resetPassword, setStatus, setRestrictions, fetchBulkPreview, bulkPublishPermission, confirmAdjustment, fetchUserTransactions, fetchUserOrders }
 })

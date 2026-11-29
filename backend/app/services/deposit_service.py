@@ -519,10 +519,8 @@ async def _orders_by_claim(
 
 async def get_user_tier(db: AsyncSession, user_id: int) -> tuple[DepositTier | None, Decimal]:
     """返回 (命中档位, 当前保证金余额)。"""
-    wallet_service = get_wallet_service(db)
-    wallet = await wallet_service.get_or_create_wallet(user_id)
+    balance = Decimal(str(await db.scalar(select(Wallet.deposit_balance).where(Wallet.user_id == user_id)) or 0))
     tiers = await list_tiers(db)
-    balance = Decimal(str(wallet.deposit_balance or 0))
     return resolve_tier(tiers, balance), balance
 
 
@@ -683,7 +681,7 @@ async def get_return_cooldown_days(db: AsyncSession) -> int:
     冷却多久」），所以单独暴露，不埋在 ``return_block_reason`` 里。
     """
     setting = await get_or_create_deposit_setting(db)
-    return int(setting.return_cooldown_days or DEFAULT_DEPOSIT_RETURN_COOLDOWN_DAYS)
+    return int(setting.return_cooldown_days if setting.return_cooldown_days is not None else DEFAULT_DEPOSIT_RETURN_COOLDOWN_DAYS)
 
 
 async def return_block_reason(db: AsyncSession, user_id: int) -> str | None:
@@ -692,6 +690,10 @@ async def return_block_reason(db: AsyncSession, user_id: int) -> str | None:
     规则：没有未完成的名额，且最后一个已结算名额距今满 N 天
     （N 由后台「保证金管理」配置，默认 7 天）。
     """
+    from app.services.after_sale_service import has_pending_after_sale_for_booster
+
+    if await has_pending_after_sale_for_booster(db, user_id):
+        return "有进行中的售后，请先处理售后"
     cooldown_days = await get_return_cooldown_days(db)
 
     unfinished = await db.execute(
@@ -777,6 +779,7 @@ async def transfer_out(db: AsyncSession, user: User, amount: Decimal) -> None:
     """
     amount = Decimal(str(amount)).quantize(_CENT, rounding=ROUND_HALF_UP)
 
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
     reason = await return_block_reason(db, user.id)
     if reason is not None:
         raise HTTPException(
