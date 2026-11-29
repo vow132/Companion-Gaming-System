@@ -54,7 +54,7 @@ docker compose --profile monitoring up -d prometheus
 
 ## 开发与测试
 
-前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。开发环境支持 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`，Vite 默认监听 3000 端口。调试模式下可经 Vite 代理访问 `/api/v1/docs`。
+前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。开发环境支持 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`，宿主机通过回环地址访问 Vite（3000）和开发数据库（3306）。调试模式下可经 Vite 代理访问 `/api/v1/docs`。
 
 后端在 `backend/` 安装 `requirements-dev.txt`。给测试进程设置 `DB_URL` 和 `SECRET_KEY`，使用独立的 MySQL 实例。pytest 会创建、重置并清理 `game_boosting_test`，需要该库的建表及数据写入权限。Redis 集成测试另外设置 `TEST_REDIS_URL` 指向专用测试库。
 

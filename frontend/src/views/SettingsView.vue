@@ -50,9 +50,12 @@ async function refreshPushStatus() {
 
 async function togglePush() {
   pushBusy.value = true
+  const context = authStore.getSessionContext()
+  const isCurrent = () => authStore.isCurrentSession(context)
   try {
-    if (pushEnabled.value) await unsubscribeFromPush()
-    else await subscribeToPush()
+    if (pushEnabled.value) await unsubscribeFromPush(isCurrent)
+    else await subscribeToPush(isCurrent)
+    if (!isCurrent()) return
     await refreshPushStatus()
     message.value = { type: 'success', text: pushEnabled.value ? '后台通知已开启' : '后台通知已关闭' }
   } catch (error) {
@@ -144,7 +147,12 @@ function clearAllLocalData() {
 
 onMounted(async () => {
   await settingsStore.fetchPreferences()
-  await refreshPushStatus()
+  try {
+    await refreshPushStatus()
+  } catch {
+    pushSupported.value = pushCapability()
+    message.value = { type: 'error', text: '后台通知状态读取失败，请刷新后重试' }
+  }
 })
 </script>
 
@@ -186,7 +194,7 @@ onMounted(async () => {
         <div class="info-tile flex items-center justify-between gap-4">
           <div>
             <p class="text-sm font-medium text-ink-1">后台通知</p>
-            <p class="mt-0.5 text-xs text-ink-2">{{ pushSupported ? (pushEnabled ? '已开启，订单和消息可在后台提醒' : '点击开启后接收后台提醒') : '当前浏览器不支持后台通知' }}</p>
+            <p class="mt-0.5 text-xs text-ink-2">{{ pushSupported ? (pushEnabled ? '已开启，锁屏仅显示新通知提醒' : '点击开启后接收后台提醒') : '当前浏览器不支持后台通知' }}</p>
           </div>
           <button class="btn-secondary !px-4" :disabled="!pushSupported || pushBusy" @click="togglePush">
             {{ pushBusy ? '处理中...' : (pushEnabled ? '关闭' : '开启') }}

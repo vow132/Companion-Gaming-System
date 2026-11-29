@@ -403,7 +403,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function signOut() {
     const context = getSessionContext()
     try {
-      await unsubscribeFromPush().catch(() => {})
+      await unsubscribeFromPush(() => isCurrentSession(context)).catch(() => {})
       if (context.generation === sessionGeneration.value && accessToken.value) {
         await api.post('/auth/logout', null, { skipAuthRecovery: true })
       }

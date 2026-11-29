@@ -414,9 +414,9 @@ async function syncChatLifecycle(isLoggedIn) {
   resetNewOrderChimeState()
   if (isLoggedIn) {
     const authContext = authStore.getSessionContext()
-    // 四个初始化请求互不依赖，并行发出，弱网下省 3 个串行往返
+    // 浏览器推送独立恢复，聊天连接不等待浏览器推送服务。
+    void restorePushSubscription({ isCurrent: () => authStore.isCurrentSession(authContext) && generation === authGeneration }).catch(() => {})
     await Promise.allSettled([
-      restorePushSubscription({ isCurrent: () => authStore.isCurrentSession(authContext) && generation === authGeneration }),
       settingsStore.fetchPreferences({ authStore }),
       chatStore.fetchUnreadSummary(),
       notificationsStore.fetchUnreadCount({

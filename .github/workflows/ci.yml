@@ -274,6 +274,7 @@ jobs:
               networks:
                 - game-boosting-network
           YML
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
           docker compose up -d --wait --wait-timeout 300
       - name: Restore through the Compose reader and isolated Unix socket
         shell: bash

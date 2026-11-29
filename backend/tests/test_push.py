@@ -97,7 +97,7 @@ async def test_device_signout_stops_push_and_notification_is_dispatched_once(cli
     monkeypatch.setattr(settings, "PUSH_ENABLED", True)
     monkeypatch.setattr(settings, "PUSH_VAPID_PUBLIC_KEY", "test")
     monkeypatch.setattr(settings, "PUSH_VAPID_PRIVATE_KEY", "test")
-    monkeypatch.setattr(web_push, "_send", lambda endpoint, keys, payload: sent.append(payload["id"]))
+    monkeypatch.setattr(web_push, "_send", lambda endpoint, keys, payload: sent.append(payload))
 
     async def notification():
         item = Notification(user_id=user_id, type=NotificationType.ORDER_ACCEPTED, title="接单", content="已接单")
@@ -108,7 +108,7 @@ async def test_device_signout_stops_push_and_notification_is_dispatched_once(cli
     first = await notification()
     await web_push.push_user_notification(user_id, first)
     await web_push.push_user_notification(user_id, first)
-    assert sent == [first["id"]]
+    assert sent == [{"title": "游戏服务平台", "body": "你有一条新通知，打开消息中心查看。", "link": "/notifications"}]
     assert (await client.post("/auth/logout", headers=headers)).is_success
     await web_push.push_user_notification(user_id, await notification())
-    assert sent == [first["id"]]
+    assert sent == [{"title": "游戏服务平台", "body": "你有一条新通知，打开消息中心查看。", "link": "/notifications"}]

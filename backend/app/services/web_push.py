@@ -71,7 +71,11 @@ async def push_user_notification(user_id: int, payload: dict) -> None:
         if row is None:
             continue
         try:
-            await asyncio.to_thread(_send, row.endpoint, {"p256dh": row.p256dh, "auth": row.auth}, payload)
+            # 已排队的锁屏通知可能在退出后才到达；详情只在登录后的消息中心展示。
+            await asyncio.to_thread(
+                _send, row.endpoint, {"p256dh": row.p256dh, "auth": row.auth},
+                {"title": "游戏服务平台", "body": "你有一条新通知，打开消息中心查看。", "link": "/notifications"},
+            )
         except Exception as exc:
             if getattr(getattr(exc, "response", None), "status_code", None) in (404, 410):
                 async with async_session_factory() as db:
