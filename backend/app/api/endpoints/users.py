@@ -60,7 +60,7 @@ async def submit_booster_application(
             detail="你的代练申请已通过",
         )
 
-    image_bytes, suffix, content_type = await validate_image_upload(proof_image)
+    image_bytes, suffix, content_type = await validate_image_upload(proof_image, allow_gif=True)
     file_name = f"booster-proof-{current_user.id}-{uuid4().hex}{suffix}"
     await storage_service.save_bytes(image_bytes, file_name, content_type, db)
     proof_url = f"/uploads/{file_name}"

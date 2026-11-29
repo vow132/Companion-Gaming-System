@@ -570,7 +570,7 @@ class ChatService:
 
         from app.services.file_service import save_image_upload
 
-        image_url = await save_image_upload(file, "chat", db=self._db)
+        image_url = await save_image_upload(file, "chat", db=self._db, allow_gif=True)
 
         now = datetime.now(timezone.utc)
         message = Message(

@@ -35,6 +35,7 @@ async def validate_image_upload(
     file: UploadFile,
     *,
     max_size_bytes: int = 10 * 1024 * 1024,
+    allow_gif: bool = False,
 ) -> tuple[bytes, str, str]:
     """Decode, validate, and normalize an uploaded image."""
     content_type = (file.content_type or "").lower()
@@ -48,11 +49,11 @@ async def validate_image_upload(
     # PIL 解码/重编码 10MB 截图要 1-5 秒 CPU：放线程池执行，单 worker 事件循环
     # 冻结期间全站请求都会停摆，绝不能在事件循环里做。
     return await anyio.to_thread.run_sync(
-        _validate_and_normalize_image, data, content_type, suffix
+        _validate_and_normalize_image, data, content_type, suffix, allow_gif
     )
 
 
-def _validate_and_normalize_image(data: bytes, content_type: str, suffix: str) -> tuple[bytes, str, str]:
+def _validate_and_normalize_image(data: bytes, content_type: str, suffix: str, allow_gif: bool = False) -> tuple[bytes, str, str]:
     declared_matches = content_type in _ALLOWED_TYPES
     extension_matches = declared_matches and suffix in _ALLOWED_TYPES[content_type]
     # 大图一律走重编码路径（即使声明的格式完全匹配），小图才允许原样透传
@@ -69,6 +70,9 @@ def _validate_and_normalize_image(data: bytes, content_type: str, suffix: str) -
         raise
     except (UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片内容无效")
+
+    if allow_gif and actual_format == "GIF" and content_type == "image/gif" and not must_compress:
+        return data, ".gif", "image/gif"
 
     standard_info = _FORMAT_INFO.get(actual_format)
     if standard_info and declared_matches and extension_matches and content_type == standard_info[1] and not must_compress:
@@ -141,10 +145,11 @@ async def save_image_upload(
     *,
     max_size_bytes: int = 10 * 1024 * 1024,
     db=None,
+    allow_gif: bool = False,
 ) -> str:
     """Validate and save an image, returning a relative /uploads URL."""
     data, suffix, content_type = await validate_image_upload(
-        file, max_size_bytes=max_size_bytes
+        file, max_size_bytes=max_size_bytes, allow_gif=allow_gif
     )
     return await save_image_bytes(
         data, suffix, subdirectory, db, content_type=content_type
