@@ -406,3 +406,25 @@
 - 生产服务器上运行 `./scripts/init-env.sh`、妥善备份 `.env`（丢失 DATA_ENCRYPTION_KEYS 将无法解密历史敏感数据）。
 - 配置告警推送渠道（Alertmanager 的邮件 / 企业微信 / 钉钉接收人，属于账号信息，无法代填）。
 - 恢复演练已内置为每周自动执行（`BACKUP_RESTORE_VERIFY_INTERVAL_HOURS`，失败会触发 BackgroundJobErrors 告警）；需要时也可手动 `make verify-backup`。
+
+### 2026-11-29（第三轮：全面复查 + 整套服务端到端实测）
+
+做法：逐文件复查本分支全部改动；在本机用真实镜像 + compose 起完整服务（MySQL 8.4、Redis、3 个后端 worker、nginx），跑端到端场景和浏览器冒烟。
+
+**端到端实测发现并修复**
+- nginx 在关闭 IPv6 的服务器上启动即崩溃（原配置硬编码 `listen [::]:80`，原始代码就有）。
+- 多 worker 同时启动时默认管理员引导互相冲突，并误报「迁移未执行」；改为全局锁排队执行。
+- `DEFAULT_ADMIN_EMAIL` 用 `.local/.test` 等保留域名时，管理员能建出来但永远登录不上（登录接口校验更严）；启动时直接拒绝。
+- 开发环境（`uvicorn --reload`）和 `docker compose run backend ...` 会因 Prometheus 多进程目录不存在而导入失败。
+
+**复查发现并修复**
+- 多个容器同时执行 `alembic upgrade head` 会并发跑 DDL；迁移改为 MySQL 命名锁串行（三路并发实测：一路执行全部 86 个迁移，另两路等待后直接退出）。
+- Redis 订阅断线重连时没关旧连接（Redis 抖动期间泄漏连接）。
+- 单用户 WebSocket 连接数上限触发后，被踢的标签页会立刻重连再踢掉另一个，形成循环；改为不自动重连，切回该标签页时恢复。
+- 通知列表归并分页的读取量随页码线性增长；改为只在含广播的最近一段归并，深页直接按偏移读取个人通知。相同时间戳的排序改为确定性（原来翻页可能重复或漏项）。
+- 新单广播写入改为幂等；`init-env.sh` 同时按内存与 CPU 计算缓冲池、worker 数和 Redis 上限（2G 小机器不再超配）。
+
+**新增长期保障**
+- `scripts/e2e_stack.py` 与 CI 任务「Full stack e2e」：每次推送都用真实镜像、`init-env.sh` 和 compose 起整套服务，检查跨 worker 的验证码、限流、WebSocket 推送与踢线、新单广播与通知中心、`/metrics` 不对外暴露（16 项）。
+
+**实测结果**：端到端 16/16 通过；6 条连接确认分布在全部 3 个 worker 上；老板、打手、管理员三种角色浏览器登录后首页无控制台错误、无 5xx；重启后端时 3 个 worker 均正常收尾并恢复健康。

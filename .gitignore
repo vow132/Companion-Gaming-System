@@ -57,7 +57,10 @@ Thumbs.db
 
 # Misc
 config.md
-/scripts/
+# 根目录 scripts/ 下的个人脚本不入库；部署必需的脚本显式放行
+/scripts/*
+!/scripts/init-env.sh
+!/scripts/e2e_stack.py
 
 .venv/
 
