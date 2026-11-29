@@ -22,7 +22,7 @@ from app.models.user import User
 from tests.conftest import auth_header, promote_to_booster
 
 ACCEPT_OTHER = "该订单已指定给其他用户，无法接单"
-CONSULT_OTHER = "该订单已指定给其他用户，暂无法发起订单咨询"
+CONSULT_OTHER = "当前账号无权咨询此订单"  # 不向第三方透露订单指定关系
 MAX_CLAIMS_GUARD = "指定派单只能保留 1 个接单名额"
 _SINGLE_SLOT_GUARD = "指定派单只能设置 1 个接单名额"
 _PASSWORD = "Passw0rd123"

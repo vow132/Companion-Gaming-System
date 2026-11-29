@@ -1022,7 +1022,7 @@ class ChatService:
             ):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="该订单已指定给其他用户，暂无法发起订单咨询",
+                    detail="当前账号无权咨询此订单",
                 )
             if non_publisher.role != UserRole.BOOSTER or not non_publisher.can_accept:
                 raise HTTPException(
