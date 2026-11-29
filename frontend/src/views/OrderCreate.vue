@@ -1,4 +1,5 @@
 <script setup>
+import { rawKeyFor } from '@/utils/signedImage'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -163,6 +164,7 @@ function validateAttachments(files) {
 function carriedAttachments() {
   return Array.from(formData.value.attachments || [])
     .filter((item) => !isUploadFile(item) && item && typeof item === 'object' && typeof item.url === 'string')
+    .map((item) => ({ ...item, url: rawKeyFor(item.url) || item.url }))
 }
 
 async function uploadAttachments(orderId, files) {
@@ -417,8 +419,9 @@ const canPublish = computed(() => {
 })
 
 function handleGameChange() {
-  formData.value.service_type = '陪玩'
   const game = selectedGame.value
+  const types = game?.service_template?.service_types || []
+  if (!types.includes(formData.value.service_type)) formData.value.service_type = types[0] || '陪玩'
   formData.value.game_name = game?.name || ''
 }
 
@@ -473,6 +476,7 @@ async function prefillFromOrder(orderId, mode) {
       ...formData.value,
       game_id: order.game_id ?? null,
       game_name: order.game_name || '',
+      service_type: order.service_type || '',
       // 续单：指定同一位打手（标题「指定<打手名>」）；无人接过的单没有打手可指定，
       // 沿用原标题（此时续单与重建等价）；重建一律沿用原标题
       title: mode === 'repeat' && order.booster?.username
@@ -643,7 +647,7 @@ async function publishOrder() {
         price: Number(formData.value.price),
         // 需求描述改为可选：留空就不传，后端归一为 NULL，列表会自动回退到标题/AI 摘要
         description_raw: formData.value.description_raw.trim() || null,
-        service_type: '陪玩',
+        service_type: formData.value.service_type,
         notes: formData.value.notes.trim() || null,
         boss_contact: bossContact || null,
         max_claims: maxClaims,
@@ -733,7 +737,7 @@ onMounted(async () => {
   const feeResult = await serviceFeeStore.fetchSettings(true)
   if (feeResult.success) {
     globalServiceFeeRate.value = Number(feeResult.data?.service_fee_rate ?? 0)
-    individualServiceFeeEnabled.value = Boolean(feeResult.data?.individual_service_fee_enabled)
+    individualServiceFeeEnabled.value = authStore.isAdmin && Boolean(feeResult.data?.individual_service_fee_enabled)
     if (individualServiceFeeEnabled.value && globalServiceFeeRate.value > 0) {
       formData.value.service_fee_enabled = true
     }
@@ -845,6 +849,12 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
                   <BxIcon name="search" :size="15" />全部 {{ catalogGames.length }} 款
                 </button>
               </div>
+              <label v-if="selectedGame?.service_template?.service_types?.length" class="mt-3 block">
+                <span class="bx-field-label">服务类型</span>
+                <select v-model="formData.service_type" class="bx-input">
+                  <option v-for="type in selectedGame.service_template.service_types" :key="type" :value="type">{{ type }}</option>
+                </select>
+              </label>
               <p v-if="!catalogGames.length" class="mt-2 text-xs bx-faint">暂无可选游戏，请联系管理员上架</p>
               <!-- 原单游戏已被下架：保留原值但禁止发布，逼用户重新选 -->
               <p v-if="gameOffline" class="mt-2 text-xs font-semibold warn-text">原游戏「{{ formData.game_name }}」已下架，请重新选择</p>

@@ -1,4 +1,5 @@
 <script setup>
+import { safeNote } from '@/utils/safeHtml'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -666,7 +667,7 @@ onMounted(async () => {
           <div v-if="order.notes" class="info-tile min-w-0">
             <p class="info-tile__label">备注</p>
             <!-- 备注支持HTML（与公告同一套后端清洗）：老数据纯文本已转义，新数据保留排版 -->
-            <div class="info-tile__value rich-note break-words" v-html="order.notes"></div>
+            <div class="info-tile__value rich-note break-words" v-html="safeNote(order.notes)"></div>
           </div>
         </div>
 

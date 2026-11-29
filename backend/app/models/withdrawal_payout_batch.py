@@ -135,6 +135,7 @@ class WithdrawalPayoutBatch(Base):
     )
 
     # 导入回单的时间。
+    exported_at: Mapped[datetime | None] = mapped_column(nullable=True)
     imported_at: Mapped[datetime | None] = mapped_column(
         nullable=True,
     )

@@ -154,7 +154,8 @@ api.interceptors.response.use(
     }
 
     // Handle 401 Unauthorized
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry
+      && !originalRequest.skipAuthRecovery && !/^\/auth\/login(?:\/|$)/.test(originalRequest.url)) {
       originalRequest._retry = true
 
       // 设备被挤下线：直接按 device-limit 登出，不再尝试 refresh

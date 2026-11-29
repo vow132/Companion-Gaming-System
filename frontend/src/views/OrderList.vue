@@ -1,4 +1,5 @@
 <script setup>
+import { rawKeyFor } from '@/utils/signedImage'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -114,7 +115,7 @@ const myClaims = computed(() => ordersStore.myClaims)
 const claimsLoading = computed(() => ordersStore.myClaimsLoading)
 const claimsError = computed(() => ordersStore.myClaimsError)
 const hasClaimsCache = computed(() => ordersStore.hasMyClaimsCache(
-  claimStatus.value === 'DISPUTED' ? undefined : (claimStatus.value || undefined),
+  claimStatus.value || undefined,
   claimsPagination.value.page || 1,
   20,
   claimSearch.value.trim(),
@@ -135,9 +136,6 @@ const hasPublishedOrders = computed(() => ordersStore.hasOrdersForContext('mineP
 const error = computed(() => ordersStore.error)
 // 我的派单列表由服务端 mine_published=true 保证仅包含当前用户发布的订单
 const publishedOrders = computed(() => orders.value)
-const pendingReviewTotal = computed(() => publishedOrders.value.reduce((sum, order) => sum + Number(order.pending_review_count || 0), 0))
-const pendingSettlementTotal = computed(() => publishedOrders.value.reduce((sum, order) => sum + Number(order.settled_count || 0), 0))
-
 const unreadMap = computed(() => {
   return chatStore.conversations.reduce((result, conversation) => {
     const orderId = Number(conversation.order?.id || conversation.order_id || 0)
@@ -155,23 +153,12 @@ const claimStatusOptions = [
   { value: 'CANCELLING', label: '申请取消中' },
   { value: 'DELIVERED', label: '待确认' },
   { value: 'SETTLED', label: '已结算' },
-  // 后端 GET /orders/claims/mine 的 status 支持 CLAIMED/DELIVERED/SETTLED/CANCELLED，
-  // DISPUTED 走本地过滤（按 claim.order.status === 'DISPUTED'），不调服务端过滤；
-  // CANCELLING 由服务端按「该名额有取消协商挂起」过滤；
-  // AFTER_SALE 由服务端按「该名额所属订单存在自己的进行中售后」过滤（分页口径一致，
-  // 不能用本地过滤，否则第 2 页之后的售后单会被漏掉）。
   { value: 'AFTER_SALE', label: '售后中' },
   { value: 'CANCELLED', label: '已取消' },
   { value: 'DISPUTED', label: '争议中' },
 ]
 
-// 争议筛选为本地过滤：claim 自身状态仍是 CLAIMED/DELIVERED，看关联订单是否 DISPUTED
-const displayedClaims = computed(() => {
-  if (claimStatus.value === 'DISPUTED') {
-    return myClaims.value.filter((claim) => claim.order?.status === 'DISPUTED' || claim.status === 'DISPUTED')
-  }
-  return myClaims.value
-})
+const displayedClaims = myClaims
 
 // 空状态文案：有筛选条件（状态/搜索/老板ID）时说明「没有符合条件的」，避免误报
 // 「还没接过单 / 还没有派过单」。（老板 2026-10-18：筛「售后中」0 条时会被误读成没数据）
@@ -230,7 +217,7 @@ function getAttachment(order) {
   const attachments = order.attachments || order.attachment_urls || []
   const first = Array.isArray(attachments) ? attachments[0] : attachments
   const url = typeof first === 'string' ? first : first?.url || ''
-  return typeof url === 'string' && url.startsWith('/uploads/orders/') ? url : ''
+  return rawKeyFor(url)?.startsWith('/uploads/orders/') ? url : ''
 }
 
 function getMetaLine(order) {
@@ -323,8 +310,7 @@ async function fetchOrders() {
 }
 
 async function fetchClaims(page = 1) {
-  // DISPUTED 本地过滤：服务端不支持该值，拉全量再过滤
-  const serverStatus = claimStatus.value === 'DISPUTED' ? undefined : (claimStatus.value || undefined)
+  const serverStatus = claimStatus.value || undefined
   await ordersStore.fetchMyClaims(serverStatus, page, 20, claimSearch.value.trim(), claimBossContact.value.trim())
 }
 
@@ -408,7 +394,11 @@ watch(() => route.query, (query) => {
   if (claimStatus.value !== qClaim) { claimStatus.value = qClaim; changed = true }
   if (claimSearch.value !== qClaimSearch) { claimSearch.value = qClaimSearch; changed = true }
   if (claimBossContact.value !== qClaimBoss) { claimBossContact.value = qClaimBoss; changed = true }
-  if (ordersStore.pagination.page !== qPage) { ordersStore.setPage(qPage); changed = true }
+  if (activeTab.value === 'published' && ordersStore.pagination.page !== qPage) {
+    ordersStore.setPage(qPage)
+    changed = true
+  }
+  if (activeTab.value === 'claims' && claimsPagination.value.page !== qPage) changed = true
   nextTick(() => { restoringFromQuery = false })
 
   if (changed) {
@@ -437,6 +427,11 @@ function resetFilters() {
   fetchOrders()
   fetchClaims()
   syncQuery(1)
+}
+
+function changeClaimPage(page) {
+  fetchClaims(page)
+  syncQuery(page)
 }
 
 function handleClaimSearch() {
@@ -530,7 +525,7 @@ watch(searchGame, () => {
 })
 
 watch(claimStatus, () => {
-  fetchClaims()
+  if (!restoringFromQuery) handleClaimSearch()
 })
 
 onMounted(async () => {
@@ -548,9 +543,7 @@ onMounted(async () => {
       page: Math.max(1, Number(route.query.page) || 1),
     })
   }
-  if (activeTab.value !== 'published') {
-    ordersStore.setPage(Math.max(1, Number(route.query.page) || 1))
-  }
+
   // 管理员不拉报名列表；若用户信息晚到（false → true），watch 会切到
   // "我的派单"并补拉一次派单列表（初始管理员的首屏请求只在这里发，不重复）。
   // 三个请求互不依赖，全部并行发出：跨境链路上每消掉一个串行 RTT，
@@ -558,7 +551,7 @@ onMounted(async () => {
   // 且订单卡片仅用它做聊天未读徽章，20 条足够覆盖首屏订单）。
   await Promise.all([
     activeTab.value === 'published' ? fetchOrders() : Promise.resolve(),
-    !authStore.isAdmin && activeTab.value === 'claims' ? fetchClaims() : Promise.resolve(),
+    !authStore.isAdmin && activeTab.value === 'claims' ? fetchClaims(Math.max(1, Number(route.query.page) || 1)) : Promise.resolve(),
     chatStore.fetchConversations({ pageSize: 20 }),
     chatStore.fetchUnreadSummary(),
     // 售后兜底：打手进行中售后 → claims 卡片「联系平台协助」（按 order_id 匹配）
@@ -581,11 +574,11 @@ onUnmounted(() => {
         <div class="tab-bar !mb-0">
           <button type="button" :class="activeTab === 'claims' ? 'tab-pill-active' : 'tab-pill'" @click="switchTab('claims')">
             我的接单
-            <span v-if="myClaims.length" class="ml-1 tabular-nums">({{ myClaims.length }})</span>
+            <span v-if="activeTab === 'claims' && claimsPagination.total" class="ml-1 tabular-nums">({{ claimsPagination.total }})</span>
           </button>
           <button type="button" :class="activeTab === 'published' ? 'tab-pill-active' : 'tab-pill'" @click="switchTab('published')">
             我的派单
-            <span v-if="pendingReviewTotal" class="ml-1 rounded-full bg-warning/15 px-1.5 text-xs font-bold text-warning tabular-nums">{{ pendingReviewTotal }} 待审核</span>
+            <span v-if="activeTab === 'published' && pagination.total" class="ml-1 tabular-nums">({{ pagination.total }})</span>
           </button>
         </div>
         <router-link
@@ -741,8 +734,8 @@ onUnmounted(() => {
         <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <p class="text-sm text-ink-2">{{ claimsPagination.page }} / {{ claimsPagination.pages }} · {{ formatCount(claimsPagination.total) }}</p>
           <div class="flex items-center gap-2">
-            <button class="btn-secondary !px-4 !py-2" :disabled="claimsPagination.page <= 1" @click="fetchClaims(claimsPagination.page - 1)">上一页</button>
-            <button class="btn-secondary !px-4 !py-2" :disabled="claimsPagination.page >= claimsPagination.pages" @click="fetchClaims(claimsPagination.page + 1)">下一页</button>
+            <button class="btn-secondary !px-4 !py-2" :disabled="claimsPagination.page <= 1" @click="changeClaimPage(claimsPagination.page - 1)">上一页</button>
+            <button class="btn-secondary !px-4 !py-2" :disabled="claimsPagination.page >= claimsPagination.pages" @click="changeClaimPage(claimsPagination.page + 1)">下一页</button>
           </div>
         </div>
       </section>

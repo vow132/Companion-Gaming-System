@@ -129,3 +129,12 @@ async def test_login_wrong_password(client: AsyncClient, make_captcha):
         "password": "WrongPassword1",
     })
     assert resp.status_code == 401
+
+async def test_refresh_rotates_only_the_device_refresh_credential(client, registered_user):
+    original = registered_user["refresh_token"]
+    refreshed = await client.post("/auth/refresh", json={"refresh_token": original})
+    assert refreshed.status_code == 200, refreshed.text
+    next_token = refreshed.json()["refresh_token"]
+    assert next_token != original
+    assert (await client.post("/auth/refresh", json={"refresh_token": original})).status_code == 401
+    assert (await client.post("/auth/refresh", json={"refresh_token": next_token})).status_code == 200

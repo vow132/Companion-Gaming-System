@@ -136,6 +136,17 @@ async def list_selectable_withdrawals(
     )
 
 
+@router.delete("/withdrawals/payout-batches/{batch_id}", status_code=204)
+async def disband_batch(batch_id: int, db: DatabaseSession, current_admin: Annotated[User, Depends(get_current_admin)]):
+    await WithdrawalPayoutService(db).remove_from_batch(batch_id)
+
+
+@router.delete("/withdrawals/payout-batches/{batch_id}/items/{withdrawal_id}", status_code=204)
+async def remove_batch_item(batch_id: int, withdrawal_id: int, db: DatabaseSession,
+                            current_admin: Annotated[User, Depends(get_current_admin)]):
+    await WithdrawalPayoutService(db).remove_from_batch(batch_id, withdrawal_id)
+
+
 @router.get(
     "/withdrawals/payout-batches/{batch_id}",
     response_model=PayoutBatchDetailResponse,

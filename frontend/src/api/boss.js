@@ -16,7 +16,7 @@ export function errorText(error, fallback = '操作失败，请稍后重试') {
   if (typeof detail === 'string') return detail
   if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg).replace(/^Value error, /, '')
   if (detail?.message) return detail.message
-  return fallback
+  return (typeof error?.message === 'string' && error.message) || fallback
 }
 
 export const bossApi = {

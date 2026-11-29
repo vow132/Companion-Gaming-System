@@ -46,8 +46,8 @@ async function loadCounts() {
   counts.value = Object.fromEntries(results)
 }
 
-function logout() {
-  authStore.logout()
+async function logout() {
+  await authStore.signOut().catch(() => {})
   router.push({ name: 'home' })
 }
 

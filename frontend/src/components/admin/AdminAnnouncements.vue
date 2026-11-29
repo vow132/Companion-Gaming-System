@@ -1,4 +1,5 @@
 <script setup>
+import { safeHtml } from '@/utils/safeHtml'
 import { onMounted, reactive, ref } from 'vue'
 
 import api from '@/utils/api'
@@ -202,7 +203,7 @@ onMounted(load)
 
       <div v-if="previewHtml" class="mt-7 border-t border-line-1 pt-6">
         <p class="label">预览</p>
-        <div class="announcement-content mt-3 rounded-tile bg-surface-2 p-5" v-html="previewHtml"></div>
+        <div class="announcement-content mt-3 rounded-tile bg-surface-2 p-5" v-html="safeHtml(previewHtml)"></div>
       </div>
     </article>
 

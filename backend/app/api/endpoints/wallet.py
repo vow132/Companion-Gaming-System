@@ -170,7 +170,7 @@ async def create_withdrawal(
     )
     # COS 模式：收款二维码改写成预签名 URL（LOCAL 模式原样返回）。
     return (
-        await sign_urls_in_payload(db, [WithdrawalResponse.model_validate(withdrawal)])
+        await sign_urls_in_payload(db, [WithdrawalResponse.model_validate(withdrawal)], current_user)
     )[0]
 
 
@@ -235,7 +235,7 @@ async def list_my_withdrawals(
     return WithdrawalListResponse(
         # COS 模式：本次本人的收款二维码改写成预签名 URL。
         items=await sign_urls_in_payload(
-            db, [WithdrawalResponse.model_validate(w) for w in withdrawals]
+            db, [WithdrawalResponse.model_validate(w) for w in withdrawals], current_user
         ),
         total=total,
         page=page,

@@ -32,16 +32,23 @@ const servicePrice = computed(() => {
   return s.price_unit === 'HOUR' ? Number(s.price) * Number(serviceForm.estimated_hours || 1) : Number(s.price)
 })
 
-function openService(service) {
+const wallet = ref(null)
+const serviceShortfall = computed(() => Math.max(0, servicePrice.value - Number(wallet.value?.available_balance || 0)))
+
+async function openService(service) {
   if (!authStore.isAuthenticated) {
     router.push({ name: 'login', query: { redirect: route.fullPath } })
     return
   }
   orderError.value = ''
   activeService.value = service
+  wallet.value = null
+  try { wallet.value = await bossApi.wallet() }
+  catch (e) { orderError.value = errorText(e, '读取余额失败') }
 }
 
 async function submitService() {
+  if (!wallet.value || serviceShortfall.value || submitting.value) return
   submitting.value = true
   orderError.value = ''
   try {
@@ -174,10 +181,13 @@ onMounted(async () => {
           <span class="bx-field-label">需求备注（建议写上游戏 ID / 微信）</span>
           <textarea v-model="serviceForm.notes" class="bx-input min-h-[88px] resize-none" maxlength="1000" />
         </label>
+        <p v-if="wallet" class="text-sm bx-muted">账户余额 ¥{{ formatMoney(wallet.available_balance) }}
+          <router-link v-if="serviceShortfall" :to="{ name: 'wallet', query: { recharge: '1', amount: Math.ceil(serviceShortfall) } }" class="underline">去充值（还差 ¥{{ formatMoney(serviceShortfall) }}）</router-link>
+        </p>
         <p v-if="orderError" class="text-sm" style="color: var(--bx-danger)" role="alert">{{ orderError }}</p>
       </div>
       <template #footer>
-        <button type="button" class="bx-btn bx-btn-primary bx-btn-block" :disabled="submitting" @click="submitService">
+        <button type="button" class="bx-btn bx-btn-primary bx-btn-block" :disabled="submitting || !wallet || serviceShortfall > 0" @click="submitService">
           {{ submitting ? '提交中…' : `确认支付 ¥${formatMoney(servicePrice)}` }}
         </button>
       </template>

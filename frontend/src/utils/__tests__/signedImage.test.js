@@ -103,6 +103,12 @@ describe('rawKeyFor / isSignedCosUrl 规范化', () => {
     expect(isSignedCosUrl(RAW)).toBe(false)
   })
 
+  it('本地签名按稳定路径缓存，并使用实际的过期时间', () => {
+    const local = RAW + '?expires=123456&signature=valid'
+    expect(rawKeyFor(local)).toBe(RAW)
+    expect(expiresAtFromSignedUrl(local)).toBe(123456000)
+  })
+
   it('外链与非法路径不参与缓存/重签', () => {
     expect(rawKeyFor('https://cdn.example/avatar.png')).toBeNull()
     expect(rawKeyFor('/uploads/../secret')).toBeNull()

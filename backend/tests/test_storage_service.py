@@ -407,13 +407,13 @@ async def _get_upload(client: AsyncClient, url: str):
 
 
 async def test_uploads_serve_from_cos_when_mode_is_cos(client: AsyncClient, monkeypatch):
-    fake = _FakeCosClient(objects={"orders/remote.png": b"cos-bytes"})
+    fake = _FakeCosClient(objects={"products/remote.png": b"cos-bytes"})
     monkeypatch.setattr(storage_service, "_cos_client", lambda cfg: fake)
     monkeypatch.setattr(
         storage_service, "peek_storage_config", lambda: _cos_config()
     )
 
-    response = await _get_upload(client, "/uploads/orders/remote.png")
+    response = await _get_upload(client, "/uploads/products/remote.png")
     assert response.status_code == 200
     assert response.content == b"cos-bytes"
     assert response.headers["content-type"].startswith("image/png")
@@ -430,11 +430,11 @@ async def test_uploads_fall_back_to_local_disk_when_cos_object_missing(
         storage_service, "peek_storage_config", lambda: _cos_config()
     )
 
-    (upload_dir / "orders").mkdir(parents=True)
-    legacy = upload_dir / "orders" / "legacy.jpg"
+    (upload_dir / "products").mkdir(parents=True)
+    legacy = upload_dir / "products" / "legacy.jpg"
     legacy.write_bytes(b"legacy-bytes")
 
-    response = await _get_upload(client, "/uploads/orders/legacy.jpg")
+    response = await _get_upload(client, "/uploads/products/legacy.jpg")
     assert response.status_code == 200
     assert response.content == b"legacy-bytes"
     assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
@@ -449,7 +449,7 @@ async def test_uploads_404_when_missing_in_both_backends(
         storage_service, "peek_storage_config", lambda: _cos_config()
     )
 
-    response = await _get_upload(client, "/uploads/orders/absent.png")
+    response = await _get_upload(client, "/uploads/products/absent.png")
     assert response.status_code == 404
 
 
@@ -459,9 +459,9 @@ async def test_uploads_redirect_to_cdn_when_configured(client: AsyncClient, monk
         "peek_storage_config",
         lambda: _cos_config(cdn_domain="cdn.example.com"),
     )
-    response = await _get_upload(client, "/uploads/orders/pic.png")
+    response = await _get_upload(client, "/uploads/products/pic.png")
     assert response.status_code == 302
-    assert response.headers["location"] == "https://cdn.example.com/orders/pic.png"
+    assert response.headers["location"] == "https://cdn.example.com/products/pic.png"
 
 
 async def test_uploads_traversal_is_404_even_in_cos_mode(client: AsyncClient, monkeypatch):
@@ -542,3 +542,14 @@ async def test_local_file_upload_and_stream_roundtrip(tmp_path, monkeypatch):
     assert len(received) == 3
     assert b"".join(received) == payload
     assert await storage_service.open_stream_for_config("db-backups/missing.gz", config) is None
+
+
+@pytest.mark.parametrize("key", ["orders/private.jpg", "withdrawals/3/qr.png", "db-backups/example.sql.gz"])
+async def test_private_uploads_are_denied_before_storage_lookup(client, monkeypatch, key):
+    async def unexpected_lookup(*args):
+        pytest.fail("private media without a signature must never reach storage")
+    from app.middleware_uploads import UploadsStorageMiddleware
+    monkeypatch.setattr(UploadsStorageMiddleware, "_resolve_config", unexpected_lookup)
+    response = await _get_upload(client, "/uploads/" + key)
+    assert response.status_code == 404
+    assert "no-store" in response.headers["cache-control"]

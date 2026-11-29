@@ -64,8 +64,9 @@ class _Server(socketserver.ThreadingTCPServer):
 
 
 @pytest.fixture
-def smtp_server():
+def smtp_server(monkeypatch):
     server = _Server()
+    monkeypatch.setattr(mail_service.settings, "SMTP_INTERNAL_RELAY", f"127.0.0.1:{server.server_address[1]}")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield server

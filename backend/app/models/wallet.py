@@ -8,7 +8,7 @@ from decimal import Decimal
 from enum import Enum as PyEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Enum, ForeignKey, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Enum, ForeignKey, Index, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -80,6 +80,11 @@ class Wallet(Base):
     """
 
     __tablename__ = "wallets"
+    __table_args__ = (
+        CheckConstraint("available_balance >= 0", name="ck_wallet_available_nonnegative"),
+        CheckConstraint("frozen_balance >= 0", name="ck_wallet_frozen_nonnegative"),
+        CheckConstraint("deposit_balance >= 0", name="ck_wallet_deposit_nonnegative"),
+    )
 
     # Primary key
     id: Mapped[int] = mapped_column(

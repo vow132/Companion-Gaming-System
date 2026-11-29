@@ -1,7 +1,7 @@
 """Schemas for administrator user management."""
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from pydantic import (
@@ -163,7 +163,10 @@ class AdminAdjustBalanceRequest(BaseModel):
     @field_validator("amount", mode="before")
     @classmethod
     def validate_amount(cls, value: object) -> Decimal:
-        amount = Decimal(str(value).replace("¥", "").replace("元", "").replace(",", "").strip())
+        try:
+            amount = Decimal(str(value).replace("¥", "").replace("元", "").replace(",", "").strip())
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("调整金额必须是有效数字") from exc
         if not amount.is_finite():
             raise ValueError("调整金额必须是有效数字")
         return amount

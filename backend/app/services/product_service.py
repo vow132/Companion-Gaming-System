@@ -88,7 +88,9 @@ def _min_price(product: Product) -> Decimal | None:
 
 def _list_item(product: Product) -> ProductListItem:
     covers = product.cover_images or []
+    skus = _active_skus(product)
     return ProductListItem(
+        ace_only=bool(skus) and all(sku.required_level == BoosterLevel.ACE.value for sku in skus),
         id=product.id,
         title=product.title,
         subtitle=product.subtitle,
@@ -410,6 +412,8 @@ class ProductService:
 
         unit_price = Decimal(sku.price)
         total_price = unit_price * payload.quantity
+        if total_price > 100000:
+            raise HTTPException(422, "单笔订单总金额不能超过 100000 元")
         title = f"{product.title}（{sku.name}）"
         if payload.quantity > 1:
             title = f"{title} ×{payload.quantity}"
@@ -676,6 +680,15 @@ class ProductService:
                     )
                 ).scalars().all()
             )
+            if booster.booster_level != BoosterLevel.ACE.value:
+                active_sku = (ProductSku.product_id == Product.id, ProductSku.is_active.is_(True))
+                restricted = await self._db.scalar(select(Product.id).where(
+                    Product.id.in_(wanted), select(ProductSku.id).where(*active_sku).exists(),
+                    ~select(ProductSku.id).where(*active_sku, or_(ProductSku.required_level.is_(None),
+                        ProductSku.required_level != BoosterLevel.ACE.value)).exists(),
+                ).limit(1))
+                if restricted is not None:
+                    raise HTTPException(403, "该商品仅向王牌打手开放")
             invalid = wanted - valid
             if invalid:
                 raise HTTPException(

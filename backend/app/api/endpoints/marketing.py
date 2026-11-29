@@ -1,5 +1,6 @@
 """营销接口：我的券 / 领券中心 / 下单选券 / 邀请（用户），模板管理与发放（后台）。"""
 
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -59,18 +60,15 @@ async def my_coupons(
     db: DatabaseSession,
     status_filter: Literal["UNUSED", "USED", "EXPIRED", "ALL"] = Query(default="ALL", alias="status"),
 ) -> list[UserCouponResponse]:
-    coupons = (
-        await db.execute(
-            select(UserCoupon)
-            .where(UserCoupon.user_id == current_user.id)
-            .order_by(UserCoupon.created_at.desc(), UserCoupon.id.desc())
-            .limit(200)
-        )
-    ).scalars().all()
-    items = [_coupon_response(coupon) for coupon in coupons]
-    if status_filter != "ALL":
-        items = [item for item in items if item.status == status_filter]
-    return items
+    query = select(UserCoupon).where(UserCoupon.user_id == current_user.id)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if status_filter == "USED":
+        query = query.where(UserCoupon.status == STATUS_USED)
+    elif status_filter in ("UNUSED", "EXPIRED"):
+        date_filter = UserCoupon.expires_at > now if status_filter == "UNUSED" else UserCoupon.expires_at <= now
+        query = query.where(UserCoupon.status == STATUS_UNUSED, date_filter)
+    coupons = (await db.scalars(query.order_by(UserCoupon.created_at.desc(), UserCoupon.id.desc()).limit(200))).all()
+    return [_coupon_response(coupon) for coupon in coupons]
 
 
 @router.get("/coupon-center", response_model=list[CouponCenterItem], summary="领券中心")

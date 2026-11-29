@@ -318,3 +318,23 @@ async def test_wallet_autocreated_for_new_user(
     resp = await client.get("/wallet/transactions", headers=auth_header(registered_user))
     assert resp.status_code == 200
     assert resp.json()["total"] == 0
+
+async def test_wallet_adjust_reads_current_locked_balance(db_session, registered_user):
+    from fastapi import HTTPException
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from app.services.wallet_service import WalletService
+
+    wallets = WalletService(db_session)
+    uid = registered_user["user"]["id"]
+    cached = await wallets.get_or_create_wallet(uid)
+    await wallets.admin_adjust(cached, amount=Decimal("80"), operator_id=uid, reason="test")
+    await db_session.commit()
+    async with AsyncSession(db_session.bind, expire_on_commit=False) as concurrent:
+        other = WalletService(concurrent)
+        wallet = await other.get_or_create_wallet(uid)
+        await other.admin_adjust(wallet, amount=Decimal("-60"), operator_id=uid, reason="test")
+        await concurrent.commit()
+    with pytest.raises(HTTPException) as insufficient:
+        await wallets.admin_adjust(cached, amount=Decimal("-30"), operator_id=uid, reason="test")
+    assert insufficient.value.status_code == 400
+    assert cached.available_balance == Decimal("20.00")

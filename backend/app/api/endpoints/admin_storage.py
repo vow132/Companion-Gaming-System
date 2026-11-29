@@ -7,21 +7,21 @@
 * ``cos_secret_id`` / ``cos_secret_key`` 提交 ``None``、空串、``__KEEP__``
   或回显的掩码都表示「保持已存密文」，便于前端保存其他字段时不重输密钥。
 
-任务状态（迁移/清理）保存在本模块的**进程内单例** ``_StorageJob``。应用按
-单 uvicorn worker 运行（docker-entrypoint.sh 未传 ``--workers``），因此不需要
-跨进程协调；若将来改成多 worker，必须把任务句柄与互斥改到数据库或外部队列，
-否则每个 worker 会各起一份任务。
+迁移与清理共享上传卷上的系统锁。任务状态和暂停请求在同一卷上跨 worker 可见。
 """
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 
 from app.api.deps import DatabaseSession, get_current_admin
+from app.core.config import settings
+from app.core.post_commit import run_after_commit
+from app.services.connection_manager import get_connection_manager
 from app.core.security import decrypt_text, encrypt_text
 from app.db.session import async_session_factory
 from app.models.site_setting import SiteSetting
@@ -43,7 +43,7 @@ from app.schemas.storage import (
     mask_secret_id,
     mask_secret_key,
 )
-from app.services import storage_migration, storage_service
+from app.services import storage_job, storage_migration, storage_service
 from app.services.site_setting_service import get_or_create_site_setting
 
 logger = logging.getLogger(__name__)
@@ -81,10 +81,41 @@ def _log_task_result(task: asyncio.Task, label: str) -> None:
         logger.exception("对象存储%s任务异常退出", label)
 
 
-def _spawn(job: _StorageJob, coro, label: str) -> None:
-    task = asyncio.create_task(coro)
-    job.task = task
-    task.add_done_callback(lambda finished: _log_task_result(finished, label))
+def _spawn(job: _StorageJob, kind: str, operation) -> None:
+    lock = storage_job.try_lock()
+    if lock is None:
+        if storage_job.status(kind).get("running"):
+            return
+        raise HTTPException(409, "已有其他存储任务正在运行")
+    try:
+        other = "cleanup" if kind == "migration" else "migration"
+        old = storage_job.status(other)
+        if old.get("running"):
+            storage_job.save(other, {**old, "running": False, "last_error": "后台任务已中断"})
+        if kind == "migration":
+            storage_migration.clear_pause()
+            progress = storage_migration.MigrationProgress(running=True)
+        else:
+            storage_migration.reset_cleanup_progress()
+            progress = storage_migration.CleanupProgress(**storage_job.status("cleanup"))
+            progress.running = True
+        storage_job.save(kind, asdict(progress))
+
+        async def run():
+            try:
+                await operation(async_session_factory)
+            except BaseException:
+                snapshot = storage_job.status(kind)
+                storage_job.save(kind, {**snapshot, "running": False, "last_error": "任务中断，请查看服务日志"})
+                raise
+            finally:
+                lock.close()
+
+        job.task = asyncio.create_task(run())
+    except BaseException:
+        lock.close()
+        raise
+    job.task.add_done_callback(lambda finished: _log_task_result(finished, kind))
 
 
 async def _load_site_setting(db) -> SiteSetting:
@@ -150,8 +181,7 @@ def _candidate_config(
     字段沿用已保存值。这样「只改桶名」「只换密钥」都能正确被测到。
     """
     if payload is None:
-        secret_id, _ = _saved_secrets(setting)
-        secret_key, _ = _saved_secrets(setting)
+        secret_id, secret_key = _saved_secrets(setting)
         bucket, region, cdn = (
             setting.cos_bucket,
             setting.cos_region,
@@ -222,6 +252,8 @@ async def update_storage_settings(
 
     fields_set = payload.model_fields_set
     bucket = payload.cos_bucket if "cos_bucket" in fields_set else setting.cos_bucket
+    if settings.BACKUP_COS_BUCKET and bucket == settings.BACKUP_COS_BUCKET:
+        raise HTTPException(400, "媒体桶不能使用数据库备份桶")
     region = payload.cos_region if "cos_region" in fields_set else setting.cos_region
     cdn_domain = (
         payload.cos_cdn_domain
@@ -260,7 +292,10 @@ async def update_storage_settings(
     await db.flush()
     await db.refresh(setting)
     # 进程内配置缓存立即失效：否则上传/读取还会按旧模式跑最多 2 秒。
-    storage_service.invalidate_storage_config_cache()
+    async def invalidate():
+        storage_service.invalidate_storage_config_cache()
+        await get_connection_manager().publish_cache_invalidation("storage")
+    await run_after_commit(invalidate)
     return _settings_response(setting)
 
 
@@ -318,14 +353,14 @@ async def _migration_status(db) -> MigrationStatusResponse:
     failed = counts.get(STATUS_FAILED, 0)
     pending = total - done - failed
     local_files, local_bytes = storage_migration.local_files_summary()
-    progress = storage_migration.migration_progress
+    progress = storage_migration.MigrationProgress(**storage_job.status("migration"))
     return MigrationStatusResponse(
         total=total,
         done=done,
         failed=failed,
         pending=max(0, pending),
-        running=migration_job.running or progress.running,
-        paused=progress.paused,
+        running=progress.running,
+        paused=progress.paused or (progress.running and storage_job.should_pause()),
         current_path=progress.current_path,
         last_error=progress.last_error,
         local_files=local_files,
@@ -370,15 +405,7 @@ async def start_migration(
     await _require_effective_cos(db)
 
     # 已在跑：只回状态，不重复启动（重复入账虽幂等，但并发跑两份没意义）。
-    if migration_job.running:
-        return await _migration_status(db)
-
-    storage_migration.clear_pause()
-    _spawn(
-        migration_job,
-        storage_migration.run_migration(async_session_factory),
-        "迁移",
-    )
+    _spawn(migration_job, "migration", storage_migration.run_migration)
     return await _migration_status(db)
 
 
@@ -391,8 +418,8 @@ async def pause_migration(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> MigrationStatusResponse:
-    if migration_job.running:
-        storage_migration.request_pause()
+    if storage_job.status("migration").get("running"):
+        storage_job.ask_pause()
     return await _migration_status(db)
 
 
@@ -413,9 +440,9 @@ async def migration_status(
 # =============================================================================
 
 def _cleanup_status() -> StorageCleanupStatusResponse:
-    progress = storage_migration.cleanup_progress
+    progress = storage_migration.CleanupProgress(**storage_job.status("cleanup"))
     return StorageCleanupStatusResponse(
-        running=cleanup_job.running or progress.running,
+        running=progress.running,
         deleted=progress.deleted,
         failed=progress.failed,
         remaining=progress.remaining,
@@ -432,8 +459,10 @@ async def start_cleanup(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> StorageCleanupStatusResponse:
-    if cleanup_job.running:
+    if storage_job.status("cleanup").get("running"):
         return _cleanup_status()
+    if storage_job.status("migration").get("running"):
+        raise HTTPException(409, "迁移中不能清理本地文件")
 
     # 前置条件一：台账里不能有任何非 DONE 行（PENDING/FAILED 意味着本地
     # 文件还是唯一副本），否则拒绝并告知数量。
@@ -442,7 +471,7 @@ async def start_cleanup(
             await db.execute(
                 select(func.count())
                 .select_from(StorageMigration)
-                .where(StorageMigration.status != STATUS_DONE)
+                .where(StorageMigration.status.not_in((STATUS_DONE, STORAGE_STATUS_PURGED)))
             )
         ).scalar()
         or 0
@@ -467,12 +496,7 @@ async def start_cleanup(
     # 磁盘（必然为真），会把唯一副本删掉。
     await _require_effective_cos(db)
 
-    storage_migration.reset_cleanup_progress()
-    _spawn(
-        cleanup_job,
-        storage_migration.run_cleanup(async_session_factory),
-        "清理",
-    )
+    _spawn(cleanup_job, "cleanup", storage_migration.run_cleanup)
     return _cleanup_status()
 
 

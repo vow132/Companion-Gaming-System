@@ -161,7 +161,6 @@ async def search_candidates(
     )
     prefix_match = or_(
         User.username.ilike(prefix_pattern),
-        User.email.ilike(prefix_pattern),
     )
     match_rank = case(
         (exact_match, 0),
@@ -187,7 +186,6 @@ async def search_candidates(
         .where(
             or_(
                 User.username.ilike(contains_pattern),
-                User.email.ilike(contains_pattern),
             ),
             *_candidate_filters(),
         )

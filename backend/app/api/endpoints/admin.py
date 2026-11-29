@@ -82,7 +82,7 @@ async def list_user_applications(
 ) -> list[BoosterApplicationResponse]:
     user_service = get_user_service(db)
     users = await user_service.list_booster_applications(status_filter=status_filter)
-    return [_map_application_response(user) for user in users]
+    return await sign_urls_in_payload(db, [_map_application_response(user) for user in users], current_admin)
 
 
 @router.put("/users/{user_id}/review", response_model=BoosterApplicationResponse)
@@ -100,7 +100,11 @@ async def review_user_application(
         booster_quota=payload.booster_quota,
         review_note=payload.review_note,
     )
-    return _map_application_response(updated_user)
+    await notify_user(db, user_id=user_id, type=(NotificationType.APPLICATION_APPROVED
+        if payload.approve else NotificationType.APPLICATION_REJECTED),
+        title="打手入驻审核结果", content="您的打手入驻申请已通过" if payload.approve else "您的打手入驻申请未通过",
+        link="/apply", ref_id=user_id)
+    return await sign_urls_in_payload(db, _map_application_response(updated_user), current_admin)
 
 
 @router.get("/orders", response_model=OrderListResponse)
@@ -202,6 +206,10 @@ async def intervene_order(
         )
 
     previous_status = order.status
+    if previous_status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED):
+        if payload.action == previous_status:
+            return OrderResponse.model_validate(order)
+        raise HTTPException(409, "已终结的订单不能再次干预")
     if payload.action == OrderStatus.COMPLETED:
         # Force completion must not strand other multi-claim work or bypass an
         # AFTER_APPROVAL hold.  The order row is already locked; lock claims
@@ -504,10 +512,10 @@ def _map_admin_withdrawal(withdrawal) -> AdminWithdrawalResponse:
     data = WithdrawalResponse.model_validate(withdrawal).model_dump()
     username = withdrawal.user.username if withdrawal.user is not None else None
     user_email = withdrawal.user.email if withdrawal.user is not None else None
-    return AdminWithdrawalResponse(**data, username=username, user_email=user_email)
+    return AdminWithdrawalResponse(**data, payout_batch_id=withdrawal.payout_batch_id, username=username, user_email=user_email)
 
 
-async def _map_admin_withdrawals_for_view(db, withdrawals) -> list[AdminWithdrawalResponse]:
+async def _map_admin_withdrawals_for_view(db, withdrawals, current_admin) -> list[AdminWithdrawalResponse]:
     """后台提现记录统一映射 + COS 模式下收款二维码的预签名改写。
 
     后台打款需要看用户的收款二维码，所以管理员视角必须能拿到签名 URL
@@ -515,7 +523,7 @@ async def _map_admin_withdrawals_for_view(db, withdrawals) -> list[AdminWithdraw
     历史 ``/uploads`` 直读行为不变；列表与单条回显共用这一处 hook。
     """
     return await sign_urls_in_payload(
-        db, [_map_admin_withdrawal(w) for w in withdrawals]
+        db, [_map_admin_withdrawal(w) for w in withdrawals], current_admin
     )
 
 
@@ -538,7 +546,7 @@ async def list_withdrawals_for_admin(
     )
     pages = (total + page_size - 1) // page_size if total > 0 else 0
     return AdminWithdrawalListResponse(
-        items=await _map_admin_withdrawals_for_view(db, withdrawals),
+        items=await _map_admin_withdrawals_for_view(db, withdrawals, current_admin),
         total=total,
         page=page,
         page_size=page_size,
@@ -572,7 +580,7 @@ async def review_withdrawal(
         approve=payload.action == "approve",
         reason=payload.reason,
     )
-    return (await _map_admin_withdrawals_for_view(db, [withdrawal]))[0]
+    return (await _map_admin_withdrawals_for_view(db, [withdrawal], current_admin))[0]
 
 
 @router.post("/withdrawals/{withdrawal_id}/mark-paid", response_model=AdminWithdrawalResponse, summary="标记提现已打款")
@@ -594,7 +602,7 @@ async def mark_withdrawal_paid(
         current_admin,
         payment_reference=payload.payment_reference,
     )
-    return (await _map_admin_withdrawals_for_view(db, [withdrawal]))[0]
+    return (await _map_admin_withdrawals_for_view(db, [withdrawal], current_admin))[0]
 
 
 @router.post("/wallets/{user_id}/adjust", response_model=WalletResponse, summary="管理员调账")
@@ -698,3 +706,15 @@ async def dashboard_user_growth(
     """用户注册增长趋势。"""
     svc = get_dashboard_service(db)
     return await svc.get_user_growth(days=days)
+
+@router.get("/audit", summary="管理操作审计")
+async def audit_log(
+    db: DatabaseSession, current_admin: Annotated[User, Depends(get_current_admin)],
+    page: Annotated[int, Query(ge=1)] = 1, page_size: Annotated[int, Query(ge=1, le=100)] = 30,
+):
+    from app.models.admin_audit import AdminAuditLog
+
+    total = await db.scalar(select(func.count(AdminAuditLog.id)))
+    rows = (await db.scalars(select(AdminAuditLog).order_by(AdminAuditLog.id.desc())
+                            .offset((page - 1) * page_size).limit(page_size))).all()
+    return {"items": rows, "total": total}

@@ -428,7 +428,7 @@ async def test_cleanup_deletes_only_rows_verified_in_cos(
         delete_calls.append(key)
         (tmp_path / key).unlink(missing_ok=True)
 
-    monkeypatch.setattr(storage_service, "exists", _exists)
+    monkeypatch.setattr(storage_service, "exists_for_config", _exists)
     monkeypatch.setattr(storage_service, "delete_local", _delete_local)
 
     response = await client.post(ADMIN_CLEANUP, headers=auth_header(admin_user))
@@ -680,6 +680,10 @@ async def test_cleanup_marks_purged_so_rerun_migration_does_not_fail(
     db_session.add(StorageMigration(rel_path=rel, status=STATUS_DONE, attempts=1))
     await db_session.commit()
 
+    async def _active_cos(_db):
+        return storage_service.StorageConfig(mode="COS")
+    monkeypatch.setattr(storage_service, "get_storage_config", _active_cos)
+
     deleted: list[str] = []
 
     async def _exists(_key, _db):
@@ -689,7 +693,7 @@ async def test_cleanup_marks_purged_so_rerun_migration_does_not_fail(
         deleted.append(key)
         (tmp_path / key).unlink()
 
-    monkeypatch.setattr(storage_service, "exists", _exists)
+    monkeypatch.setattr(storage_service, "exists_for_config", _exists)
     monkeypatch.setattr(storage_service, "delete_local", _delete_local)
 
     await asyncio.wait_for(

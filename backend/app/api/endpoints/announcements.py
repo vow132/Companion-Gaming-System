@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from app.services.html_sanitizer import sanitize_announcement_html
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import or_, select
 
@@ -69,7 +70,7 @@ async def get_active_announcement(
     return AnnouncementPublicResponse(
         id=announcement.id,
         title=announcement.title,
-        content_html=announcement.safe_content_html,
+        content_html=sanitize_announcement_html(announcement.content_html),
         frequency=announcement.frequency,
     )
 

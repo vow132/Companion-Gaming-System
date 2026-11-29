@@ -195,3 +195,17 @@ async def test_restriction_fields_visible_in_responses(
         "can_publish" in item and "publish_banned" in item and "can_accept" in item
         for item in resp.json()["items"]
     )
+
+async def test_restriction_audit_records_actor_path_and_reason(client, registered_user, admin_user):
+    from tests.conftest import auth_header
+
+    user_id = registered_user["user"]["id"]
+    response = await client.post(f"/admin/users/{user_id}/restrictions",
+        headers=auth_header(admin_user), json={"can_accept": False, "reason": "资料正在复核"})
+    assert response.status_code == 200, response.text
+    result = await client.get("/admin/audit", headers=auth_header(admin_user))
+    assert result.status_code == 200, result.text
+    record = next(row for row in result.json()["items"] if row["reason"] == "资料正在复核")
+    assert record["actor_id"] == admin_user["user"]["id"]
+    assert record["path"].endswith(f"/admin/users/{user_id}/restrictions")
+    assert (await client.get("/admin/audit", headers=auth_header(registered_user))).status_code == 403

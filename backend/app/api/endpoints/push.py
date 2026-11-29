@@ -1,5 +1,5 @@
 from typing import Annotated
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
@@ -23,7 +23,8 @@ async def subscribe(data: PushSubscriptionCreate, current_user: Annotated[User, 
     result = await db.execute(select(PushSubscription).where(PushSubscription.endpoint == data.endpoint))
     item = result.scalar_one_or_none()
     if item:
-        item.user_id = current_user.id
+        if item.user_id != current_user.id:
+            raise HTTPException(409, "推送订阅已绑定其他用户，请重新订阅")
         item.p256dh, item.auth, item.expiration_time, item.enabled = data.p256dh, data.auth, data.expiration_time, True
     else:
         item = PushSubscription(user_id=current_user.id, **data.model_dump())

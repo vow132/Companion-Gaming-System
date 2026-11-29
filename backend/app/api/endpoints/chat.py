@@ -364,23 +364,20 @@ async def chat_websocket(websocket: WebSocket) -> None:
 
     current_user, session_id = auth_result
 
-    await websocket.send_json(
-        _build_ws_event("auth_ok", {"user_id": current_user.id})
-    )
-
-    # ── Phase 2: normal message loop ──
     connection_manager = get_connection_manager()
-    await connection_manager.connect(current_user.id, websocket, session_id)
+    if not await connection_manager.connect(current_user.id, websocket, session_id):
+        return
     from app.core.metrics import WS_CONNECTIONS
 
     WS_CONNECTIONS.inc()
     connected_at = time.monotonic()
     allowed_conversations: dict[int, float] = {}
-    typing_sent_at: dict[int, float] = {}
+    last_typing_at = float("-inf")
     close_code: int | None = None
     disconnect_kind = "client_disconnect"
 
     try:
+        await websocket.send_json(_build_ws_event("auth_ok", {"user_id": current_user.id}))
         while True:
             try:
                 payload = await asyncio.wait_for(
@@ -455,8 +452,9 @@ async def chat_websocket(websocket: WebSocket) -> None:
             # 正在输入是按键级事件：同一会话 2 秒内只转发一次，且会话权限
             # 在本连接内缓存，避免每次按键都查两次数据库（权限 + 参与者）。
             now_typing = time.monotonic()
-            if now_typing - typing_sent_at.get(conversation_id, 0.0) < _TYPING_MIN_INTERVAL_SECONDS:
+            if now_typing - last_typing_at < _TYPING_MIN_INTERVAL_SECONDS:
                 continue
+            last_typing_at = now_typing
             # 权限缓存 60 秒：被移出会话的用户最多 60 秒后不能再发输入提示
             if allowed_conversations.get(conversation_id, 0.0) <= now_typing:
                 has_access = await _check_conversation_access(
@@ -471,7 +469,6 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 if len(allowed_conversations) >= 200:
                     allowed_conversations.clear()
                 allowed_conversations[conversation_id] = now_typing + _TYPING_ACCESS_CACHE_SECONDS
-            typing_sent_at[conversation_id] = now_typing
 
             await connection_manager.send_to_conversation(
                 conversation_id=conversation_id,

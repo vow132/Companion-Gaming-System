@@ -229,6 +229,7 @@ async def register(
     - **password**: Password (minimum 6 characters)
     - Public registration always creates a USER account
     """
+    await enforce_key_limit(f"register:ip:{client_ip_from_request(request)}", 30, 60, code="register_rate_limited")
     user_service = get_user_service(db)
     setting = await get_or_create_site_setting(db)
 
@@ -446,6 +447,7 @@ async def login_resend(
 async def refresh_token(
     token_data: TokenRefresh,
     db: DatabaseSession,
+    request: Request,
 ) -> TokenResponse:
     """
     Refresh access token using refresh token.
@@ -454,6 +456,7 @@ async def refresh_token(
     """
     user_service = get_user_service(db)
 
+    await enforce_key_limit(f"refresh:ip:{client_ip_from_request(request)}", 120, 60, code="refresh_rate_limited")
     # Refresh tokens
     tokens = await user_service.refresh_access_token(token_data.refresh_token)
 
@@ -562,7 +565,7 @@ async def change_password(
     session = await user_session_service.get_valid_session(db, current_sid, user.id)
     if session is not None:
         tokens = user_service.create_tokens(
-            user, current_sid, refresh_expires_at=session.expires_at
+            user, current_sid, refresh_expires_at=session.expires_at, refresh_generation=session.refresh_generation
         )
     else:
         tokens = user_service.create_tokens(

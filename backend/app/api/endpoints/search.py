@@ -3,10 +3,11 @@
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import String, Text, cast, func, or_, select
 
-from app.api.deps import DatabaseSession
+from app.api.deps import DatabaseSession, OptionalCurrentUser
+from app.models.user import UserRole
 from app.core.security import escape_like
 from app.models.booster_service import BoosterService
 from app.models.game import Game, GameCategory, GamePlatform
@@ -62,6 +63,7 @@ def _build_service_response(
 @router.get("/", response_model=SearchResponse)
 async def search(
     db: DatabaseSession,
+    current_user: OptionalCurrentUser,
     q: Annotated[str, Query(description="关键词")] = "",
     type: Annotated[SearchType, Query(description="搜索类型")] = SearchType.ALL,
     game_id: Annotated[int | None, Query(description="游戏ID")] = None,
@@ -79,11 +81,15 @@ async def search(
     order_results: OrderListResponse | None = None
     service_results: BoosterServiceListResponse | None = None
 
-    if type in (SearchType.ORDERS, SearchType.ALL):
+    hall_allowed = current_user is not None and current_user.role in (UserRole.BOOSTER, UserRole.ADMIN)
+    if type == SearchType.ORDERS and not hall_allowed:
+        raise HTTPException(403 if current_user else 401, "仅打手和管理员可搜索大厅订单")
+    if hall_allowed and type in (SearchType.ORDERS, SearchType.ALL):
         # 匿名公开搜索只展示大厅公开单：指定派单只对指定人可见，
         # 不得通过搜索泄漏。
         order_filters = [
             Order.status == OrderStatus.PENDING,
+            Order.is_archived.is_(False),
             Order.designated_booster_id.is_(None),
         ]
         order_stmt = select(Order)

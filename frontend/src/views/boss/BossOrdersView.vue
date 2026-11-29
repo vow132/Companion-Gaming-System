@@ -28,6 +28,17 @@ const STATUS_TEXT = {
   DISPUTED: '争议处理中',
   CANCELLED: '已取消',
 }
+function statusText(order) {
+  if (order.after_sale_pending) return '售后处理中'
+  if (order.cancel_pending) return '取消协商中'
+  if (order.pending_review_count > 0) return '待你确认完成'
+  return STATUS_TEXT[order.status] || order.status
+}
+
+function paidTotal(order) {
+  return Math.max(0, (Math.round(Number(order.price) * 100) * (order.max_claims || 1) - Math.round(Number(order.coupon_discount || 0) * 100)) / 100)
+}
+
 const SOURCE_TEXT = { PRODUCT: '平台商品', SERVICE: '达人服务卡', CUSTOM: '自定义发单' }
 
 const status = ref(route.query.status || '')
@@ -80,12 +91,12 @@ onMounted(() => load(true))
             <router-link :to="{ name: 'order-detail', params: { id: order.id } }" class="order">
               <div class="flex items-center justify-between gap-3 text-xs">
                 <span class="bx-faint bx-num">#{{ order.id }} · {{ SOURCE_TEXT[order.order_source] || '订单' }}</span>
-                <span class="state" :class="`state--${order.status}`">{{ STATUS_TEXT[order.status] || order.status }}</span>
+                <span class="state" :class="`state--${order.status}`">{{ statusText(order) }}</span>
               </div>
               <p class="mt-3 line-clamp-2 text-[15px] font-semibold leading-snug">{{ order.title || order.game_name }}</p>
               <div class="mt-3 flex items-end justify-between">
                 <span class="text-xs bx-faint">{{ formatDateTime(order.created_at) }}</span>
-                <span class="bx-price text-2xl">¥{{ formatMoney(order.price) }}</span>
+                <span class="bx-price text-2xl">¥{{ formatMoney(paidTotal(order)) }}</span>
               </div>
             </router-link>
           </li>

@@ -21,7 +21,7 @@ T = TypeVar("T")
 
 
 async def run_exclusive(
-    name: str, job: Callable[[], Awaitable[T]], *, wait_seconds: int = 0
+    name: str, job: Callable[[], Awaitable[T]], *, wait_seconds: int = 0, metric: str | None = None
 ) -> tuple[bool, T | None]:
     """尝试获取名为 ``name`` 的全局锁并执行 ``job``。
 
@@ -44,6 +44,11 @@ async def run_exclusive(
         if acquired != 1:
             return False, None
         try:
+            if metric:
+                from app.core.metrics import track_job
+
+                async with track_job(metric):
+                    return True, await job()
             return True, await job()
         finally:
             try:

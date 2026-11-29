@@ -190,7 +190,7 @@ async def test_put_enable_succeeds_when_cos_configured(
     async def _get_cos_config(_db):
         return COS_CONFIG
 
-    monkeypatch.setattr(storage_service, "get_cos_config", _get_cos_config)
+    monkeypatch.setattr(storage_service, "get_backup_config", _get_cos_config)
 
     response = await client.put(
         ADMIN_SETTINGS,
@@ -228,7 +228,7 @@ async def test_run_queues_request_and_reports_running(
     async def _get_cos_config(_db):
         return COS_CONFIG
 
-    monkeypatch.setattr(storage_service, "get_cos_config", _get_cos_config)
+    monkeypatch.setattr(storage_service, "get_backup_config", _get_cos_config)
 
     response = await client.post(ADMIN_RUN, headers=auth_header(admin_user))
     assert response.status_code == 200
@@ -328,7 +328,7 @@ async def test_download_returns_gzip_bytes_and_basename(
     async def _open_stream(key, config, **kwargs):
         assert kwargs.get("timeout_seconds") == 300
         assert key == "db-backups/mysql-20261126-120000.sql.gz"
-        assert config is COS_CONFIG
+        assert config == COS_CONFIG
         return iter([b"gz", b"data"]), 6
 
     monkeypatch.setattr(storage_service, "get_cos_config", _get_cos_config)

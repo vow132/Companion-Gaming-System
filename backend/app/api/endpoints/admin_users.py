@@ -255,10 +255,18 @@ async def update_admin_user(
             detail="不能同时开通和封禁发单",
         )
     if data.get("role") is not None:
-        if user_id == current_admin.id and data["role"] != UserRole.ADMIN:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能降级自己的管理员角色")
+        if user.role == UserRole.ADMIN and data["role"] != UserRole.ADMIN:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能在用户管理中降级管理员角色")
         if data["role"] not in (UserRole.ADMIN, UserRole.BOOSTER, UserRole.USER):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="角色仅支持 管理员/打手/老板 三种")
+    if data.get("role") is not None and data["role"] != user.role:
+        from app.core.post_commit import run_after_commit
+        from app.services import user_session_service
+        from app.services.connection_manager import get_connection_manager
+
+        user.token_version += 1
+        await user_session_service.revoke_all(db, user_id, "role_changed")
+        await run_after_commit(lambda: get_connection_manager().close_user_connections(user_id))
     new_username = data.get("username")
     if new_username is not None and new_username != user.username:
         duplicate = await db.execute(
@@ -366,6 +374,8 @@ async def set_admin_user_restrictions(
     # 开通发单权限同时解除封禁；单独传 publish_banned=false 只解封、不动开通。
     if updates.get("can_publish") is True:
         updates["publish_banned"] = False
+    if (audit := db.info.get("admin_audit")) is not None:
+        audit.reason = payload.reason
     for field, value in updates.items():
         setattr(user, field, value)
     # 管理员直接解禁发单时，顺带把待审核申请置为通过；禁发单不影响申请

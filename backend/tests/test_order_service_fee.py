@@ -234,6 +234,7 @@ async def test_non_admin_cannot_set_or_edit_service_fee(
     )
     await db_session.commit()
 
+    await _enable_individual_service_fee(client, admin_user)
     # 发单时传 50%：落库必须为 None（响应按 0% 展示）
     resp = await client.post(
         "/orders/create",

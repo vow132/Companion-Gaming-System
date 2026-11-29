@@ -1,6 +1,5 @@
 """User profile and booster-application endpoints."""
 
-from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
@@ -13,6 +12,8 @@ from app.schemas.admin import BoosterApplicationResponse
 from app.schemas.booster_service import BoosterServiceResponse
 from app.schemas.user import BoosterProfileResponse
 from app.services import storage_service
+from app.services.url_signing import sign_urls_in_payload
+from app.services.file_service import validate_image_upload
 from app.services.credit_service import get_credit_service
 from app.services.user_service import get_user_service
 
@@ -39,8 +40,8 @@ def _map_application_response(user: User) -> BoosterApplicationResponse:
 
 
 @router.get("/me/booster-application", response_model=BoosterApplicationResponse)
-async def get_my_booster_application(current_user: CurrentUser) -> BoosterApplicationResponse:
-    return _map_application_response(current_user)
+async def get_my_booster_application(current_user: CurrentUser, db: DatabaseSession) -> BoosterApplicationResponse:
+    return await sign_urls_in_payload(db, _map_application_response(current_user), current_user)
 
 
 @router.post("/booster-application", response_model=BoosterApplicationResponse)
@@ -59,49 +60,9 @@ async def submit_booster_application(
             detail="你的代练申请已通过",
         )
 
-    allowed_extensions = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
-    allowed_content_types = {"image/png", "image/jpeg", "image/webp", "image/gif"}
-    max_size_bytes = 10 * 1024 * 1024
-
-    if proof_image.content_type not in allowed_content_types:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="证明材料必须是图片 (png/jpg/webp/gif)",
-        )
-
-    raw_suffix = Path(proof_image.filename or "").suffix.lower()
-    if raw_suffix not in allowed_extensions:
-        content_suffix_map = {
-            "image/png": ".png",
-            "image/jpeg": ".jpg",
-            "image/webp": ".webp",
-            "image/gif": ".gif",
-        }
-        raw_suffix = content_suffix_map.get(proof_image.content_type, "")
-    if raw_suffix not in allowed_extensions:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="图片格式不支持",
-        )
-
-    image_bytes = await proof_image.read(max_size_bytes + 1)
-    if len(image_bytes) > max_size_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="图片过大，限制 10MB",
-        )
-    if not image_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="图片内容为空",
-        )
-
-    file_name = f"booster-proof-{current_user.id}-{uuid4().hex}{raw_suffix}"
-    # 根级 key：与历史 /uploads/<file> URL 完全一致。存储落点由站点设置决定
-    # （本地磁盘或 COS），URL 契约不变。
-    await storage_service.save_bytes(
-        image_bytes, file_name, proof_image.content_type or "", db
-    )
+    image_bytes, suffix, content_type = await validate_image_upload(proof_image)
+    file_name = f"booster-proof-{current_user.id}-{uuid4().hex}{suffix}"
+    await storage_service.save_bytes(image_bytes, file_name, content_type, db)
     proof_url = f"/uploads/{file_name}"
 
     user_service = get_user_service(db)
@@ -113,7 +74,7 @@ async def submit_booster_application(
         proof_url=proof_url,
         note=note,
     )
-    return _map_application_response(updated_user)
+    return await sign_urls_in_payload(db, _map_application_response(updated_user), current_user)
 
 
 @router.get(

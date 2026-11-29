@@ -6,6 +6,9 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import api, { refreshAccessToken } from '@/utils/api'
+import { clearCheckoutDraft } from '@/utils/checkoutDraft'
+import { clearSignedUrlCache } from '@/utils/signedImage'
+import { unsubscribeFromPush } from '@/services/push'
 import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
 import { beginSessionRotation, resetSessionRotation } from '@/utils/sessionRotation'
 import {
@@ -154,6 +157,7 @@ export const useAuthStore = defineStore('auth', () => {
     const previousUserId = user.value?.id ?? null
     const nextUserId = userData?.id ?? null
     if (previousUserId !== nextUserId && (previousUserId !== null || nextUserId !== null)) {
+      if (previousUserId !== null) { clearSignedUrlCache(); clearCheckoutDraft() }
       sessionGeneration.value += 1
     }
     user.value = userData
@@ -395,7 +399,21 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function signOut() {
+    const context = getSessionContext()
+    try {
+      await unsubscribeFromPush().catch(() => {})
+      if (context.generation === sessionGeneration.value && accessToken.value) {
+        await api.post('/auth/logout', null, { skipAuthRecovery: true })
+      }
+    } finally {
+      if (context.generation === sessionGeneration.value) logout()
+    }
+  }
+
   function logout(reason = null) {
+    clearSignedUrlCache()
+    clearCheckoutDraft()
     const normalizedReason = normalizeLogoutReason(reason)
     authRequestSeq += 1
     meInFlight = null
@@ -495,6 +513,7 @@ export const useAuthStore = defineStore('auth', () => {
     updateProfile,
     changePassword,
     logout,
+    signOut,
     clearLogoutReason,
     getSessionContext,
     isCurrentSession,

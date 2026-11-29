@@ -265,6 +265,7 @@ class UserService:
         sid: str | None = None,
         refresh_expires_days: int | None = None,
         refresh_expires_at: datetime | None = None,
+        refresh_generation: int = 0,
     ) -> dict[str, Any]:
         """
         Create access and refresh tokens for user.
@@ -302,6 +303,7 @@ class UserService:
         refresh_token = create_refresh_token(
             subject=user.id,
             expires_delta=refresh_delta,
+            refresh_generation=refresh_generation,
             session_version=user.token_version,
             session_id=sid,
         )
@@ -373,7 +375,7 @@ class UserService:
         # 统一改写成 password_changed。
         sid = payload.get("sid")
         session = await user_session_service.get_valid_session(
-            self._db, sid, user.id
+            self._db, sid, user.id, lock=True
         )
         if session is None:
             detail = await user_session_service.get_session_invalidation_detail(
@@ -401,7 +403,12 @@ class UserService:
 
         # 续签出的 refresh 令牌与设备会话同时到期：会话的绝对有效期在登录时
         # 就定了（勾选免登录 = 登录保持天数，否则 24 小时），续签不会延长它。
-        return self.create_tokens(user, sid, refresh_expires_at=session.expires_at)
+        if payload.get("gen", 0) != session.refresh_generation:
+            raise HTTPException(401, detail=user_session_service.session_invalidated_detail())
+        session.refresh_generation += 1
+        await self._db.flush()
+        return self.create_tokens(user, sid, refresh_expires_at=session.expires_at,
+                                  refresh_generation=session.refresh_generation)
 
     async def update_user(
         self,

@@ -36,7 +36,7 @@ _admin_url = _parsed_url.set(
     database="mysql",
 ).render_as_string(hide_password=False)
 
-_engine = create_async_engine(_test_url, echo=False, poolclass=NullPool)
+_engine = create_async_engine(_test_url, echo=False, poolclass=NullPool, isolation_level="READ COMMITTED")
 _session_factory = async_sessionmaker(bind=_engine, class_=AsyncSession, expire_on_commit=False)
 
 

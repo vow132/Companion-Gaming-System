@@ -16,14 +16,7 @@ fi
 
 command -v python3 >/dev/null || { echo "需要 python3" >&2; exit 1; }
 
-rand() { python3 -c "import secrets; print(secrets.token_urlsafe($1))"; }
-fernet() { python3 -c "import base64, os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"; }
-
-MYSQL_ROOT_PASSWORD="$(rand 24)"
-MYSQL_PASSWORD="$(rand 24)"
-SECRET_KEY="$(rand 48)"
-DATA_ENCRYPTION_KEYS="$(fernet)"
-ADMIN_PASSWORD="$(rand 12)"
+umask 077
 
 # 单机 compose 里 MySQL、后端 worker（每个约 250-300MB）、Redis、nginx 共用内存：
 # InnoDB 缓冲池取 35%（至少 256M）；worker 数取 CPU 核数，但不超过 30% 内存
@@ -41,12 +34,17 @@ workers=$cpus
 redis_mb=256
 (( mem_mb < 4096 )) && redis_mb=128
 
-python3 - "$MYSQL_ROOT_PASSWORD" "$MYSQL_PASSWORD" "$SECRET_KEY" "$DATA_ENCRYPTION_KEYS" \
-  "$ADMIN_PASSWORD" "$pool_mb" "$workers" "$redis_mb" <<'PY'
+python3 - "$pool_mb" "$workers" "$redis_mb" "${1:-}" <<'PY'
+import base64
+import os
 import re
+import secrets
 import sys
+import tempfile
 
-root_pw, db_pw, secret, enc_keys, admin_pw, pool_mb, workers, redis_mb = sys.argv[1:]
+pool_mb, workers, redis_mb, option = sys.argv[1:]
+root_pw, db_pw, secret, admin_pw = (secrets.token_urlsafe(n) for n in (24, 24, 48, 12))
+enc_keys = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 text = open(".env.example", encoding="utf-8").read()
 values = {
     "MYSQL_ROOT_PASSWORD": root_pw,
@@ -64,11 +62,19 @@ for key, value in values.items():
         text = pattern.sub(f"{key}={value}", text, count=1)
     else:
         text += f"\n{key}={value}\n"
-with open(".env", "w", encoding="utf-8") as handle:
-    handle.write(text)
+with tempfile.NamedTemporaryFile("w", dir=".", prefix=".env.", delete=False, encoding="utf-8") as handle:
+    temporary = handle.name
+    try:
+        handle.write(text)
+        handle.flush()
+        if option == "--force":
+            os.replace(temporary, ".env")
+        else:
+            os.link(temporary, ".env")
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+print("已生成 .env（权限 600）。")
+print(f"首个管理员密码（只显示这一次，登录后请立即修改）：{admin_pw}")
 PY
-chmod 600 .env
-
-echo "已生成 .env（权限 600）。"
-echo "首个管理员密码（只显示这一次，登录后请立即修改）：$ADMIN_PASSWORD"
 echo "请妥善备份 .env：丢失 DATA_ENCRYPTION_KEYS 将无法解密订单里的游戏密码和支付密钥。"

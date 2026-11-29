@@ -283,6 +283,36 @@ class WithdrawalPayoutService:
         )
         return result.scalar_one_or_none()
 
+    async def _lock_batch(self, batch_id: int) -> WithdrawalPayoutBatch:
+        batch = await self._db.scalar(
+            select(WithdrawalPayoutBatch).where(WithdrawalPayoutBatch.id == batch_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+        if batch is None:
+            raise HTTPException(404, "打款批次不存在")
+        return batch
+
+    async def remove_from_batch(self, batch_id: int, withdrawal_id: int | None = None) -> None:
+        batch = await self._lock_batch(batch_id)
+        if batch.status != WithdrawalPayoutBatchStatus.OPEN or batch.exported_at is not None:
+            raise HTTPException(409, "仅未导出的开放批次可编辑")
+        items = await self._load_batch_items(batch_id, lock=True)
+        if withdrawal_id is not None and not any(row.id == withdrawal_id for row in items):
+            raise HTTPException(404, "该批次没有这笔提现")
+        remaining = []
+        for item in items:
+            if withdrawal_id is None or item.id == withdrawal_id:
+                item.payout_batch_id = None
+            else:
+                remaining.append(item)
+        await self._db.flush()
+        if remaining:
+            batch.item_count = len(remaining)
+            batch.total_amount = sum((_payout_amount(item) for item in remaining), Decimal("0.00"))
+        else:
+            await self._db.delete(batch)
+        await self._db.flush()
+
     async def list_selectable(
         self,
         *,
@@ -294,7 +324,7 @@ class WithdrawalPayoutService:
         供后台「全选当前筛选」：命中笔数超过单批上限时只回汇总、不回明细，
         前端据此禁用全选按钮并提示先缩小筛选范围分批创建。
         """
-        conditions = [WithdrawalRequest.status.in_(_OPEN_STATUSES)]
+        conditions = [WithdrawalRequest.status.in_(_OPEN_STATUSES), WithdrawalRequest.payout_batch_id.is_(None)]
         if status_filter is not None:
             conditions.append(WithdrawalRequest.status == status_filter)
         if channel_filter is not None:
@@ -353,14 +383,13 @@ class WithdrawalPayoutService:
             "exceeded": False,
         }
 
-    async def _load_batch_items(self, batch_id: int) -> list[WithdrawalRequest]:
-        """批次内全部提现（按 id 升序）。user 关系是 joined 加载。"""
-        result = await self._db.execute(
-            select(WithdrawalRequest)
-            .where(WithdrawalRequest.payout_batch_id == batch_id)
-            .order_by(WithdrawalRequest.id.asc())
-        )
-        return list(result.scalars().all())
+    async def _load_batch_items(self, batch_id: int, *, lock: bool = False) -> list[WithdrawalRequest]:
+        statement = select(WithdrawalRequest).where(
+            WithdrawalRequest.payout_batch_id == batch_id
+        ).order_by(WithdrawalRequest.id.asc())
+        if lock:
+            statement = statement.with_for_update().execution_options(populate_existing=True)
+        return list((await self._db.scalars(statement)).all())
 
     # ------------------------------------------------------------------
     # 序列化助手
@@ -373,6 +402,7 @@ class WithdrawalPayoutService:
             "category": batch.category.value,
             "remark": batch.remark,
             "item_count": batch.item_count,
+            "can_edit": batch.status == WithdrawalPayoutBatchStatus.OPEN and batch.exported_at is None,
             "total_amount": _to_decimal(batch.total_amount),
             "status": batch.status.value,
             "created_by": batch.created_by,
@@ -433,13 +463,8 @@ class WithdrawalPayoutService:
 
     async def export_batch_xls(self, batch_id: int) -> tuple[bytes, str]:
         """生成渠道批量转账上传文件，返回 (xls_bytes, filename)。"""
-        batch = await self.get_batch(batch_id)
-        if batch is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="打款批次不存在",
-            )
-        items = await self._load_batch_items(batch_id)
+        batch = await self._lock_batch(batch_id)
+        items = await self._load_batch_items(batch_id, lock=True)
         exportable = [item for item in items if item.status in _OPEN_STATUSES]
         if not exportable:
             raise HTTPException(
@@ -505,6 +530,9 @@ class WithdrawalPayoutService:
         date_text = datetime.now(timezone.utc).astimezone(PRODUCT_TIMEZONE).strftime("%Y%m%d")
         file_prefix = "支付宝批量付款" if is_alipay else "微信批量付款"
         filename = f"{file_prefix}_{batch.remark}_{date_text}.xls"
+        if batch.exported_at is None:
+            batch.exported_at = datetime.now(timezone.utc)
+            await self._db.flush()
         return payload, filename
 
     # ------------------------------------------------------------------
@@ -519,12 +547,7 @@ class WithdrawalPayoutService:
         filename: str,
     ) -> dict:
         """导入渠道回执：成功的标记已打款、失败的驳回退回，并关账批次。"""
-        batch = await self.get_batch(batch_id)
-        if batch is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="打款批次不存在",
-            )
+        batch = await self._lock_batch(batch_id)
 
         lowered = (filename or "").lower()
         if not (lowered.endswith(".xls") or lowered.endswith(".csv")):
@@ -534,7 +557,7 @@ class WithdrawalPayoutService:
             )
 
         # 匹配池包含批次内全部提现（含终态），好让重复导入时能命中并安全跳过。
-        items = await self._load_batch_items(batch_id)
+        items = await self._load_batch_items(batch_id, lock=True)
         item_by_id = {item.id: item for item in items}
 
         # ---- 阶段一：完整解析 + 匹配（此阶段绝不动钱）----
@@ -571,9 +594,7 @@ class WithdrawalPayoutService:
 
         result_items: list[dict] = []
         success_count = 0
-        success_amount = Decimal("0.00")
         fail_count = 0
-        fail_amount = Decimal("0.00")
         skipped = 0
         unmatched = 0
 
@@ -626,7 +647,6 @@ class WithdrawalPayoutService:
                     item.id, admin, payment_reference=reference
                 )
                 success_count += 1
-                success_amount += _payout_amount(item)
                 result_items.append(
                     {
                         **base,
@@ -652,7 +672,6 @@ class WithdrawalPayoutService:
                     remark=f"批量打款驳回 #{item.id}",
                 )
                 fail_count += 1
-                fail_amount += _payout_amount(item)
                 await notify_user(
                     self._db,
                     user_id=item.user_id,
@@ -692,10 +711,12 @@ class WithdrawalPayoutService:
         batch.imported_at = datetime.now(timezone.utc)
         if reference_no:
             batch.reference_no = reference_no[:64]
-        batch.success_count = success_count
-        batch.success_amount = success_amount.quantize(_CENT)
-        batch.fail_count = fail_count
-        batch.fail_amount = fail_amount.quantize(_CENT)
+        paid = [item for item in items if item.status == WithdrawalStatus.PAID]
+        rejected = [item for item in items if item.status == WithdrawalStatus.REJECTED]
+        batch.success_count = len(paid)
+        batch.success_amount = sum((_payout_amount(item) for item in paid), Decimal("0.00"))
+        batch.fail_count = len(rejected)
+        batch.fail_amount = sum((_payout_amount(item) for item in rejected), Decimal("0.00"))
         await self._db.flush()
 
         logger.info(

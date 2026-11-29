@@ -9,6 +9,7 @@ import json
 import logging
 import time
 import uuid
+from collections import deque
 
 from fastapi import WebSocket
 from sqlalchemy import select
@@ -27,6 +28,24 @@ _PRESENCE_HEARTBEAT_SECONDS = 15
 # 单个慢客户端的发送超时：到点弃单关连接，绝不拖累其他接收者，
 # 也不会把发起请求的事务拖在原地等一个卡死的套接字。
 _SEND_TIMEOUT_SECONDS = 5.0
+_REMOTE_QUEUE_LIMIT = 32
+
+# One expiring Redis member per socket. Use Redis time so peers do not need
+# synchronized clocks. A lost lease must pass admission again.
+_SOCKET_LEASE = """
+redis.replicate_commands()
+local now = tonumber(redis.call('TIME')[1])
+local ttl = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if not redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+    if ARGV[4] == 'renew' or redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then
+        return 0
+    end
+end
+redis.call('ZADD', KEYS[1], now + ttl, ARGV[1])
+redis.call('EXPIRE', KEYS[1], ttl)
+return 1
+"""
 
 
 def _apply_cache_invalidation(name: str) -> None:
@@ -34,6 +53,10 @@ def _apply_cache_invalidation(name: str) -> None:
         from app.services.site_setting_service import invalidate_hall_sort_cache
 
         invalidate_hall_sort_cache()
+    elif name == "storage":
+        from app.services.storage_service import invalidate_storage_config_cache
+
+        invalidate_storage_config_cache()
 
 
 class ConnectionManager:
@@ -50,6 +73,11 @@ class ConnectionManager:
         self._worker_id = uuid.uuid4().hex
         self._tasks: list[asyncio.Task] = []
         self._pubsub_client = None
+        self._leases: dict[WebSocket, tuple[int, str, float]] = {}
+        self._outboxes: dict[WebSocket, deque] = {}
+        self._writers: dict[WebSocket, asyncio.Task] = {}
+        self._dropping: set[WebSocket] = set()
+        self._close_tasks: set[asyncio.Task] = set()
 
     # ── 跨进程（Redis）支持 ───────────────────────────────────────────
 
@@ -78,6 +106,10 @@ class ConnectionManager:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._tasks = []
+        for user_id in list(self.connections):
+            await self.disconnect(user_id)
+        if self._close_tasks:
+            await asyncio.gather(*self._close_tasks, return_exceptions=True)
         client = redis_client.get_redis()
         if client is not None:
             with contextlib.suppress(Exception):
@@ -141,12 +173,11 @@ class ConnectionManager:
     async def _apply_remote(self, payload: dict) -> None:
         op = payload.get("op")
         try:
-            if op == "users":
-                await self._local_send_to_users(
-                    [int(uid) for uid in payload.get("user_ids", [])], payload["data"]
-                )
-            elif op == "broadcast":
-                await self._local_broadcast(payload["data"])
+            if op in {"users", "broadcast"}:
+                users = self.connections if op == "broadcast" else {int(uid) for uid in payload["user_ids"]}
+                for uid in users:
+                    for _sid, ws in self.connections.get(uid, ()):
+                        self._enqueue_remote(uid, ws, payload["data"])
             elif op == "close_user":
                 await self._local_close_user(
                     int(payload["user_id"]), int(payload["code"]), str(payload["reason"])
@@ -163,6 +194,39 @@ class ConnectionManager:
         except Exception:  # noqa: BLE001
             logger.warning("Failed to apply remote WebSocket op %s", op, exc_info=True)
 
+    def _enqueue_remote(self, uid, ws, data):
+        # Subscription delivery never waits for network I/O. One bounded FIFO
+        # per socket preserves publish order and caps memory for slow readers.
+        if ws in self._dropping:
+            return
+        pending = self._outboxes.setdefault(ws, deque())
+        if len(pending) >= _REMOTE_QUEUE_LIMIT:
+            self._dropping.add(ws)
+            task = asyncio.create_task(self._drop_socket(uid, ws, 1013, "receiver too slow"))
+            self._close_tasks.add(task)
+            task.add_done_callback(self._close_tasks.discard)
+            return
+        pending.append(data)
+        if ws not in self._writers:
+            self._writers[ws] = asyncio.create_task(self._drain_remote(uid, ws, pending))
+
+    async def _drain_remote(self, uid, ws, pending):
+        try:
+            while pending and ws not in self._dropping:
+                if not await self._send_and_prune(uid, ws, pending.popleft()):
+                    break
+        finally:
+            self._writers.pop(ws, None)
+            self._outboxes.pop(ws, None)
+
+    async def _drop_socket(self, uid, ws, code, reason):
+        try:
+            await self.disconnect(uid, ws)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(ws.close(code=code, reason=reason), _SEND_TIMEOUT_SECONDS)
+        finally:
+            self._dropping.discard(ws)
+
     async def publish_cache_invalidation(self, name: str) -> None:
         """通知其他 worker 丢弃某个进程内缓存（本进程由调用方自行失效）。"""
         await self._publish({"op": "invalidate", "name": name})
@@ -175,6 +239,9 @@ class ConnectionManager:
                 raise
             except Exception:  # noqa: BLE001
                 logger.warning("WebSocket presence heartbeat failed", exc_info=True)
+                expired = [(uid, ws) for ws, (uid, _, deadline) in self._leases.items()
+                           if time.monotonic() >= deadline]
+                await asyncio.gather(*(self._drop_socket(uid, ws, 1013, "lease expired") for uid, ws in expired))
             await asyncio.sleep(_PRESENCE_HEARTBEAT_SECONDS)
 
     async def _refresh_presence(self) -> None:
@@ -183,13 +250,32 @@ class ConnectionManager:
             return
         async with self._lock:
             user_ids = [str(uid) for uid in self.connections]
+            leases = list(self._leases.items())
+        deadline = time.monotonic() + _PRESENCE_TTL_SECONDS
+        if leases:
+            async with client.pipeline(transaction=False) as renewals:
+                for _ws, (uid, member, _) in leases:
+                    renewals.eval(_SOCKET_LEASE, 1, redis_client.key("ws", "slots", uid),
+                                  member, settings.WS_MAX_CONNECTIONS_PER_USER, _PRESENCE_TTL_SECONDS, "renew")
+                renewed = await renewals.execute()
+            for (ws, lease), ok in zip(leases, renewed):
+                if self._leases.get(ws) != lease:
+                    continue
+                uid, member, _ = lease
+                if ok:
+                    self._leases[ws] = (uid, member, deadline)
+                else:
+                    await self._drop_socket(uid, ws, 1013, "lease expired")
+            user_ids = [str(uid) for uid in self.connections]
         key = self._presence_key()
         async with client.pipeline(transaction=True) as pipe:
             pipe.delete(key)
             if user_ids:
                 pipe.sadd(key, *user_ids)
             pipe.expire(key, _PRESENCE_TTL_SECONDS)
-            pipe.zadd(self._workers_key(), {self._worker_id: time.time()})
+            now = time.time()
+            pipe.zremrangebyscore(self._workers_key(), "-inf", now - _PRESENCE_TTL_SECONDS)
+            pipe.zadd(self._workers_key(), {self._worker_id: now})
             await pipe.execute()
 
     async def _presence_add(self, user_id: int) -> None:
@@ -211,7 +297,7 @@ class ConnectionManager:
 
     async def connect(
         self, user_id: int, websocket: WebSocket, sid: str = ""
-    ) -> None:
+    ) -> bool:
         """注册一条用户连接。
 
         调用方须已完成 ``websocket.accept()``；对已接受的套接字二次
@@ -220,6 +306,22 @@ class ConnectionManager:
         ``sid`` 是设备会话 ID（``user_sessions.sid``），用于按设备精确关闭；
         默认空串只用于不关心设备维度的调用方（例如连接管理器的单元测试）。
         """
+        limit = max(1, int(settings.WS_MAX_CONNECTIONS_PER_USER))
+        client = redis_client.get_redis()
+        if client is not None:
+            member = uuid.uuid4().hex
+            deadline = time.monotonic() + _PRESENCE_TTL_SECONDS
+            try:
+                admitted = await client.eval(_SOCKET_LEASE, 1, redis_client.key("ws", "slots", user_id),
+                                             member, limit, _PRESENCE_TTL_SECONDS, "claim")
+            except Exception:
+                logger.warning("Cannot register distributed socket lease", exc_info=True)
+                await websocket.close(code=1013, reason="connection registry unavailable")
+                return False
+            if not admitted:
+                await websocket.close(code=4003, reason="too many connections")
+                return False
+            self._leases[websocket] = (user_id, member, deadline)
         evicted: list[WebSocket] = []
         async with self._lock:
             sockets = self.connections.setdefault(user_id, [])
@@ -227,31 +329,55 @@ class ConnectionManager:
             sockets.append((sid, websocket))
             # 单用户连接数上限：超出时关闭最早的连接，防止脚本/异常客户端
             # 无限开连接把进程内存和扇出成本拖垮。
-            limit = max(1, int(settings.WS_MAX_CONNECTIONS_PER_USER))
-            while len(sockets) > limit:
+            while client is None and len(sockets) > limit:
                 evicted.append(sockets.pop(0)[1])
         for old in evicted:
+            await self._release_sockets([old])
             with contextlib.suppress(Exception):
                 await old.close(code=4003, reason="too many connections")
         if first:
             await self._presence_add(user_id)
+        return True
+
+    async def _release_sockets(self, sockets):
+        # Detach before awaiting Redis, so a removed socket cannot resume delivery.
+        leases = []
+        for ws in sockets:
+            writer = self._writers.pop(ws, None)
+            if writer and writer is not asyncio.current_task():
+                writer.cancel()
+            self._outboxes.pop(ws, None)
+            lease = self._leases.pop(ws, None)
+            if lease:
+                leases.append(lease)
+        if leases:
+            client = redis_client.get_redis()
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    async with client.pipeline(transaction=False) as pipe:
+                        for uid, member, _ in leases:
+                            pipe.zrem(redis_client.key("ws", "slots", uid), member)
+                        await pipe.execute()
 
     async def disconnect(self, user_id: int, websocket: WebSocket | None = None) -> None:
         """移除一条连接；websocket 为 None 时移除该用户全部连接。"""
         gone = False
         async with self._lock:
             if websocket is None:
-                gone = self.connections.pop(user_id, None) is not None
+                removed = [ws for _, ws in self.connections.pop(user_id, ())]
+                gone = bool(removed)
             else:
                 sockets = self.connections.get(user_id)
                 if not sockets:
                     return
+                removed = [ws for _, ws in sockets if ws is websocket]
                 remaining = [item for item in sockets if item[1] is not websocket]
                 if remaining:
                     self.connections[user_id] = remaining
                 else:
                     self.connections.pop(user_id, None)
                     gone = True
+        await self._release_sockets(removed)
         if gone:
             await self._presence_remove(user_id)
 
@@ -303,6 +429,7 @@ class ConnectionManager:
             sockets = [ws for _sid, ws in self.connections.pop(user_id, ())]
         if not sockets:
             return 0
+        await self._release_sockets(sockets)
         await self._presence_remove(user_id)
         results = await asyncio.gather(
             *(
@@ -347,6 +474,7 @@ class ConnectionManager:
                     gone = True
         if not targets:
             return 0
+        await self._release_sockets(targets)
         if gone:
             await self._presence_remove(user_id)
         results = await asyncio.gather(

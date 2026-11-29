@@ -69,6 +69,22 @@ async def test_user_publish_escrow_freezes_balance(
     assert Decimal(str(wallet["available_balance"])) == Decimal("700.00")
     assert Decimal(str(wallet["frozen_balance"])) == Decimal("300.00")
 
+    for price, limit, frozen in [("125.00", 4, 500), ("50.00", 2, 100)]:
+        edited = await client.put(
+            f"/orders/{order['id']}", json={"price": price, "max_claims": limit},
+            headers=auth_header(publisher),
+        )
+        assert edited.status_code == 200, edited.text
+        updated = await _wallet(client, publisher)
+        assert Decimal(updated["frozen_balance"]) == frozen
+        assert Decimal(updated["available_balance"]) == 1000 - frozen
+
+    insufficient = await client.put(
+        f"/orders/{order['id']}", json={"price": "600.00"}, headers=auth_header(publisher),
+    )
+    assert insufficient.status_code == 400
+    assert Decimal((await _wallet(client, publisher))["frozen_balance"]) == 100
+
     # 余额不足的另一个用户发单被拒
     poor = await _register(client, "escrow.poor@example.com", "EscrowPoor")
     resp = await client.post(

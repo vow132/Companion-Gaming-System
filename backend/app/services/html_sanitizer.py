@@ -10,6 +10,8 @@ and stylesheet rules are scoped to the announcement container.
 from html import escape
 from html.parser import HTMLParser
 import re
+
+import nh3
 from urllib.parse import urlparse
 
 
@@ -18,7 +20,7 @@ _DROP_CONTENT_TAGS = {
     "meta", "object", "portal", "script", "template", "svg", "math",
 }
 _DROP_FORM_TAGS = {"button", "datalist", "form", "input", "option", "select", "textarea"}
-_VOID_TAGS = {"area", "br", "col", "img", "hr", "param", "source", "track", "wbr"}
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "img", "hr", "input", "link", "meta", "param", "source", "track", "wbr"}
 _TAG_NAME_RE = re.compile(r"^[a-z][a-z0-9:-]*$")
 _ATTR_NAME_RE = re.compile(r"^[a-z_:][a-z0-9:._-]*$")
 _URL_ATTRS = {
@@ -39,7 +41,7 @@ _KEYFRAME_AT_RULE_RE = re.compile(r"^@(?:-webkit-)?keyframes\b", re.IGNORECASE)
 
 def _safe_url(value: str) -> str | None:
     candidate = value.strip()
-    if not candidate:
+    if not candidate or candidate.startswith("//") or "\\" in candidate or any(ord(c) < 32 for c in candidate):
         return None
     parsed = urlparse(candidate)
     if parsed.scheme in {"http", "https"} and parsed.netloc:
@@ -184,6 +186,8 @@ def _iter_css_rules(css: str):
 
 def _sanitize_stylesheet(css: str) -> str:
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    if "<" in css or ">" in css:
+        return ""
     css = re.sub(r"@import\b[^;]*(?:;|$)", "", css, flags=re.IGNORECASE)
     output: list[str] = []
     cursor = 0
@@ -352,18 +356,57 @@ def sanitize_announcement_html(value: str) -> str:
             parser.output.append("</style>")
         else:
             parser.output.append(f"</{current}>")
-    return "".join(parser.output).strip()
+    # Parse the result with an HTML5 sanitizer as the final serialization step.
+    # The custom pass scopes administrator CSS; HTML capabilities are allowlisted here.
+    return nh3.clean(
+        "".join(parser.output), tags=_RICH_TAGS | {"style", "section", "article", "aside", "header",
+        "footer", "main", "figure", "figcaption", "table", "thead", "tbody", "tr", "td",
+        "th", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "mark", "sub", "sup", "dl", "dt", "dd"},
+        clean_content_tags=_RICH_DROP - {"style"},
+        attributes={"*": {"style", "id", "class", "title", "aria-label"}, "a": {"href", "target"},
+                    "img": {"src", "alt", "width", "height"}, "td": {"colspan", "rowspan"}},
+        url_schemes={"http", "https"}, attribute_filter=_rich_text_attribute,
+    ).strip()
+
+
+def _rich_text_attribute(tag: str, name: str, value: str) -> str | None:
+    if name in {"href", "src"}:
+        safe = _safe_url(value)
+        if safe is None or (name == "src" and not safe.startswith(("https://", "http://", "/"))):
+            return None
+    return value
+
+
+_RICH_TAGS = {"p", "br", "div", "span", "b", "strong", "i", "em", "u", "s",
+              "blockquote", "ol", "ul", "li", "a", "img", "small", "code", "pre"}
+_RICH_ATTRS = {"a": {"href", "title"}, "img": {"src", "alt", "title"}}
+_RICH_DROP = {"style", "script", "template", "iframe", "object", "svg", "math"}
 
 
 def sanitize_note_html(value: str | None) -> str | None:
-    """订单备注等用户侧富文本：与公告同一套黑名单清洗。
-
-    备注列历史上存的是纯文本。读取路径（OrderResponse.notes）统一过一遍
-    清洗：老数据里的 ``<``、``&`` 会被转义、不会再被浏览器当成标签；新数据
-    里粘贴的 HTML 保留排版、剥掉可执行内容。写入路径（OrderCreate /
-    OrderUpdate 的 notes 入参）同样清洗，落库即安全 HTML。清洗幂等，
-    写一次读一次与只读一次结果一致。
-    """
+    """Allow basic formatting on both writes and reads of legacy order notes."""
     if value is None:
         return None
-    return sanitize_announcement_html(value)
+    return nh3.clean(
+        value, tags=_RICH_TAGS, attributes=_RICH_ATTRS, clean_content_tags=_RICH_DROP,
+        attribute_filter=_rich_text_attribute, url_schemes={"https", "http"},
+        set_tag_attribute_values={"a": {"target": "_blank"}},
+    ).strip()
+
+
+def sanitize_footer_html(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return nh3.clean(
+        value, tags=_RICH_TAGS, attributes={"img": _RICH_ATTRS["img"], "a": {"href", "title", "target", "rel"}},
+        clean_content_tags=_RICH_DROP, url_schemes={"http", "https"}, link_rel=None,
+        attribute_filter=_footer_attribute,
+    ).strip()
+
+
+def _footer_attribute(tag: str, name: str, value: str) -> str | None:
+    if name == "target":
+        return value if value in {"_blank", "_self"} else None
+    if name == "rel":
+        return " ".join(token for token in value.split() if token in {"noopener", "noreferrer", "nofollow"}) or None
+    return _rich_text_attribute(tag, name, value)

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
@@ -13,6 +13,9 @@ import AdminDashboard from '@/components/admin/AdminDashboard.vue'
 import AdminBoosterApplications from '@/components/admin/AdminBoosterApplications.vue'
 import AdminProducts from '@/components/admin/AdminProducts.vue'
 import AdminOrderAnalytics from '@/components/admin/AdminOrderAnalytics.vue'
+import { useAdminUsersStore } from '@/stores/adminUsers'
+import SignedImage from '@/components/SignedImage.vue'
+import AdminAudit from '@/components/admin/AdminAudit.vue'
 import AdminUserList from '@/components/admin/AdminUserList.vue'
 import AdminSiteSettings from '@/components/admin/AdminSiteSettings.vue'
 import AdminStorageSettings from '@/components/admin/AdminStorageSettings.vue'
@@ -69,10 +72,11 @@ const globalServiceFeeRate = ref(0)
 const individualServiceFeeEnabled = ref(false)
 const ordersStore = useOrdersStore()
 const walletStore = useWalletStore()
+const adminUsers = useAdminUsersStore()
 const afterSalesStore = useAfterSalesStore()
 const withdrawalPayoutStore = useWithdrawalPayoutStore()
 
-const TAB_KEYS = ['dashboard', 'orders', 'products', 'boosterApplications', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'mail', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests', 'finance', 'marketing']
+const TAB_KEYS = ['dashboard', 'orders', 'products', 'boosterApplications', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'mail', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests', 'finance', 'marketing', 'audit']
 
 function normalizeTab(tab) {
   const value = Array.isArray(tab) ? tab[0] : tab
@@ -119,12 +123,6 @@ const adjustForm = ref({ user_id: '', amount: '', reason: '' })
 const adjustMessage = ref({ type: '', text: '' })
 // 弹窗：assign（派单）/ reject（驳回提现）/ mark-paid（标记已打款）
 const modal = ref(null)
-
-const dashboardStats = computed(() => [
-  { label: '待审核', value: ordersOverview.value.pendingReview },
-  { label: '派单', value: ordersOverview.value.total },
-  { label: '游戏', value: gamesStore.adminGames.length },
-])
 
 function messageClass(type) {
   if (type === 'success') return 'message-success'
@@ -238,7 +236,7 @@ function changeWithdrawalChannel(channel) {
 
 // 只有还在审核链上的提现单能进批次（后端同样拒绝已打款 / 已驳回）
 function canSelectWithdrawal(item) {
-  return item.status === 'PENDING' || item.status === 'APPROVED'
+  return item.payout_batch_id == null && (item.status === 'PENDING' || item.status === 'APPROVED')
 }
 
 function isWithdrawalSelected(id) {
@@ -669,6 +667,7 @@ function openAfterSaleCloseModal(item) {
 // ── 钱包调账 ──
 
 async function submitAdjust() {
+  if (submittingKey.value === 'wallet-adjust') return
   adjustMessage.value = { type: '', text: '' }
 
   const userId = Number(adjustForm.value.user_id)
@@ -688,7 +687,8 @@ async function submitAdjust() {
   }
 
   submittingKey.value = 'wallet-adjust'
-  const result = await walletStore.adjustWallet(userId, amount, adjustForm.value.reason.trim())
+  const result = await adminUsers.confirmBalanceAdjustment(userId, amount, adjustForm.value.reason.trim())
+  if (result.cancelled) { submittingKey.value = ''; return }
   if (result.success) {
     adjustMessage.value = {
       type: 'success',
@@ -1214,38 +1214,23 @@ async function toggleGameStatus(game) {
   submittingKey.value = ''
 }
 
-// 切到游戏管理 tab 时拉取最新全量列表（含未上架）
-watch(activeTab, (tab) => {
-  if (tab === 'games') {
-    fetchGamesWithFilter()
-  }
-  if (tab === 'afterSales') {
-    fetchAfterSales(1)
-  }
-})
-
-async function refreshDashboard() {
-  await Promise.all([fetchOrders(), fetchOrdersOverview(), fetchGamesWithFilter(), fetchWithdrawals(1)])
+function refreshDashboard(tab = activeTab.value) {
+  if (tab === 'orders') return Promise.all([fetchOrders(), fetchOrdersOverview()])
+  if (tab === 'games') return fetchGamesWithFilter()
+  if (tab === 'afterSales') return fetchAfterSales(1)
+  if (tab === 'withdrawals') return fetchWithdrawals(1)
+  dashboardRefresh.value += 1
 }
 
-onMounted(async () => {
-  await refreshDashboard()
-  // 直接带 ?tab=afterSales 落地时 watch 不立即触发，补拉一次列表
-  if (activeTab.value === 'afterSales') {
-    fetchAfterSales(1)
-  }
-})
+const dashboardRefresh = ref(0)
+watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
 </script>
 
 <template>
   <div class="page-shell space-y-6">
     <section v-if="activeTab !== 'orders'" class="admin-overview surface-card">
       <h1 class="text-lg font-semibold text-ink-1">运营管理台</h1>
-      <div class="admin-overview__stats">
-        <article v-for="item in dashboardStats" :key="item.label" class="admin-overview__stat">
-          <strong>{{ item.value }}</strong><span>{{ item.label }}</span>
-        </article>
-      </div>
+
     </section>
 
     <div v-if="message.text" :class="messageClass(message.type)">{{ message.text }}</div>
@@ -1289,6 +1274,7 @@ onMounted(async () => {
           </div>
           <div class="tab-group" role="group" aria-label="系统">
             <span class="tab-group__label">系统</span>
+            <button v-if="isAdmin" type="button" :class="activeTab === 'audit' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'audit'">审计日志</button>
             <button v-if="isAdmin" type="button" :class="activeTab === 'site' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'site'">站点管理</button>
             <button v-if="isAdmin" type="button" :class="activeTab === 'payment' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'payment'">支付设置</button>
             <button v-if="isAdmin" type="button" :class="activeTab === 'mail' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'mail'">邮件设置</button>
@@ -1296,14 +1282,16 @@ onMounted(async () => {
             <button v-if="isAdmin" type="button" :class="activeTab === 'sounds' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'sounds'">通知音频</button>
           </div>
         </nav>
-        <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard">刷新</button>
+        <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard()">刷新</button>
       </div>
     </section>
 
+    <div :key="dashboardRefresh" class="contents">
     <AdminDashboard v-if="activeTab === 'dashboard'" />
     <AdminProducts v-else-if="activeTab === 'products'" />
     <AdminBoosterApplications v-else-if="activeTab === 'boosterApplications'" />
     <AdminOrderAnalytics v-else-if="activeTab === 'order-analytics'" />
+    <AdminAudit v-else-if="activeTab === 'audit'" />
     <AdminUserList v-else-if="activeTab === 'users'" />
     <AdminSiteSettings v-else-if="activeTab === 'site'" />
     <AdminStorageSettings v-else-if="activeTab === 'storage'" />
@@ -1324,7 +1312,10 @@ onMounted(async () => {
 
     <section v-else-if="activeTab === 'orders'" class="surface-card admin-orders-panel">
       <div class="admin-orders-heading">
-        <h2 class="text-xl font-semibold text-ink-1">派单列表</h2>
+        <div>
+          <h2 class="text-xl font-semibold text-ink-1">派单列表</h2>
+          <p class="text-sm text-ink-3">共 {{ ordersOverview.total }} 单 · {{ ordersOverview.pendingReview }} 单待审核</p>
+        </div>
         <button v-if="isAdmin" class="btn-primary shrink-0 !px-5 !py-2" @click="openPublishModal">发布订单</button>
       </div>
       <!-- 搜索/筛选：订单号精确命中优先，其次标题/游戏/需求内容；状态与用户端同口径 -->
@@ -1542,9 +1533,9 @@ onMounted(async () => {
                 手续费 {{ formatPrice(item.fee_amount) }}（{{ Number(item.fee_rate) }}%）· 实际打款 {{ formatPrice(item.net_amount) }}
               </p>
               <!-- 收款二维码缩略图（点击在弹窗内放大） -->
-              <img
+              <SignedImage
                 v-if="item.qrcode_url"
-                :src="item.qrcode_url"
+                :raw-url="item.qrcode_url"
                 alt="收款二维码"
                 class="h-14 w-14 rounded-tile border border-line-1 object-cover"
                 loading="lazy"
@@ -2021,7 +2012,7 @@ onMounted(async () => {
               aria-label="放大查看收款二维码"
               @click="openWithdrawalQrcode(withdrawalDetail)"
             >
-              <img :src="withdrawalDetail.qrcode_url" alt="收款二维码" class="h-40 w-40 object-cover" loading="lazy" />
+              <SignedImage :raw-url="withdrawalDetail.qrcode_url" alt="收款二维码" class="h-40 w-40 object-cover" loading="lazy" />
             </button>
             <p v-else class="mt-2 text-sm text-ink-3">未上传二维码</p>
           </div>
@@ -2480,6 +2471,7 @@ onMounted(async () => {
           </div>
         </div>
       </div>
+    </div>
     </div>
   </div>
 </template>

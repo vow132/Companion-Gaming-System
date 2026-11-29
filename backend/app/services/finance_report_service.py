@@ -111,8 +111,9 @@ async def booster_monthly(db: AsyncSession, user_id: int, months: int = 6) -> li
                 period.label("p"),
                 func.sum(case((WalletTransaction.type == T.ORDER_INCOME, WalletTransaction.amount), else_=0)),
                 func.sum(case((WalletTransaction.type.in_(DEDUCTION_TYPES), func.abs(WalletTransaction.amount)), else_=0)),
-                func.sum(case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.abs(WalletTransaction.amount)), else_=0)),
+                func.sum(case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.coalesce(WithdrawalRequest.net_amount, func.abs(WalletTransaction.amount))), else_=0)),
             )
+            .outerjoin(WithdrawalRequest, WithdrawalRequest.id == WalletTransaction.withdrawal_id)
             .where(
                 WalletTransaction.wallet_id == wallet_id,
                 WalletTransaction.created_at >= start,
@@ -130,7 +131,7 @@ async def booster_monthly(db: AsyncSession, user_id: int, months: int = 6) -> li
             select(fee_period.label("p"), func.sum(PlatformIncome.amount))
             .where(
                 PlatformIncome.booster_id == user_id,
-                PlatformIncome.source == "SERVICE_FEE",
+                PlatformIncome.source.in_(("SERVICE_FEE", "AFTERSALE_FEE_REFUND")),
                 PlatformIncome.created_at >= start,
                 PlatformIncome.created_at < end,
             )
@@ -171,14 +172,15 @@ async def boosters_for_month(db: AsyncSession, month: str) -> list[dict]:
         case((WalletTransaction.type.in_(DEDUCTION_TYPES), func.abs(WalletTransaction.amount)), else_=0)
     )
     withdrawn = func.sum(
-        case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.abs(WalletTransaction.amount)), else_=0)
+        case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.coalesce(WithdrawalRequest.net_amount, func.abs(WalletTransaction.amount))), else_=0)
     )
     result = await db.execute(
         select(User.id, User.username, User.booster_level, income, deductions, withdrawn)
         .join(Wallet, Wallet.user_id == User.id)
         .join(WalletTransaction, WalletTransaction.wallet_id == Wallet.id)
+        .outerjoin(WithdrawalRequest, WithdrawalRequest.id == WalletTransaction.withdrawal_id)
         .where(
-            User.role == UserRole.BOOSTER,
+            (User.role == UserRole.BOOSTER) | User.id.in_(select(OrderClaim.booster_id)),
             WalletTransaction.created_at >= start,
             WalletTransaction.created_at < end,
         )
@@ -197,7 +199,7 @@ async def boosters_for_month(db: AsyncSession, month: str) -> list[dict]:
                 select(PlatformIncome.booster_id, func.sum(PlatformIncome.amount))
                 .where(
                     PlatformIncome.booster_id.in_(list(rows)),
-                    PlatformIncome.source == "SERVICE_FEE",
+                    PlatformIncome.source.in_(("SERVICE_FEE", "AFTERSALE_FEE_REFUND")),
                     PlatformIncome.created_at >= start,
                     PlatformIncome.created_at < end,
                 )
@@ -245,7 +247,8 @@ async def platform_summary(
     ).label("adjust_out")
     result = await db.execute(
         select(period.label("p"), *columns, adjust_in, adjust_out)
-        .where(WalletTransaction.created_at >= utc_start, WalletTransaction.created_at < utc_end)
+        .join(Wallet, Wallet.id == WalletTransaction.wallet_id).join(User, User.id == Wallet.user_id)
+        .where(User.role != UserRole.ADMIN, WalletTransaction.created_at >= utc_start, WalletTransaction.created_at < utc_end)
         .group_by("p")
     )
     by_period: dict[str, dict] = {}
@@ -324,7 +327,12 @@ def to_csv(rows: list[dict], headers: list[tuple[str, str]], totals: dict | None
     writer = csv.writer(buffer)
     writer.writerow([label for _key, label in headers])
     for row in rows:
-        writer.writerow([row.get(key, "") for key, _label in headers])
+        cells = [row.get(key, "") for key, _label in headers]
+        writer.writerow([
+            "'" + value if isinstance(value, str) and (
+                value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\n", "\r"))
+            ) else value for value in cells
+        ])
     if totals:
         writer.writerow(["合计"] + [totals.get(key, "") for key, _label in headers[1:]])
     return "﻿" + buffer.getvalue()

@@ -1,4 +1,5 @@
 <script setup>
+import SignedImage from '@/components/SignedImage.vue'
 /**
  * 管理端 · 入驻审核与打手管理（老板端，2026-11-29）。
  * - 审核老板提交的入驻申请：通过即升级为打手（BOOSTER），驳回需填写原因
@@ -111,7 +112,7 @@ onMounted(() => {
     <div v-else class="mt-4 space-y-3">
       <article v-for="item in applications" :key="item.user_id" class="catalog-card flex flex-wrap items-start gap-4">
         <a v-if="item.proof_url" :href="item.proof_url" target="_blank" rel="noopener" class="block h-20 w-20 shrink-0 overflow-hidden rounded-tile border border-line-1">
-          <img :src="item.proof_url" alt="证明截图" class="h-full w-full object-cover" />
+          <SignedImage :raw-url="item.proof_url" alt="证明截图" class="h-full w-full object-cover" />
         </a>
         <div class="min-w-0 flex-1">
           <p class="font-semibold text-ink-1">{{ item.username }} <span class="text-xs font-normal text-ink-3">#{{ item.user_id }} · {{ item.email }}</span></p>

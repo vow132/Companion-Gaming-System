@@ -508,7 +508,8 @@ class OrderCancellationMixin:
         await self._db.refresh(request)
         # 协商挂起期间暂停该单名额的到账倒计时，避免老板以为「申请取消中」
         # 单子还在走自动结算；对方同意/拒绝后再恢复。
-        await self.pause_order_settlement(order)
+        claim.settlement_paused = True
+        await self._db.flush()
         logger.info(
             "Order %s claim %s cancellation requested by %s",
             order.id,
@@ -581,7 +582,8 @@ class OrderCancellationMixin:
                     claim, order, "取消协商被拒绝，请重新提交结单"
                 )
             # 协商结束：恢复该单名额的到账倒计时。
-            await self.resume_order_settlement(order)
+            if claim is not None and order.status != OrderStatus.DISPUTED:
+                claim.settlement_paused = False
             await self._db.flush()
             await self._db.refresh(request)
             return request
@@ -595,7 +597,8 @@ class OrderCancellationMixin:
             request.decision_reason = "订单或接单名额状态已变化，申请已关闭"
             request.resolved_at = now
             # 协商已收口：恢复该单其余名额的到账倒计时。
-            await self.resume_order_settlement(order)
+            if claim is not None and order.status != OrderStatus.DISPUTED:
+                claim.settlement_paused = False
             await self._db.flush()
             await self._db.refresh(request)
             return request
@@ -668,16 +671,24 @@ class OrderCancellationMixin:
             order.claim_status = ClaimStatus.CLOSED
         else:
             order.claimed_count = max(int(order.claimed_count or 0) - 1, 0)
+            # The refunded slot no longer has funding. Only the other slots remain available.
+            order.max_claims -= 1
+            if order.booster_id == claim.booster_id:
+                order.booster_id = await self._db.scalar(select(OrderClaim.booster_id).where(
+                    OrderClaim.order_id == order.id, OrderClaim.id != claim.id,
+                    OrderClaim.status != ClaimLifecycleStatus.CANCELLED,
+                ).order_by(OrderClaim.id).limit(1))
             if order.deadline is not None:
                 deadline = order.deadline
                 if deadline.tzinfo is None:
                     deadline = deadline.replace(tzinfo=timezone.utc)
                 if deadline <= now:
                     order.claim_status = ClaimStatus.CLOSED
-            if order.claim_status == ClaimStatus.FULL:
+            if order.claim_status == ClaimStatus.FULL and order.claimed_count < order.max_claims:
                 order.claim_status = ClaimStatus.OPEN
             if order.status == OrderStatus.DELIVERED:
                 order.status = OrderStatus.LOCKED
+            await self._db.flush()
             remaining_result = await self._db.execute(
                 select(func.count(OrderClaim.id)).where(
                     OrderClaim.order_id == order.id,
@@ -687,7 +698,7 @@ class OrderCancellationMixin:
                 )
             )
             remaining_active = int(remaining_result.scalar() or 0)
-            if remaining_active == 0 and order.claim_status == ClaimStatus.CLOSED:
+            if remaining_active == 0 and (order.claim_status == ClaimStatus.CLOSED or order.claimed_count >= order.max_claims):
                 settled_result = await self._db.execute(
                     select(func.count(OrderClaim.id)).where(
                         OrderClaim.order_id == order.id,
@@ -704,13 +715,13 @@ class OrderCancellationMixin:
                     order.status = OrderStatus.CANCELLED
                     order.cancelled_at = order.cancelled_at or now
             elif order.status not in (OrderStatus.CANCELLED, OrderStatus.COMPLETED):
-                order.status = OrderStatus.LOCKED
+                order.status = OrderStatus.LOCKED if order.booster_id else OrderStatus.PENDING
 
         request.status = OrderCancelRequestStatus.APPROVED
         request.decision_reason = decision_note
         request.resolved_at = now
         # 名额已取消、协商收口：恢复该单其余名额的到账倒计时。
-        await self.resume_order_settlement(order)
+        claim.settlement_paused = False
         await self._db.flush()
         await self._db.refresh(request)
         await self._db.refresh(order)

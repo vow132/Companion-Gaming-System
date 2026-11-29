@@ -1,4 +1,6 @@
 <script setup>
+import { rawKeyFor } from '@/utils/signedImage'
+import SignedImage from '@/components/SignedImage.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -7,10 +9,10 @@ import { useAfterSalesStore } from '@/stores/afterSales'
 import { compressImageFile } from '@/utils/imageCompress'
 import { formatOrderPrice, formatPrice } from '@/utils/display'
 
-// 售后凭证规则：选填，最多 9 张，仅 JPG / PNG，单张 ≤10MB（超过 2MB 自动压缩）
+// 售后凭证规则：选填，最多 9 张，仅 JPG / PNG / WebP，单张 ≤10MB（超过 2MB 自动压缩）
 const MAX_FILES = 9
 const MAX_SIZE = 10 * 1024 * 1024
-const ACCEPT_TYPES = ['image/jpeg', 'image/png']
+const ACCEPT_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const REASON_MIN = 5
 const REASON_MAX = 500
 
@@ -31,6 +33,8 @@ const reason = ref('')
 const amount = ref('')
 // 已上传成功的凭证：逐张上传 /after-sale-images 拿 url 后入队，可删除
 const images = ref([])
+const candidates = ref([])
+const boosterId = ref(null)
 const uploading = ref(false)
 const uploadError = ref('')
 const submitting = ref(false)
@@ -38,7 +42,12 @@ const submitError = ref('')
 const submitted = ref(false)
 
 const reasonLen = computed(() => reason.value.length)
-const orderPrice = computed(() => Number(order.value?.price ?? 0))
+const orderPrice = computed(() => {
+  const unitCents = Math.round(Number(order.value?.price || 0) * 100)
+  const couponCents = Math.round(Number(order.value?.coupon_discount || 0) * 100)
+  const claims = Math.max(1, Number(order.value?.max_claims || 1))
+  return Math.max(0, unitCents - Math.round(couponCents / claims)) / 100
+})
 const amountValue = computed(() => Number(amount.value))
 const amountError = computed(() => {
   if (amount.value === '') return ''
@@ -46,7 +55,7 @@ const amountError = computed(() => {
     return '售后金额必须大于 0'
   }
   if (amountValue.value > orderPrice.value) {
-    return `售后金额不能超过订单派单价 ${formatPrice(orderPrice.value)}`
+    return `售后金额不能超过每个名额的实付金额 ${formatPrice(orderPrice.value)}`
   }
   return ''
 })
@@ -59,18 +68,24 @@ const canSubmit = computed(() =>
   && reasonLen.value <= REASON_MAX
   && amount.value !== ''
   && !amountError.value
+  && (candidates.value.length < 2 || boosterId.value != null)
 )
 
 async function loadOrder() {
   loadingOrder.value = true
   // 失败时 ordersStore.error 已写好，由 orderError 透出；表单内容保留不丢
-  await ordersStore.fetchOrder(orderId)
+  const result = await ordersStore.fetchOrder(orderId)
+  if (result.success && Number(result.data?.max_claims) > 1) {
+    const claims = await ordersStore.fetchClaims(orderId)
+    candidates.value = (claims.data || []).filter((claim) => claim.status === 'SETTLED')
+    if (candidates.value.length === 1) boosterId.value = candidates.value[0].booster_id
+  }
   loadingOrder.value = false
 }
 
 function validateFile(file) {
   if (!ACCEPT_TYPES.includes((file.type || '').toLowerCase())) {
-    return '仅支持 JPG / PNG 格式'
+    return '仅支持 JPG / PNG / WebP 格式'
   }
   if (file.size > MAX_SIZE) return '单张不能超过 10MB'
   if (file.size <= 0) return '文件为空'
@@ -144,7 +159,8 @@ async function handleSubmit() {
     const result = await afterSalesStore.createAfterSale(orderId, {
       reason: reason.value.trim(),
       amount: amountValue.value,
-      images: images.value.map((item) => item.url).filter(Boolean),
+      booster_id: boosterId.value ?? undefined,
+      images: images.value.map((item) => rawKeyFor(item.url) || item.url).filter(Boolean),
     })
     if (!result.success) {
       submitError.value = result.error || '提交失败，请稍后重试'
@@ -199,6 +215,13 @@ onMounted(loadOrder)
 
     <section v-if="!loadingOrder && !orderError" class="surface-card p-4 sm:p-6 lg:p-8">
       <div class="space-y-5">
+        <label v-if="candidates.length > 1" class="block">
+          <span class="label">涉及的打手</span>
+          <select v-model="boosterId" class="input" required>
+            <option :value="null" disabled>请选择接单打手</option>
+            <option v-for="claim in candidates" :key="claim.id" :value="claim.booster_id">{{ claim.booster_nickname || '打手' }}（#{{ claim.booster_id }}）</option>
+          </select>
+        </label>
         <!-- 售后原因：5-500 字，带计数，不足 5 字禁用提交 -->
         <div>
           <label class="label" for="after-sale-reason">售后原因（{{ REASON_MIN }}-{{ REASON_MAX }} 字）</label>
@@ -218,11 +241,11 @@ onMounted(loadOrder)
 
         <!-- 售后凭证：选填，JPG/PNG，最多 9 张，单张 ≤10MB -->
         <div>
-          <label class="label" for="after-sale-images">售后凭证（选填，JPG / PNG，最多 {{ MAX_FILES }} 张，单张 ≤10MB）</label>
+          <label class="label" for="after-sale-images">售后凭证（选填，JPG / PNG / WebP，最多 {{ MAX_FILES }} 张，单张 ≤10MB）</label>
           <input
             id="after-sale-images"
             type="file"
-            accept="image/jpeg,image/png"
+            accept="image/jpeg,image/png,image/webp"
             multiple
             class="block w-full text-sm text-ink-2 file:mr-3 file:rounded-full file:border-0 file:bg-surface-3 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-ink-1 hover:file:bg-[var(--surface-3-hover)]"
             :disabled="uploading || images.length >= MAX_FILES"
@@ -240,7 +263,7 @@ onMounted(loadOrder)
               :key="image.url || index"
               class="relative overflow-hidden rounded-tile border border-line-1 bg-surface-2"
             >
-              <img :src="image.url" :alt="image.name || `售后凭证 ${index + 1}`" class="h-20 w-full object-cover" />
+              <SignedImage :raw-url="image.url" :alt="image.name || `售后凭证 ${index + 1}`" class="h-20 w-full object-cover" />
               <button
                 type="button"
                 class="absolute right-1 top-1 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-xs text-white"
@@ -268,7 +291,7 @@ onMounted(loadOrder)
             placeholder="请输入期望的售后金额"
           />
           <p class="mt-2 text-xs leading-5 text-ink-2">
-            售后金额不能超过订单派单价 {{ formatPrice(orderPrice) }}；客服核实后按平台规则处理。
+            售后金额不能超过每个名额的实付金额 {{ formatPrice(orderPrice) }}；客服核实后按平台规则处理。
           </p>
           <p v-if="amountError" class="mt-2 text-xs text-danger">{{ amountError }}</p>
         </div>

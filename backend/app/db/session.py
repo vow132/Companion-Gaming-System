@@ -19,6 +19,8 @@ from app.core.post_commit import drain_registry, start_registry, stop_registry
 # Create async engine with connection pooling optimized for MySQL
 engine: AsyncEngine = create_async_engine(
     settings.DB_URL,
+    # Ledger and quota checks run after locking the order, user or wallet row.
+    isolation_level="READ COMMITTED",
     echo=settings.DEBUG,
     poolclass=AsyncAdaptedQueuePool,
     pool_size=settings.DB_POOL_SIZE,

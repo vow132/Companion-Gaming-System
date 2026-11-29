@@ -56,7 +56,8 @@ class OrderQueryMixin:
                 )
             ).scalar() is not None
             hall_visible = (
-                order.status in (OrderStatus.PENDING, OrderStatus.LOCKED)
+                user.role == UserRole.BOOSTER
+                and order.status in (OrderStatus.PENDING, OrderStatus.LOCKED)
                 and order.claim_status == ClaimStatus.OPEN
                 and not order.is_archived
                 # 指定单只对指定人开放大厅可见性；发布人/管理员/已有 claim

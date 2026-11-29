@@ -85,9 +85,9 @@ def calculate_order_income(
     commission_rate = resolve_service_fee_rate(
         fee_rate if fee_rate is not None else getattr(order, "service_fee_rate", None)
     )
-    return (
-        _to_decimal(order.price) * (Decimal("1") - commission_rate)
-    ).quantize(_CENT, rounding=ROUND_HALF_UP)
+    price = _to_decimal(order.price)
+    fee = (price * commission_rate).quantize(_CENT, rounding=ROUND_HALF_UP)
+    return price - fee
 
 
 class WalletService:
@@ -131,7 +131,7 @@ class WalletService:
             return wallet
         except IntegrityError:
             result = await self._db.execute(
-                select(Wallet).where(Wallet.user_id == user_id)
+                select(Wallet).where(Wallet.user_id == user_id).with_for_update()
             )
             wallet = result.scalar_one()
             return wallet
@@ -140,6 +140,7 @@ class WalletService:
         """Re-select the wallet row with FOR UPDATE inside the current transaction."""
         result = await self._db.execute(
             select(Wallet).where(Wallet.id == wallet_id).with_for_update()
+            .execution_options(populate_existing=True)
         )
         wallet = result.scalar_one()
         return wallet
@@ -264,6 +265,11 @@ class WalletService:
         balance_before = _to_decimal(wallet.available_balance)
         balance_after = balance_before + available_delta
 
+        if (balance_after < _ZERO
+                or wallet.frozen_balance + frozen_delta < _ZERO
+                or wallet.deposit_balance + deposit_delta < _ZERO):
+            raise HTTPException(400, "钱包余额不足，资金操作已取消")
+
         transaction = WalletTransaction(
             wallet_id=wallet.id,
             type=tx_type,
@@ -350,6 +356,7 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="冻结金额必须大于0",
             )
+        wallet = await self._lock_wallet(wallet.id)
         if _to_decimal(wallet.available_balance) < amount:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -380,6 +387,7 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="解冻金额必须大于0",
             )
+        wallet = await self._lock_wallet(wallet.id)
         if _to_decimal(wallet.frozen_balance) < amount:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -413,6 +421,7 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="打款金额必须大于0",
             )
+        wallet = await self._lock_wallet(wallet.id)
         if _to_decimal(wallet.frozen_balance) < amount:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -448,6 +457,7 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="调整金额不能为0",
             )
+        wallet = await self._lock_wallet(wallet.id)
         if amount < _ZERO:
             new_balance = _to_decimal(wallet.available_balance) + amount
             if new_balance < _ZERO:
@@ -486,6 +496,7 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="调整金额不能为0",
             )
+        wallet = await self._lock_wallet(wallet.id)
         if delta < _ZERO and _to_decimal(wallet.deposit_balance) + delta < _ZERO:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -529,7 +540,7 @@ class WalletService:
         result = await self._db.execute(
             select(RechargeOrder)
             .where(RechargeOrder.trade_no == trade_no)
-            .with_for_update()
+            .with_for_update().execution_options(populate_existing=True)
         )
         order = result.scalar_one_or_none()
         if order is None:
@@ -810,28 +821,16 @@ class WalletService:
     ) -> WalletTransaction | None:
         """托管解冻退回（发布人）：冻结余额扣减、可用余额回补。
 
-        实际解冻金额受当前冻结余额约束（防超释），不足时按可解冻
-        部分处理并记录 warning。
+        冻结余额不足时中止资金操作。
         """
         amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
         if amount <= _ZERO:
             return None
         locked = await self._lock_wallet(wallet.id)
         frozen = _to_decimal(locked.frozen_balance)
-        actual = min(amount, frozen)
-        if actual <= _ZERO:
-            logger.warning(
-                "Order %s escrow release skipped: publisher frozen balance is 0",
-                order_id,
-            )
-            return None
-        if actual < amount:
-            logger.warning(
-                "Order %s escrow release capped: requested %s but frozen %s",
-                order_id,
-                amount,
-                frozen,
-            )
+        if frozen < amount:
+            raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
+        actual = amount
         return await self._apply(
             wallet,
             tx_type=WalletTransactionType.ESCROW_RELEASE,
@@ -853,8 +852,7 @@ class WalletService:
         """订单打款（发布人侧）：从其托管冻结余额中支出该打手的结算金额。
 
         - 按 (order_id, booster_id, type=ORDER_PAYMENT) 幂等防重；
-        - 冻结不足时按现有冻结余额尽力扣减并 log warning，不阻断打手
-          入账（老板兜底）。
+        - 冻结不足时中止结算。
         """
         amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
         if amount <= _ZERO:
@@ -873,26 +871,9 @@ class WalletService:
         wallet = await self.get_or_create_wallet(order.user_id)
         locked = await self._lock_wallet(wallet.id)
         frozen = _to_decimal(locked.frozen_balance)
-        actual = min(amount, frozen)
-        if actual <= _ZERO:
-            logger.warning(
-                "Order %s payout %s for booster %s not deducted from escrow: "
-                "publisher frozen balance is 0 (boss bottom line)",
-                order.id,
-                amount,
-                booster_id,
-            )
-            return None
-        if actual < amount:
-            logger.warning(
-                "Order %s payout for booster %s capped: expected %s, frozen %s "
-                "(boss bottom line)",
-                order.id,
-                booster_id,
-                amount,
-                frozen,
-            )
-
+        if frozen < amount:
+            raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
+        actual = amount
         remark = f"订单 #{order.id} 打款给打手"
         if note:
             remark = f"{remark}：{note}"
@@ -935,8 +916,7 @@ class WalletService:
         - ``frozen_delta = -fee``：只减冻结余额。
 
         幂等键 ``(order_id, booster_id, type)`` 保证重复结算不会重复
-        扣减；冻结余额不足时按 ``min(fee, frozen)`` 扣减并 warning，
-        不阻断打手入账（老板兜底）。
+        扣减；冻结余额不足时中止结算。
         """
         amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
         if amount <= _ZERO:
@@ -955,26 +935,9 @@ class WalletService:
         wallet = await self.get_or_create_wallet(order.user_id)
         locked = await self._lock_wallet(wallet.id)
         frozen = _to_decimal(locked.frozen_balance)
-        actual = min(amount, frozen)
-        if actual <= _ZERO:
-            logger.warning(
-                "Order %s service fee %s for booster %s not deducted: "
-                "publisher frozen balance is 0",
-                order.id,
-                amount,
-                booster_id,
-            )
-            return None
-        if actual < amount:
-            logger.warning(
-                "Order %s service fee for booster %s capped: expected %s, "
-                "frozen %s",
-                order.id,
-                booster_id,
-                amount,
-                frozen,
-            )
-
+        if frozen < amount:
+            raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
+        actual = amount
         remark = f"订单 #{order.id} 服务费结转"
         if note:
             remark = f"{remark}：{note}"
@@ -1550,7 +1513,7 @@ class WalletService:
         result = await self._db.execute(
             select(WithdrawalRequest)
             .where(WithdrawalRequest.id == withdrawal_id)
-            .with_for_update()
+            .with_for_update().execution_options(populate_existing=True)
         )
         withdrawal = result.scalar_one_or_none()
         if withdrawal is None:
@@ -1607,7 +1570,7 @@ class WalletService:
         result = await self._db.execute(
             select(WithdrawalRequest)
             .where(WithdrawalRequest.id == withdrawal_id)
-            .with_for_update()
+            .with_for_update().execution_options(populate_existing=True)
         )
         withdrawal = result.scalar_one_or_none()
         if withdrawal is None:

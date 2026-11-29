@@ -360,8 +360,9 @@ async function saveBalance() {
     return
   }
   state.submitting = true
-  const result = await store.adjustBalance(state.user.id, amount, state.reason.trim())
+  const result = await store.confirmBalanceAdjustment(state.user.id, amount, state.reason.trim())
   state.submitting = false
+  if (result.cancelled) return
   if (result.success) {
     balanceModal.value = null
     flash('success', `余额已调整（${amount > 0 ? '+' : ''}${formatPrice(amount)}）`)

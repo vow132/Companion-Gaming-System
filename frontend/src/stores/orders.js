@@ -118,7 +118,8 @@ export const useOrdersStore = defineStore('orders', () => {
   function rememberOrderDetail(order) {
     const key = String(order?.id ?? '')
     if (!key) return
-    const next = { ...orderDetailCacheById.value, [key]: order }
+    const { game_account, game_password, ...summary } = order
+    const next = { ...orderDetailCacheById.value, [key]: summary }
     const keys = Object.keys(next)
     if (keys.length > ORDER_DETAIL_CACHE_LIMIT) {
       for (const staleKey of keys.slice(0, keys.length - ORDER_DETAIL_CACHE_LIMIT)) {

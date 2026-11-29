@@ -1,4 +1,5 @@
 <script setup>
+import { safeHtml } from '@/utils/safeHtml'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -20,7 +21,7 @@ import api from '@/utils/api'
 import { normalizeLogoutReason } from '@/utils/authReason'
 import { resetNewOrderChimeState } from '@/utils/newOrderChime'
 import { getUserRoleMeta } from '@/utils/order'
-import { restorePushSubscription, unsubscribeFromPush } from '@/services/push'
+import { restorePushSubscription } from '@/services/push'
 
 const route = useRoute()
 const router = useRouter()
@@ -438,8 +439,7 @@ async function handleLogout() {
   stopNotifPolling()
   knownNotifIds = null
   chatStore.disconnectWebSocket({ clearState: true })
-  await unsubscribeFromPush().catch(() => {})
-  authStore.logout()
+  await authStore.signOut().catch(() => {})
   router.push({ name: 'login' })
 }
 
@@ -741,7 +741,7 @@ onBeforeUnmount(() => {
       </div>
       <!-- 页脚最底部自定义 HTML：默认显示 ICP 备案号（后台「站点管理」可编辑） -->
       <div v-if="siteFooterHtml" class="shell-container">
-        <div class="footer-html border-t border-line-1 py-5 text-center text-xs leading-6 text-ink-3" v-html="siteFooterHtml"></div>
+        <div class="footer-html border-t border-line-1 py-5 text-center text-xs leading-6 text-ink-3" v-html="safeHtml(siteFooterHtml)"></div>
       </div>
     </footer>
 

@@ -3,6 +3,7 @@ Models package.
 Exports all SQLAlchemy ORM models for the application.
 """
 
+from app.models.admin_audit import AdminAuditLog as AdminAuditLog
 from app.models.base import Base, TimestampMixin
 from app.models.announcement import Announcement, AnnouncementFrequency, AnnouncementView
 from app.models.booster_service import BoosterService

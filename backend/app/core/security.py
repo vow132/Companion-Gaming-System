@@ -198,6 +198,7 @@ def create_refresh_token(
     expires_delta: timedelta | None = None,
     session_version: int = 0,
     session_id: str | None = None,
+    refresh_generation: int = 0,
 ) -> str:
     """
     Create a JWT refresh token.
@@ -222,6 +223,7 @@ def create_refresh_token(
         "exp": expire,
         "iat": datetime.now(timezone.utc),
         "type": "refresh",
+        "gen": refresh_generation,
         # 刷新令牌同样绑定版本号：否则改密码后旧 refresh 还能换出新的
         # access，密码改了等于没改。
         "ver": int(session_version or 0),

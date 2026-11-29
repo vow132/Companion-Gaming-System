@@ -95,6 +95,7 @@ class PayoutBatchSummaryResponse(BaseModel):
     item_count: int = Field(description="批次笔数")
     total_amount: Decimal = Field(description="批次总金额")
     status: WithdrawalPayoutBatchStatus = Field(description="批次状态：OPEN / CLOSED")
+    can_edit: bool = False
     created_by: int | None = Field(default=None, description="创建管理员ID")
     created_at: datetime = Field(description="创建时间")
     imported_at: datetime | None = Field(default=None, description="导入回执时间")

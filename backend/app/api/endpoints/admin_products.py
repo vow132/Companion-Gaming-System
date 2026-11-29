@@ -92,8 +92,7 @@ async def admin_list_products(
 async def admin_get_product(product_id: int, db: DatabaseSession, _: AdminUser) -> ProductDetail:
     service = get_product_service(db)
     product = await service.get_product(product_id, active_only=False)
-    detail = await service.product_detail(product, None, include_inactive_skus=True)
-    return await sign_urls_in_payload(db, detail)
+    return await service.product_detail(product, None, include_inactive_skus=True)
 
 
 @router.post("/products", response_model=ProductDetail, status_code=status.HTTP_201_CREATED)

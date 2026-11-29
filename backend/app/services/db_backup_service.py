@@ -132,6 +132,9 @@ def normalize_backup_prefix(value: str) -> str:
             "且必须以字母或数字开头"
         )
     parts = normalized.split("/")
+    if parts[0].lower() in {"site", "products", "games", "sounds", "orders", "deliveries",
+                            "chat", "withdrawals", "aftersales", "staging"}:
+        raise ValueError("备份目录不能使用媒体上传目录")
     if any(part in ("", ".", "..") for part in parts):
         raise ValueError("备份目录前缀不能包含空路径段或路径穿越")
     return "/".join(parts)
@@ -239,20 +242,13 @@ def _error_message(exc: BaseException) -> str:
 
 
 async def recover_stale_runs() -> int:
-    """应用启动时把所有仍 RUNNING 的记录改成 FAILED。
-
-    单 worker 部署下，启动时进程中不可能还有备份在跑，因此**不做时间阈值**
-    判断：任何遗留 RUNNING 都是上次进程异常退出留下的，必须立即收尾，否则
-    API 会一直显示「备份执行中」并挡住手动触发。该函数只在 main.py 的备份
-    调度任务启动时调用一次，不参与周期轮询。
-
-    返回本次修复的记录数。数据库不可用时让异常上抛，由调用方记录。
-    """
+    """只回收超过备份执行窗口的任务，保护其他 worker 正在执行的备份。"""
     async with _new_session() as session:
         rows = (
             (
                 await session.execute(
-                    select(DatabaseBackup).where(DatabaseBackup.status == STATUS_RUNNING)
+                    select(DatabaseBackup).where(DatabaseBackup.status == STATUS_RUNNING,
+                        DatabaseBackup.started_at <= _utc_now() - timedelta(hours=STALE_RUN_HOURS)).with_for_update()
                 )
             )
             .scalars()
@@ -292,7 +288,7 @@ async def _create_running_record(
 
 
 async def _mark_success(
-    record_id: int, *, object_key: str, size_bytes: int, started_at: datetime
+    record_id: int, *, object_key: str, config: storage_service.StorageConfig, size_bytes: int, started_at: datetime
 ) -> DatabaseBackup | None:
     finished_at = _utc_now()
     async with _new_session() as session:
@@ -302,6 +298,9 @@ async def _mark_success(
             return None
         record.status = STATUS_SUCCESS
         record.object_key = object_key
+        record.storage_bucket = config.bucket
+        record.storage_region = config.region
+        record.dedicated_storage = True
         record.size_bytes = size_bytes
         record.error_message = None
         record.finished_at = finished_at
@@ -360,7 +359,7 @@ async def _load_config_snapshot() -> tuple[str, bool, int]:
 async def _load_cos_config() -> storage_service.StorageConfig | None:
     """用独立短会话读取显式 COS 配置（不跟随当前 storage_mode）。"""
     async with _new_session() as session:
-        return await storage_service.get_cos_config(session)
+        return await storage_service.get_backup_config(session)
 
 
 # =============================================================================
@@ -621,18 +620,25 @@ async def _cleanup_success_backups(
     async with _new_session() as session:
         rows = (
             await session.execute(
-                select(DatabaseBackup.id, DatabaseBackup.object_key)
+                select(DatabaseBackup)
                 .where(DatabaseBackup.status == STATUS_SUCCESS)
                 .order_by(DatabaseBackup.started_at.desc(), DatabaseBackup.id.desc())
                 .offset(retention_count)
             )
         ).all()
-        extra = [(int(row.id), row.object_key) for row in rows]
+        extra = []
+        for (row,) in rows:
+            if row.dedicated_storage and row.storage_bucket == cos_config.bucket and row.storage_region == cos_config.region:
+                config = cos_config
+            else:
+                config = await storage_service.get_backup_config(session, row)
+            if config:
+                extra.append((row.id, row.object_key, config))
     if not extra:
         return
 
     deleted_ids: list[int] = []
-    for record_id, object_key in extra:
+    for record_id, object_key, stored_config in extra:
         if not object_key:
             logger.warning(
                 "Skip deleting backup record %s: SUCCESS row has no object_key",
@@ -640,7 +646,7 @@ async def _cleanup_success_backups(
             )
             continue
         try:
-            await storage_service.delete_for_config(object_key, cos_config)
+            await storage_service.delete_for_config(object_key, stored_config)
         except Exception:  # noqa: BLE001 - 单个对象失败保留记录待下轮重试
             logger.warning(
                 "Delete old backup object failed key=%s", object_key, exc_info=True
@@ -727,6 +733,11 @@ async def run_if_due() -> DatabaseBackup | None:
         if setting is None:
             return None
 
+        active = await session.scalar(select(DatabaseBackup.id).where(
+            DatabaseBackup.status == STATUS_RUNNING,
+            DatabaseBackup.started_at > _utc_now() - timedelta(hours=STALE_RUN_HOURS)).limit(1))
+        if active is not None:
+            return None
         requested_at = setting.db_backup_requested_at
         if requested_at is not None:
             # 消费前再检查一次：避免另一条手动触发刚启动时把请求吞掉。
@@ -793,7 +804,7 @@ async def run_backup(
             cos_config = await _load_cos_config()
             if cos_config is None:
                 raise BackupError(
-                    "请先在对象存储中配置可用的腾讯云 COS（桶、地域、密钥）"
+                    "请配置独立的私有备份 COS 桶和 BACKUP_COS 凭据"
                 )
 
             fd, tmp_name = tempfile.mkstemp(prefix="db-backup-", suffix=".sql.gz")
@@ -837,6 +848,7 @@ async def run_backup(
             record = await _mark_success(
                 record_id,
                 object_key=object_key,
+                config=cos_config,
                 size_bytes=size_bytes,
                 started_at=started_at,
             )

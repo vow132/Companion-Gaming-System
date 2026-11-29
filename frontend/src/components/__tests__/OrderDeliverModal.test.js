@@ -9,6 +9,8 @@ const storeMocks = vi.hoisted(() => ({
   deliverOrder: vi.fn(),
 }))
 
+vi.mock('@/utils/api', () => ({ default: { post: vi.fn() } }))
+
 vi.mock('@/stores/orders', () => ({
   useOrdersStore: () => storeMocks,
 }))

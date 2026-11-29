@@ -18,7 +18,7 @@
 import { computed, ref, watch } from 'vue'
 
 import {
-  hasSignedUrlCacheEntry,
+  rawKeyFor,
   handleImageError,
   isSignedCosUrl,
   resolveImageUrl,
@@ -57,7 +57,8 @@ const canResign = computed(() => {
   const url = currentUrl.value
   if (!url) return false
   if (isSignedCosUrl(url)) return true
-  return Boolean(hasSignedUrlCacheEntry(url))
+  const key = rawKeyFor(url)
+  return Boolean(key && !/^\/uploads\/(?:site|games|products|sounds)\//.test(key))
 })
 
 async function onError() {
@@ -65,10 +66,11 @@ async function onError() {
   if (retried.value) return
   retried.value = true
   if (!canResign.value) return
-  const renewed = await handleImageError(currentUrl.value)
+  const previous = currentUrl.value
+  const renewed = await handleImageError(previous)
   // handleImageError 成功时已同步写入缓存（含缺 q-sign-time 的保守 TTL）；
   // 这里只要把 src 换掉即可，失败（null）则保持原图不重试。
-  if (renewed) currentUrl.value = renewed
+  if (renewed && currentUrl.value === previous) currentUrl.value = renewed
 }
 </script>
 

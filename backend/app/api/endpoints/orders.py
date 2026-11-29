@@ -57,6 +57,7 @@ from app.schemas.order import (
     OrderCreate,
     OrderDeliverRequest,
     OrderListResponse,
+    OrderDetailResponse,
     OrderResponse,
     OrderUpdate,
     ClaimControlRequest,
@@ -72,6 +73,7 @@ from app.services.blacklist_service import (
     blacklisted_publisher_ids,
 )
 from app.services.credit_service import get_credit_service
+from app.services.order_attachments import lock_order_for_attachment, remove_unreferenced_attachment
 from app.services.file_service import save_image_bytes, validate_image_upload
 from app.services.order_service import (
     ACCEPT_DESIGNATED_OTHER_DETAIL,
@@ -403,7 +405,7 @@ async def _enrich_order_response(db, response: OrderResponse, order, viewer: Use
     await attach_designated_booster_briefs(db, [response])
     # COS 模式下把附件/交付附件的 /uploads 路径改写成 7 天预签名 URL。
     # 与 brief 回填同一个收尾位置，保证每个响应路径只有一处改写钩子。
-    return await sign_urls_in_payload(db, response)
+    return await sign_urls_in_payload(db, response, viewer)
 
 
 async def _enrich_order_responses(
@@ -459,7 +461,7 @@ async def _enrich_order_responses(
     await attach_designated_booster_briefs(db, responses)
     # COS 模式：整页所有附件/交付附件统一改写为预签名 URL（一次批量签名，
     # 与上面的 brief 回填同一收尾位置，列表路径只有这一处钩子）。
-    return await sign_urls_in_payload(db, responses)
+    return await sign_urls_in_payload(db, responses, viewer)
 
 
 @router.post(
@@ -581,7 +583,7 @@ async def create_order(
 
     response = OrderResponse.model_validate(order)
     await attach_designated_booster_briefs(db, [response])
-    return await sign_urls_in_payload(db, response)
+    return await sign_urls_in_payload(db, response, current_user)
 
 
 @router.get(
@@ -657,7 +659,7 @@ async def list_orders(
     # 严格桶覆盖「slim 或 page_size>=100 且不是我的派单」：脚本即使去掉
     # slim 参数、保留 100 条批量抓取，也仍然被同一额度卡住。
     if current_user.role != UserRole.ADMIN:
-        if not mine_published and (slim or page_size >= 100):
+        if not mine_published:
             scope, rate = "orders_hall_list", _HALL_SLIM_LIST_RATE
         else:
             scope, rate = "orders_list", _ORDERS_LIST_RATE
@@ -945,11 +947,7 @@ async def upload_order_attachment(
     attachment: UploadFile = File(...),
 ) -> OrderAttachment:
     """Upload one validated image after the order has been created."""
-    order = await get_order_service(db).get_order_by_id(order_id, current_user)
-    if current_user.role not in (UserRole.ADMIN, UserRole.USER) or (
-        current_user.role != UserRole.ADMIN and order.user_id != current_user.id
-    ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权修改此订单附件")
+    order = await lock_order_for_attachment(db, order_id, current_user)
     attachments = _attachment_items(order)
     if len(attachments) >= 5:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="订单最多上传5张图片")
@@ -981,25 +979,16 @@ async def delete_order_attachment(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> OrderResponse:
-    order = await get_order_service(db).get_order_by_id(order_id, current_user)
-    if current_user.role not in (UserRole.ADMIN, UserRole.USER) or (
-        current_user.role != UserRole.ADMIN and order.user_id != current_user.id
-    ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权修改此订单附件")
+    order = await lock_order_for_attachment(db, order_id, current_user)
     attachments = _attachment_items(order)
     if attachment_index < 0 or attachment_index >= len(attachments):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="附件索引越界")
     item = attachments.pop(attachment_index)
-    relative = item.url.removeprefix("/uploads/")
-    upload_root = Path(settings.UPLOAD_DIR).resolve()
-    file_path = (upload_root / relative).resolve()
-    if upload_root.resolve() not in file_path.parents:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="附件路径无效")
-    file_path.unlink(missing_ok=True)
     order.attachments = [entry.model_dump() for entry in attachments]
     await db.flush()
     await db.refresh(order)
-    return OrderResponse.model_validate(order)
+    await run_after_commit(lambda: remove_unreferenced_attachment(item.url))
+    return await _enrich_order_response(db, _serialize_order(order, current_user), order, current_user)
 
 
 @router.post(
@@ -1135,11 +1124,12 @@ async def list_my_claims(
 
     order_service = get_order_service(db)
     resolved_claim_status, cancel_pending_only, after_sale_only = (
-        _resolve_claim_status_filter(status_filter)
+        _resolve_claim_status_filter(None if (status_filter or "").upper() == "DISPUTED" else status_filter)
     )
     items, total = await order_service.list_my_claims(
         current_user.id,
         status_filter=resolved_claim_status,
+        disputed_only=(status_filter or "").upper() == "DISPUTED",
         page=page,
         page_size=page_size,
         q=q,
@@ -1156,12 +1146,12 @@ async def list_my_claims(
         pages=pages,
     )
     # COS 模式：报名列表里的订单缩略图与交付截图统一改写为预签名 URL。
-    return await sign_urls_in_payload(db, response)
+    return await sign_urls_in_payload(db, response, current_user)
 
 
 @router.get(
     "/{order_id}",
-    response_model=OrderResponse,
+    response_model=OrderDetailResponse,
     summary="获取订单详情",
     description="根据订单ID获取订单详细信息",
 )
@@ -1180,6 +1170,8 @@ async def get_order(
     """
     order_service = get_order_service(db)
 
+    if current_user.role != UserRole.ADMIN:
+        await enforce_user_limit(current_user.id, "orders_detail", 10, 2, code="orders_rate_limited")
     order = await order_service.get_order_by_id(order_id, current_user)
 
     response = _serialize_order(order, current_user)
@@ -1188,7 +1180,15 @@ async def get_order(
     # 只在详情接口查询设置，列表接口保持默认 False（避免每页多一次单行查询）。
     setting = await get_or_create_site_setting(db)
     response.accept_captcha_required = bool(setting.accept_captcha_enabled)
-    return response
+    detail = OrderDetailResponse(**response.model_dump())
+    if (current_user.role == UserRole.BOOSTER and response.my_claim is not None
+            and response.my_claim.status in (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
+            and order.status in (OrderStatus.LOCKED, OrderStatus.DELIVERED, OrderStatus.PENDING)):
+        from app.core.security import decrypt_text
+
+        detail.game_account = order.game_account
+        detail.game_password = decrypt_text(order.game_password)
+    return detail
 
 
 @router.get(
@@ -1232,7 +1232,7 @@ async def list_order_claims(
         total=len(claims),
     )
     # COS 模式：报名名单里的交付截图统一改写为预签名 URL。
-    return await sign_urls_in_payload(db, response)
+    return await sign_urls_in_payload(db, response, current_user)
 
 
 @router.put(
@@ -1285,9 +1285,23 @@ async def review_order_claim(
             link=f"/orders/{order_id}",
             ref_id=order_id,
         )
+    else:
+        settled = claim.get("status") == ClaimLifecycleStatus.SETTLED
+        if settled:
+            await get_credit_service(db).recalculate(claim["booster_id"])
+        await notify_user(
+            db, user_id=claim["booster_id"], type=NotificationType.ORDER_CONFIRMED,
+            title="订单交付已通过", content="款项已结算" if settled else "已进入结算倒计时",
+            link=f"/orders/{order_id}", ref_id=order_id,
+        )
+    reviewed_order = await db.get(Order, order_id)
+    await broadcast_order_state_changed(
+        order_id=order_id, status=reviewed_order.status,
+        claim_status=reviewed_order.claim_status, claimed_count=reviewed_order.claimed_count,
+    )
     response = OrderClaimItem.model_validate(claim)
     # COS 模式：审核回显里的交付截图统一改写为预签名 URL。
-    return await sign_urls_in_payload(db, response)
+    return await sign_urls_in_payload(db, response, current_user)
 
 
 @router.put(
@@ -1407,7 +1421,8 @@ async def accept_order(
         claimed_count=order.claimed_count,
     )
 
-    return OrderResponse.model_validate(order)
+    order = await order_service.get_order_by_id(order.id, current_user)
+    return await _enrich_order_response(db, _serialize_order(order, current_user), order, current_user)
 
 
 @router.put(
@@ -1881,24 +1896,8 @@ async def dispute_order(
         claimed_count=order.claimed_count,
     )
 
-    return OrderResponse.model_validate(order)
-
-
-@router.put(
-    "/{order_id}/pay",
-    response_model=OrderResponse,
-    summary="确认支付",
-    description="模拟支付订单",
-)
-async def pay_order(
-    order_id: int,
-    current_user: CurrentUser,
-    db: DatabaseSession,
-) -> OrderResponse:
-    """Simulate payment for an order. Only order owner can pay."""
-    order_service = get_order_service(db)
-    order = await order_service.pay_order(order_id, current_user)
-    return OrderResponse.model_validate(order)
+    order = await order_service.get_order_by_id(order.id, current_user)
+    return await _enrich_order_response(db, _serialize_order(order, current_user), order, current_user)
 
 
 @router.put(

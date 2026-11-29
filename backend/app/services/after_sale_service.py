@@ -39,7 +39,7 @@ from sqlalchemy.orm import aliased
 
 from app.core.security import escape_like
 from app.models.notification import NotificationType
-from app.models.order import Order, OrderStatus
+from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.order_after_sale import AfterSaleStatus, OrderAfterSale
 from app.models.user import User, UserRole
 from app.models.wallet import WalletTransaction, WalletTransactionType
@@ -431,6 +431,7 @@ async def create_after_sale(
     reason: str,
     amount: Decimal,
     images: list[str] | None,
+    booster_id: int | None = None,
 ) -> OrderAfterSale:
     """老板对已完成/已取消订单发起售后申请。
 
@@ -447,11 +448,18 @@ async def create_after_sale(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="仅已完成或已取消的订单可以申请售后",
         )
-    if order.booster_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="该订单没有接单打手，无法申请售后",
-        )
+    claims = (await db.execute(select(OrderClaim.booster_id, OrderClaim.status).where(
+        OrderClaim.order_id == order.id,
+    ))).all()
+    eligible = {uid for uid, claim_status in claims if claim_status == ClaimLifecycleStatus.SETTLED
+                or order.status == OrderStatus.CANCELLED}
+    if not claims and order.booster_id is not None:
+        eligible.add(order.booster_id)
+    if booster_id is None and len(eligible) == 1:
+        booster_id = next(iter(eligible))
+    if booster_id not in eligible:
+        raise HTTPException(400, "请选择此订单对应名额的接单打手" if eligible else "该订单没有可申请售后的接单打手")
+    await db.execute(select(User.id).where(User.id == booster_id).with_for_update())
 
     reason_text = (reason or "").strip()
     if len(reason_text) < 5:
@@ -474,7 +482,10 @@ async def create_after_sale(
     # 的部分不能经售后退成老板可提现的现金（多名额订单按名额平均分摊优惠）。
     coupon_discount = _to_decimal(getattr(order, "coupon_discount", None) or 0)
     if coupon_discount > _ZERO:
-        share = (coupon_discount / max(int(order.max_claims or 1), 1)).quantize(_CENT, rounding=ROUND_HALF_UP)
+        from app.services.marketing_service import _subsidy_ledger
+        _, _, gross = await _subsidy_ledger(db, order.id)
+        slots = max(int(gross / order.price), 1) if gross else max(int(order.max_claims or 1), 1)
+        share = (coupon_discount / slots).quantize(_CENT, rounding=ROUND_HALF_UP)
         paid_cap = max(_to_decimal(order.price) - share, _ZERO)
         if amount_value > paid_cap:
             raise HTTPException(
@@ -487,6 +498,7 @@ async def create_after_sale(
         select(OrderAfterSale.id)
         .where(
             OrderAfterSale.order_id == order.id,
+            OrderAfterSale.booster_id == booster_id,
             OrderAfterSale.status == AfterSaleStatus.PENDING,
         )
         .with_for_update()
@@ -504,6 +516,7 @@ async def create_after_sale(
         select(OrderAfterSale.id)
         .where(
             OrderAfterSale.order_id == order.id,
+            OrderAfterSale.booster_id == booster_id,
             OrderAfterSale.status == AfterSaleStatus.APPROVED,
         )
         .limit(1)
@@ -517,7 +530,7 @@ async def create_after_sale(
     after_sale = OrderAfterSale(
         order_id=order.id,
         requester_id=requester.id,
-        booster_id=order.booster_id,
+        booster_id=booster_id,
         reason=reason_text[:500],
         images=image_urls,
         amount=amount_value,
@@ -738,6 +751,7 @@ async def review_after_sale(
             select(OrderAfterSale.id)
             .where(
                 OrderAfterSale.order_id == after_sale.order_id,
+                OrderAfterSale.booster_id == after_sale.booster_id,
                 OrderAfterSale.status == AfterSaleStatus.APPROVED,
                 OrderAfterSale.id != after_sale.id,
             )
@@ -1160,6 +1174,7 @@ async def accept_after_sale_as_booster(
         select(OrderAfterSale.id)
         .where(
             OrderAfterSale.order_id == after_sale.order_id,
+            OrderAfterSale.booster_id == after_sale.booster_id,
             OrderAfterSale.status == AfterSaleStatus.APPROVED,
             OrderAfterSale.id != after_sale.id,
         )

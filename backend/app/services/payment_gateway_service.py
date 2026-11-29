@@ -50,6 +50,12 @@ def _parse_https_url(raw: str, *, field: str) -> urlparse:
         raise GatewayAddressError(f"{field}不能为空")
 
     parsed = urlparse(text)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise GatewayAddressError(f"{field}端口无效") from exc
+    if not parsed.hostname or port == 0:
+        raise GatewayAddressError(f"{field}主机或端口无效")
     if parsed.scheme != "https":
         raise GatewayAddressError(f"{field}必须以 https:// 开头")
     if not parsed.netloc:

@@ -997,6 +997,10 @@ async def test_export_batch_xls_layout(
         headers=auth_header(admin_user),
     )
     assert resp.status_code == 200, resp.text
+    exported = await _batch_detail(client, admin_user, batch_id)
+    assert exported["can_edit"] is False
+    disband = await client.delete(f"/admin/withdrawals/payout-batches/{batch_id}", headers=auth_header(admin_user))
+    assert disband.status_code == 409
     assert "application/vnd.ms-excel" in resp.headers["content-type"]
     disposition = resp.headers["content-disposition"]
     assert "attachment" in disposition, disposition
@@ -1398,11 +1402,14 @@ async def test_import_receipt_is_idempotent(
     assert await _admin_withdrawal(client, admin_user, a["id"]) == a_row
     assert await _admin_withdrawal(client, admin_user, b["id"]) == b_row
 
-    # 批次仍是 CLOSED，重复导入覆盖快照为 0/0
+    # 重复导入保留批次全量回执统计
     detail = await _batch_detail(client, admin_user, batch_id)
     assert detail["status"] == "CLOSED"
     assert detail["imported_by"] == admin_id
     assert detail["reference_no"] == "20260101990002"
+    assert detail["success_count"] == detail["fail_count"] == 1
+    assert Decimal(str(detail["success_amount"])) == 40
+    assert Decimal(str(detail["fail_amount"])) == 60
 
 
 # =============================================================================

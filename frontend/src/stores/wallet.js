@@ -411,24 +411,6 @@ export const useWalletStore = defineStore('wallet', () => {
     }
   }
 
-  async function adjustWallet(userId, amount, reason) {
-    submitting.value = true
-    error.value = null
-
-    try {
-      const response = await api.post(`/admin/wallets/${userId}/adjust`, {
-        amount: toNumber(amount),
-        reason,
-      })
-      return { success: true, data: response.data }
-    } catch (err) {
-      error.value = err.message
-      return { success: false, error: err.message }
-    } finally {
-      submitting.value = false
-    }
-  }
-
   async function assignOrder(orderId, boosterId, reason = '') {
     submitting.value = true
     error.value = null
@@ -813,7 +795,6 @@ export const useWalletStore = defineStore('wallet', () => {
     fetchSelectableWithdrawals,
     reviewWithdrawal,
     markPaid,
-    adjustWallet,
     assignOrder,
     fetchRechargeConfig,
     createRecharge,

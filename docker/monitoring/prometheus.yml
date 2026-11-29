@@ -12,6 +12,9 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["backend:8000"]
+  - job_name: restore_drill
+    static_configs:
+      - targets: ["restore-drill:9101"]
 
 # 需要告警推送（邮件 / 企业微信 / 钉钉 webhook）时，加一个 alertmanager 服务并
 # 在这里配置 alerting.alertmanagers；规则本身已在 alerts.yml 中定义。

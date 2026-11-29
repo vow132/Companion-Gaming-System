@@ -237,15 +237,15 @@ async def verify(
     ).one_or_none()
     if row is None:
         raise _invalid()
-    if not await _reserve_attempt(row.id):
-        raise _invalid("验证码错误次数过多，请重新获取")
     if not (code.isdigit() and len(code) == 6) or not hmac.compare_digest(
         _digest(email, purpose, code), row.code_hash
     ):
+        if not await _reserve_attempt(row.id):
+            raise _invalid("验证码错误次数过多，请重新获取")
         raise _invalid()
     consumed = await db.execute(
         update(EmailCode)
-        .where(EmailCode.id == row.id, EmailCode.consumed_at.is_(None))
+        .where(EmailCode.id == row.id, EmailCode.consumed_at.is_(None), EmailCode.attempts < MAX_ATTEMPTS)
         .values(consumed_at=_now())
     )
     if consumed.rowcount != 1:  # 并发的另一个请求刚用掉

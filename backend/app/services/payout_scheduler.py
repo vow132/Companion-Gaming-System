@@ -285,14 +285,14 @@ async def _scan_due_payouts_page(
                 # database state before settling.
                 locked_order = (
                     await db.execute(
-                        select(Order).where(Order.id == order.id).with_for_update()
+                        select(Order).where(Order.id == order.id).with_for_update().execution_options(populate_existing=True)
                     )
                 ).scalar_one_or_none()
                 locked_claim = (
                     await db.execute(
                         select(OrderClaim)
                         .where(OrderClaim.id == claim.id)
-                        .with_for_update()
+                        .with_for_update().execution_options(populate_existing=True)
                     )
                 ).scalar_one_or_none()
                 if locked_order is None or locked_claim is None:

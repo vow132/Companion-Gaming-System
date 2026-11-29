@@ -35,6 +35,7 @@ SHORT_SESSION_HOURS = 24
 # code + message 下发，避免把后台处置细节原样暴露给客户端。
 _SESSION_REASON_DETAILS: dict[str, tuple[str, str]] = {
     "password_changed": ("password_changed", "密码已修改，请重新登录"),
+    "role_changed": ("role_changed", "账号角色已调整，请重新登录"),
     "admin_reset": ("admin_reset", "账号密码已被管理员重置，请重新登录"),
     "disabled": ("disabled", "账号已被停用，请联系管理员"),
     "device_limit": ("device_limit", "账号已在其他设备登录，当前设备已下线"),
@@ -185,6 +186,7 @@ async def start_session(
         # 同一浏览器重复登录：复用行、换新 sid（旧令牌立即失效），
         # 登录时间刷新为最新，不额外占用设备名额。
         session.sid = sid
+        session.refresh_generation = 0
         session.created_at = now
         session.last_seen_at = now
         session.expires_at = expires_at
@@ -238,18 +240,19 @@ async def start_session(
     return session, revoked_sids
 
 
-async def get_valid_session(db, sid: str | None, user_id: int) -> UserSession | None:
+async def get_valid_session(db, sid: str | None, user_id: int, *, lock: bool = False) -> UserSession | None:
     """取仍然有效的会话（未吊销、未过期）。"""
     if not sid:
         return None
-    result = await db.execute(
-        select(UserSession).where(
-            UserSession.sid == sid,
-            UserSession.user_id == user_id,
-            UserSession.revoked_at.is_(None),
-            UserSession.expires_at > _now(),
-        )
+    stmt = select(UserSession).where(
+        UserSession.sid == sid,
+        UserSession.user_id == user_id,
+        UserSession.revoked_at.is_(None),
+        UserSession.expires_at > _now(),
     )
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(stmt)
     return result.scalar_one_or_none()
 
 

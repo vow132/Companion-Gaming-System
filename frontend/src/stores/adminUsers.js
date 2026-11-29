@@ -42,7 +42,19 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
   async function fetchBulkPreview() { try { const r = await api.get('/admin/users/bulk-publish-permission/preview'); return { success: true, data: r.data } } catch (e) { return fail(e) } }
   // POST /admin/users/bulk-publish-permission —— { scope:'selected'|'all_non_admin', user_ids?, can_publish }
   async function bulkPublishPermission(payload) { try { const r = await api.post('/admin/users/bulk-publish-permission', payload); return { success: true, data: r.data } } catch (e) { return fail(e) } }
-  async function adjustBalance(id, amount, reason) { try { const r = await api.post(`/admin/users/${id}/adjust-balance`, { amount: Number(amount), reason }); return { success: true, data: r.data } } catch (e) { return fail(e) } }
+  async function confirmBalanceAdjustment(id, amount, reason) {
+    const preview = await getUser(id)
+    if (!preview.success) return preview
+    const available = Number(preview.data.wallet.available)
+    const projected = (Math.round(available * 100) + Math.round(amount * 100)) / 100
+    if (projected < 0) return { success: false, error: '本次扣减超过用户可用余额' }
+    const prompt = `确认调整 ${preview.data.username}（#${id}）的钱包？\n可用余额 ¥${available.toFixed(2)} → 预计 ¥${projected.toFixed(2)}\n原因：${reason}`
+    if (!window.confirm(prompt)) return { success: false, cancelled: true }
+    try {
+      const { data } = await api.post(`/admin/users/${id}/adjust-balance`, { amount, reason })
+      return { success: true, data }
+    } catch (e) { return fail(e) }
+  }
   async function adjustDeposit(id, delta, remark) { try { const r = await api.post(`/admin/users/${id}/adjust-deposit`, { delta: Number(delta), remark }); return { success: true, data: r.data } } catch (e) { return fail(e) } }
   async function fetchUserTransactions(id, page = 1) {
     try {
@@ -63,5 +75,5 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
   }
   function replace(user) { const index = users.value.findIndex((item) => item.id === user?.id); if (index >= 0) users.value.splice(index, 1, user) }
   function fail(e) { return { success: false, error: e.message || '操作失败' } }
-  return { users, pagination, loading, error, fetchUsers, getUser, updateUser, resetPassword, setStatus, setRestrictions, fetchBulkPreview, bulkPublishPermission, adjustBalance, adjustDeposit, fetchUserTransactions, fetchUserOrders }
+  return { users, pagination, loading, error, fetchUsers, getUser, updateUser, resetPassword, setStatus, setRestrictions, fetchBulkPreview, bulkPublishPermission, confirmBalanceAdjustment, adjustDeposit, fetchUserTransactions, fetchUserOrders }
 })

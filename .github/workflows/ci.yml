@@ -226,6 +226,8 @@ jobs:
               pull_policy: never
             frontend:
               pull_policy: never
+              environment:
+                SMTP_INTERNAL_RELAY: mailpit:1025
             mailpit:
               image: axllent/mailpit:v1.21
               ports:

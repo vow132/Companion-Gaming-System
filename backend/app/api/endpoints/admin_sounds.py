@@ -27,7 +27,6 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
 from app.api.deps import DatabaseSession, get_current_admin
-from app.core.config import settings
 from app.core.post_commit import run_after_commit
 from app.models.user import User
 from app.schemas.notification_sound import (
@@ -37,6 +36,7 @@ from app.schemas.notification_sound import (
     NotificationSoundsUpdate,
     normalize_sounds,
 )
+from app.services import storage_service
 from app.services.site_setting_service import get_notification_sounds, get_or_create_site_setting
 from app.services.connection_manager import get_connection_manager
 
@@ -55,26 +55,6 @@ _AUDIO_TYPES: dict[str, set[str]] = {
 _SUFFIX_BY_TYPE = {"audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav"}
 
 
-async def _persist_audio(data: bytes, key: str, content_type: str, db) -> str:
-    """把音频字节写入当前存储后端并返回站内相对 URL。
-
-    有意保留的本地兜底：storage_service 由并行改动引入（COS 上传/本地磁盘
-    分流都在其中），若该模块尚未落地（ImportError）或还没有 ``save_bytes``
-    （AttributeError），这里直接写 ``UPLOAD_DIR/key``，保证提示音功能不被
-    存储层进度阻塞。存储层就绪后 ``save_bytes`` 会自动接管：COS 模式下对象
-    上传到桶里，``/uploads/`` 回源中间件仍按同一 URL 读取。
-    """
-    try:
-        from app.services import storage_service  # 由存储层改动提供
-
-        await storage_service.save_bytes(data, key, content_type, db)
-    except (ImportError, AttributeError):
-        target = Path(settings.UPLOAD_DIR) / key
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-    return "/uploads/" + key
-
-
 async def _broadcast_sounds_changed() -> None:
     """事务提交后通知在线客户端重拉公开站点设置（事件本身不带数据）。"""
     connection_manager = get_connection_manager()
@@ -90,10 +70,24 @@ async def _save_sounds(db, admin: User, sounds: dict) -> dict:
     """整份替换 JSON 列并 flush/refresh，返回归一化后的四槽位配置。"""
     setting = await get_or_create_site_setting(db)
     # JSON 列必须整对象赋值（原地修改不会被变更追踪），这里拿到的已经是新 dict
+    previous = normalize_sounds(setting.notification_sounds)
+    live_urls = {slot.get("url") for slot in sounds.values()}
+    stale = {slot["url"] for slot in previous.values() if slot["url"] and slot["url"] not in live_urls}
     setting.notification_sounds = sounds
     setting.updated_by = admin.id
     await db.flush()
     await db.refresh(setting)
+    if stale:
+        async def clean_replaced_audio():
+            from app.db.session import async_session_factory
+            async with async_session_factory() as session:
+                live = await get_notification_sounds(session)
+                live_urls = {slot["url"] for slot in live.values()}
+                for url in stale - live_urls:
+                    key = storage_service.key_from_url(url)
+                    await storage_service.delete(key, session)
+                    await storage_service.delete_local(key)
+        await run_after_commit(clean_replaced_audio)
     await _broadcast_sounds_changed()
     return normalize_sounds(setting.notification_sounds)
 
@@ -117,6 +111,12 @@ def _validate_audio(file: UploadFile, data: bytes) -> tuple[str, str]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"音频大小不能超过{_MAX_AUDIO_BYTES // (1024 * 1024)}MB",
         )
+    if suffix == ".wav":
+        valid = len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+    else:
+        valid = (len(data) >= 10 and data.startswith(b"ID3")) or (len(data) >= 4 and data[0] == 255 and data[1] & 0xE0 == 0xE0)
+    if not valid:
+        raise HTTPException(400, "音频内容与文件格式不符")
     return _SUFFIX_BY_TYPE[content_type], content_type
 
 
@@ -163,7 +163,7 @@ async def upload_notification_sound(
 
     filename = f"{slot}-{uuid4().hex[:8]}{suffix}"
     key = f"sounds/{filename}"
-    await _persist_audio(data, key, content_type, db)
+    await storage_service.save_bytes(data, key, content_type, db)
 
     # 上传即生效：该槽位指向新文件，音量/静音状态沿用当前值
     merged = await get_notification_sounds(db)

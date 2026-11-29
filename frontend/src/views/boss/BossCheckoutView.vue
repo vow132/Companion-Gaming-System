@@ -3,7 +3,9 @@
  * 确认下单：规格 / 数量 / 指定达人（可选）/ 联系方式与游戏信息 / 余额支付。
  * 余额不足时引导去钱包充值；下单成功跳订单详情。
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useAuthStore } from '@/stores/auth'
+import { checkoutDraft, saveCheckoutDraft, clearCheckoutDraft } from '@/utils/checkoutDraft'
 import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -12,6 +14,7 @@ import CouponPicker from '@/components/boss/CouponPicker.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import { LEVEL_LABEL, WORK_STATUS_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
 
+const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -39,7 +42,7 @@ const sku = computed(() => product.value?.skus.find((item) => item.id === form.s
 const maxQuantity = computed(() => {
   const p = product.value
   if (!p?.daily_limit) return 99
-  return Math.max(1, Math.min(99, p.daily_limit - Number(p.today_ordered || 0)))
+  return Math.max(0, Math.min(99, p.daily_limit - Number(p.today_ordered || 0)))
 })
 const total = computed(() => (sku.value ? Number(sku.value.price) * form.quantity : 0))
 // 优惠券：平台补贴优惠部分，老板只付差价
@@ -52,14 +55,19 @@ const eligible = computed(() =>
   candidates.value.filter((b) => b.work_status !== 'RESTING' && (sku.value?.required_level !== 'ACE' || b.booster_level === 'ACE')),
 )
 const designated = computed(() => candidates.value.find((b) => b.id === form.designated_booster_id) || null)
-const canSubmit = computed(() => !!sku.value && form.boss_contact.trim() && shortfall.value === 0 && !submitting.value)
+const canSubmit = computed(() =>
+  !loading.value && wallet.value && !!sku.value && form.boss_contact.trim() && shortfall.value === 0
+  && Number.isInteger(form.quantity) && form.quantity > 0 && form.quantity <= maxQuantity.value
+  && (!form.designated_booster_id || eligible.value.some((b) => b.id === form.designated_booster_id))
+  && !submitting.value,
+)
 
-// 换规格后，原先指定的达人若不满足等级要求就清掉
-watch(sku, () => {
-  if (designated.value && !eligible.value.some((b) => b.id === designated.value.id)) {
-    form.designated_booster_id = null
-  }
-})
+function goRecharge() {
+  saveCheckoutDraft(auth.user.id, product.value.id, form, coupon.value?.id)
+  router.push({ name: 'wallet', query: { recharge: '1', amount: Math.ceil(shortfall.value) } })
+}
+
+
 
 async function submit() {
   if (!canSubmit.value) return
@@ -77,6 +85,7 @@ async function submit() {
       notes: form.notes || undefined,
       coupon_id: coupon.value?.id || undefined,
     })
+    clearCheckoutDraft()
     router.replace({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
     error.value = errorText(e, '下单失败，请稍后重试')
@@ -87,15 +96,25 @@ async function submit() {
 
 onMounted(async () => {
   try {
+    const draft = checkoutDraft(auth.user?.id)
+    const restore = route.query.resume === '1' && draft?.productId === Number(route.params.id)
+    if (restore) {
+      Object.assign(form, draft.form)
+      if (draft.couponId) coupon.value = { id: draft.couponId }
+    }
     const [p, w, list] = await Promise.all([
       bossApi.product(route.params.id),
-      bossApi.wallet().catch(() => null),
+      bossApi.wallet(),
       bossApi.boosters({ product_id: route.params.id, page_size: 50 }),
     ])
     product.value = p
     wallet.value = w
     candidates.value = list.items
-    if (!form.sku_id && p.skus.length) form.sku_id = p.skus[0].id
+    if (!p.skus.some((s) => s.id === form.sku_id) && p.skus.length) form.sku_id = p.skus[0].id
+    if (form.designated_booster_id && !designated.value) {
+      const profile = await bossApi.booster(form.designated_booster_id).catch(() => null)
+      if (profile?.services.some((s) => s.kind === 'PRODUCT' && s.id === p.id)) candidates.value.push(profile)
+    }
   } catch (e) {
     error.value = errorText(e, '服务不存在或已下架')
   } finally {
@@ -152,6 +171,10 @@ onMounted(async () => {
               {{ designated ? '更换' : '指定达人' }}
             </button>
           </div>
+          <p v-if="form.designated_booster_id && !eligible.some((b) => b.id === form.designated_booster_id)" class="mt-3 text-sm" role="alert">
+            该达人当前无法接此规格，请更换达人或
+            <button type="button" class="underline" @click="form.designated_booster_id = null">取消指定</button>。
+          </p>
           <div v-if="designated" class="picked mt-4">
             <span class="picked__avatar">{{ designated.username.slice(0, 1) }}</span>
             <div class="min-w-0 flex-1">
@@ -171,7 +194,7 @@ onMounted(async () => {
           </label>
           <label class="block">
             <span class="bx-field-label">区服</span>
-            <input v-model="form.server" class="bx-input" maxlength="100" placeholder="例如：QQ 区 / 微信区" />
+            <input v-model="form.server" class="bx-input" maxlength="50" placeholder="例如：QQ 区 / 微信区" />
           </label>
           <div class="grid gap-4 md:grid-cols-2">
             <label class="block">
@@ -209,7 +232,7 @@ onMounted(async () => {
           </div>
           <div v-if="shortfall > 0" class="warn mt-4">
             <span>余额还差 ¥{{ formatMoney(shortfall) }}，充值后即可下单</span>
-            <router-link :to="{ name: 'wallet', query: { recharge: '1', amount: Math.ceil(shortfall) } }" class="bx-btn bx-btn-accent bx-btn-sm">去充值</router-link>
+            <button type="button" class="bx-btn bx-btn-accent bx-btn-sm" @click="goRecharge">去充值</button>
           </div>
         </section>
 
@@ -222,7 +245,7 @@ onMounted(async () => {
               <p class="flex items-baseline gap-0.5"><span class="bx-price text-lg">¥</span><span class="bx-price text-4xl">{{ formatMoney(payable) }}</span></p>
             </div>
             <button type="button" class="bx-btn bx-btn-primary min-w-[150px]" :disabled="!canSubmit" @click="submit">
-              {{ submitting ? '提交中…' : '确认支付' }}
+              {{ maxQuantity === 0 ? '今日已达限购' : submitting ? '提交中…' : '确认支付' }}
             </button>
           </div>
         </div>

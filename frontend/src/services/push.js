@@ -10,7 +10,10 @@ export function pushCapability() {
   return typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
 }
 
-const vapidKey = import.meta.env.VITE_VAPID_PUBLIC_KEY || ''
+function subscriptionPayload(subscription) {
+  const { endpoint, keys, expirationTime } = subscription.toJSON()
+  return { endpoint, p256dh: keys.p256dh, auth: keys.auth, expiration_time: expirationTime ? new Date(expirationTime).toISOString() : null }
+}
 
 export async function getPushStatus() {
   if (!pushCapability()) return { supported: false, permission: 'unsupported', subscribed: false }
@@ -31,7 +34,7 @@ export async function subscribeToPush() {
   const registration = await navigator.serviceWorker.ready
   const existing = await registration.pushManager.getSubscription()
   const subscription = existing || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64ToUint8Array(publicKey) })
-  await api.post('/push/subscribe', { subscription: subscription.toJSON() })
+  await api.post('/push/subscribe', subscriptionPayload(subscription))
   return subscription
 }
 
@@ -40,7 +43,7 @@ export async function restorePushSubscription(options = {}) {
   const status = await getPushStatus()
   if (!isCurrent()) return { ...status, stale: true }
   if (status.subscribed) {
-    await api.post('/push/subscribe', { subscription: status.subscription.toJSON() })
+    await api.post('/push/subscribe', subscriptionPayload(status.subscription))
     if (!isCurrent()) return { ...status, stale: true }
   }
   return status
@@ -48,8 +51,8 @@ export async function restorePushSubscription(options = {}) {
 
 export async function unsubscribeFromPush() {
   if (!pushCapability()) return
-  const registration = await navigator.serviceWorker.ready
-  const subscription = await registration.pushManager.getSubscription()
+  const registration = await navigator.serviceWorker.getRegistration()
+  const subscription = await registration?.pushManager.getSubscription()
   if (!subscription) return
   try { await api.delete('/push/subscribe', { data: { endpoint: subscription.endpoint } }) } finally { await subscription.unsubscribe() }
 }

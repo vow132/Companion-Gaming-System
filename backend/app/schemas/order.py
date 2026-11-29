@@ -151,6 +151,7 @@ class OrderCreate(BaseModel):
     price_max: Decimal | None = Field(default=None, gt=0, le=100000)
     price: Decimal = Field(
         ...,
+        decimal_places=2,
         gt=0,
         le=100000,
         description="订单价格",
@@ -354,7 +355,7 @@ class OrderUpdate(BaseModel):
     game_id: int | None = Field(default=None, ge=1)
     current_rank: str | None = Field(default=None, max_length=50)
     target_rank: str | None = Field(default=None, max_length=50)
-    price: Decimal | None = Field(default=None, gt=0, le=100000)
+    price: Decimal | None = Field(default=None, gt=0, le=100000, decimal_places=2)
     description_raw: str | None = Field(default=None, max_length=2000)
     description_ai: str | None = Field(default=None, max_length=2000)
     ai_tags: dict[str, Any] | None = None
@@ -835,6 +836,12 @@ class OrderResponse(BaseModel):
             }
         }
     )
+
+
+class OrderDetailResponse(OrderResponse):
+    """Plaintext credentials are populated only after a current claim is verified."""
+
+    game_password: str | None = None
 
 
 class OrderListResponse(BaseModel):

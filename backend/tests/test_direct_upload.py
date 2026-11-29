@@ -15,6 +15,8 @@ import pytest
 from httpx import AsyncClient
 
 from app.services import storage_service
+from io import BytesIO
+from PIL import Image
 from tests.conftest import auth_header
 
 _PNG = "image/png"
@@ -24,11 +26,13 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 @pytest.fixture
 def fake_cos(monkeypatch):
     """把 COS 侧换成进程内替身：presign 直接给固定 URL，object_info/魔数可控。"""
+    png = BytesIO()
+    Image.new("RGB", (2, 2)).save(png, "PNG")
     state = {
         "exists": True,
         "size": 1024,
         "content_type": _PNG,
-        "head": _PNG_MAGIC + b"probe-bytes",
+        "head": png.getvalue(),
         "deleted": [],
     }
 
@@ -179,7 +183,7 @@ async def test_presign_returns_key_and_url(
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["key"].startswith("orders/")
+    assert body["key"].startswith(f"staging/orders/{order['id']}/{publisher['user']['id']}/")
     assert body["key"].endswith(".png")
     assert body["upload_url"].startswith("https://fake-cos.example/")
     assert body["headers"]["Content-Type"] == _PNG
@@ -204,6 +208,10 @@ async def test_commit_rejects_foreign_key(
     assert "key" in resp.json()["detail"]
 
 
+def _staging_key(order, publisher):
+    return f"staging/orders/{order['id']}/{publisher['user']['id']}/{'a' * 32}.png"
+
+
 async def test_commit_rejects_missing_object(
     client: AsyncClient, publisher: dict, fake_cos
 ):
@@ -214,7 +222,7 @@ async def test_commit_rejects_missing_object(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": "orders/abc.png",
+            "key": _staging_key(order, publisher),
             "name": "a.png",
             "content_type": _PNG,
         },
@@ -234,7 +242,7 @@ async def test_commit_rejects_oversized_object(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": "orders/abc.png",
+            "key": _staging_key(order, publisher),
             "name": "a.png",
             "content_type": _PNG,
         },
@@ -254,7 +262,7 @@ async def test_commit_rejects_type_mismatch(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": "orders/abc.png",
+            "key": _staging_key(order, publisher),
             "name": "a.png",
             "content_type": _PNG,
         },
@@ -273,7 +281,7 @@ async def test_commit_appends_attachment(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": "orders/abc.png",
+            "key": _staging_key(order, publisher),
             "name": "截图.png",
             "content_type": _PNG,
         },
@@ -281,13 +289,13 @@ async def test_commit_appends_attachment(
     )
     assert resp.status_code == 200, resp.text
     item = resp.json()
-    assert item["url"] == "/uploads/orders/abc.png"
-    assert item["size"] == 1024
+    assert item["url"] == f"/uploads/orders/{order['id']}/{'a' * 32}.png"
+    assert item["size"] == len(fake_cos["head"])
     assert item["content_type"] == _PNG
 
     detail = await client.get(f"/orders/{order['id']}", headers=auth_header(publisher))
     assert detail.status_code == 200, detail.text
-    assert any(a["url"] == "/uploads/orders/abc.png" for a in detail.json()["attachments"] or [])
+    assert any(a["url"].split("?")[0] == item["url"] for a in detail.json()["attachments"] or [])
 
 
 async def test_commit_rejects_non_image_content(
@@ -301,7 +309,7 @@ async def test_commit_rejects_non_image_content(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": "orders/bad.png",
+            "key": _staging_key(order, publisher),
             "name": "bad.png",
             "content_type": _PNG,
         },
@@ -309,4 +317,4 @@ async def test_commit_rejects_non_image_content(
     )
     assert resp.status_code == 400, resp.text
     assert "图片内容无效" in resp.json()["detail"]
-    assert "orders/bad.png" in fake_cos["deleted"]
+    assert _staging_key(order, publisher) in fake_cos["deleted"]

@@ -1,4 +1,5 @@
 <script setup>
+import { safeNote } from '@/utils/safeHtml'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -18,7 +19,7 @@ import { useOrdersStore } from '@/stores/orders'
 import { useSiteStore } from '@/stores/site'
 import { getGameImage } from '@/data/gameImages'
 import api from '@/utils/api'
-import { formatDateTime, formatDueCountdown, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay, formatShortDate, getAcceptWaitMeta, payoutDelayInfo, serverNow } from '@/utils/display'
+import { formatDateTime, formatDueCountdown, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay, formatShortDate, getAcceptWaitMeta, payoutDelayInfo, serverNow, serviceFeeBreakdown } from '@/utils/display'
 import { CANCEL_PENDING_CLAIM_META, getClaimSettlementMeta, getOrderStatusBadgeClass, getOrderStatusLabel, getOrderStatusMeta, getHumanStatusLabel, getHumanStatusSubtitle } from '@/utils/order'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
 
@@ -239,7 +240,7 @@ const chatTargetUserId = computed(() => {
     return null
   }
   if (isOwner.value) {
-    return order.value.booster_id || null
+    return order.value.booster_id || order.value.designated_booster_id || null
   }
   if (isAssignedBooster.value) {
     return order.value.user_id || null
@@ -249,7 +250,7 @@ const chatTargetUserId = computed(() => {
     return order.value.user_id || null
   }
   // 代练在 PENDING 状态下也可以和老板聊（接单前沟通）
-  if (isBooster.value && !isOwner.value && order.value.status === 'PENDING') {
+  if (isBooster.value && !isOwner.value && canAcceptOrder.value) {
     return order.value.user_id || null
   }
   return null
@@ -511,6 +512,7 @@ const hasClaimed = computed(() => {
   if (!order.value || !currentUser.value) {
     return false
   }
+  if (myClaim.value) return myClaim.value.status !== 'CANCELLED'
   if (isAssignedBooster.value) {
     return true
   }
@@ -638,7 +640,17 @@ function payoutDelayIsDefault(o) {
   return payoutDelayInfo(o).isDefault
 }
 
+const myCommission = ref(null)
+watch(isBooster, async (enabled) => {
+  if (enabled) myCommission.value = await api.get('/me/commission').then((r) => r.data).catch(() => null)
+  else myCommission.value = null
+}, { immediate: true })
+
 const serviceFeeView = computed(() => {
+  if (viewRole.value === 'booster' && myCommission.value?.enabled && order.value?.service_fee_source === 'GLOBAL') {
+    const breakdown = serviceFeeBreakdown(order.value.price, myCommission.value.current_rate)
+    return breakdown.fee > 0 ? { ...breakdown, rate: formatFeeRate(breakdown.ratePercent) } : null
+  }
   const fee = Number(order.value?.service_fee_amount ?? 0)
   if (!(fee > 0)) return null
   return {
@@ -892,12 +904,8 @@ async function handleConfirmClaim() {
     } else {
       // 失败（含 409 重复确认）：保留页面顶部错误提示，同时中央强提醒。
       showClaimModal.value = false
-      // 验证码无论因何失败都已被服务端消费（校验成功后才可能落到其他
-      // 业务错误），必须换一张；错误码/业务提示仍按原分支展示。
-      if (claimCaptchaRequired.value) {
-        claimCaptchaCode.value = ''
-        refreshAcceptCaptcha()
-      }
+      claimCaptchaCode.value = ''
+      claimCaptchaId.value = ''
       errorMessage.value = result.error || '接单失败，请稍后重试'
       const dailyLimit = parseDailyLimitInfo(result.detail)
       if (dailyLimit) {
@@ -1769,6 +1777,15 @@ onUnmounted(() => {
           <p v-if="myClaim && order.boss_contact" class="mt-1 text-xs text-ink-3">接单后请尽快添加老板好友沟通进度</p>
         </div>
 
+        <div v-if="myClaim && (order.game_account || order.game_password)" class="mt-4 info-tile">
+          <p class="info-tile__label">游戏登录信息</p>
+          <p v-if="order.game_account" class="break-all">账号 {{ order.game_account }}</p>
+          <details v-if="order.game_password">
+            <summary class="cursor-pointer">显示游戏密码</summary>
+            <p class="break-all">{{ order.game_password }}</p>
+          </details>
+        </div>
+
         <div v-if="order.description_raw || order.notes || order.user?.username || order.booster" class="mt-6 grid gap-4 sm:grid-cols-2">
           <div v-if="order.description_raw" class="info-tile min-w-0">
             <p class="info-tile__label">需求</p>
@@ -1777,7 +1794,7 @@ onUnmounted(() => {
           <div v-if="order.notes" class="info-tile min-w-0">
             <p class="info-tile__label">备注</p>
             <!-- 备注支持HTML（与公告同一套后端清洗）：老数据纯文本已转义，新数据保留排版 -->
-            <div class="info-tile__value rich-note break-words" v-html="order.notes"></div>
+            <div class="info-tile__value rich-note break-words" v-html="safeNote(order.notes)"></div>
           </div>
           <div v-if="order.user?.username" class="info-tile min-w-0">
             <p class="info-tile__label">用户</p>
@@ -2496,7 +2513,7 @@ onUnmounted(() => {
             <div class="mt-4 rounded-tile border border-line-1 bg-surface-2 p-4">
               <p class="info-tile__label">固定到账金额</p>
               <p class="mt-1 text-2xl font-semibold tabular-nums text-price">
-                {{ formatMoneyFixed(Number(order?.net_amount ?? order?.price ?? 0)) }}
+                {{ formatMoneyFixed(Number(serviceFeeView?.net ?? order?.price ?? 0)) }}
               </p>
               <p class="mt-2 text-xs leading-5 text-ink-2">
                 审核通过后按此固定金额立即结算到对方钱包，不可调整。

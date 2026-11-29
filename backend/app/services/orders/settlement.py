@@ -201,6 +201,8 @@ class OrderSettlementMixin:
 
     async def _publisher_requires_escrow(self, order: Order) -> bool:
         """发布人是否为非管理员（需要从托管冻结中打款）。"""
+        if order.requires_escrow is not None:
+            return order.requires_escrow
         result = await self._db.execute(
             select(User.role).where(User.id == order.user_id)
         )
@@ -224,7 +226,7 @@ class OrderSettlementMixin:
         3) 非管理员发布人：从该单托管冻结里扣出一个整单价格额度——
            打手净额走 ORDER_PAYMENT，服务费差额走 SERVICE_FEE_SETTLE
            （只减冻结、不动可用）并写入 platform_income（幂等）；
-           冻结不足时尽力扣减并 warning，不阻断打手入账——老板兜底。
+           托管不足时整笔结算回滚。
 
         Returns:
             实际入账金额 P；该打手已结算过（幂等命中）时返回 None。
@@ -236,6 +238,23 @@ class OrderSettlementMixin:
             from app.services import commission_service
 
             tier_rate = await commission_service.booster_fee_rate(self._db, order, booster_id)
+        escrow_backed = await self._publisher_requires_escrow(order)
+        if escrow_backed:
+            price = _to_decimal(order.price)
+            if calculate_order_income(order, payout_amount, tier_rate) > price:
+                raise HTTPException(409, "到账金额超过本名额托管金额")
+            if await self._publisher_escrow_held(order) < price:
+                prior = await self._db.scalar(select(WalletTransaction.id).where(
+                    WalletTransaction.order_id == order.id, WalletTransaction.booster_id == booster_id,
+                    WalletTransaction.type == WalletTransactionType.ORDER_INCOME,
+                ))
+                if prior is not None:
+                    return None
+                raise HTTPException(409, "本订单托管不足，已取消结算")
+            payer = await wallet_service.get_or_create_wallet(order.user_id)
+            payer = await wallet_service._lock_wallet(payer.id)
+            if payer.frozen_balance < price:
+                raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
         income_tx = await wallet_service.settle_order_income(
             order,
             payout_amount=payout_amount,
@@ -274,60 +293,29 @@ class OrderSettlementMixin:
                     note=note,
                 )
 
-        # 发布人侧：从托管冻结打款（仅非管理员发布人）。
-        #
-        # 发单按毛额 price × max_claims 冻结，结单该名额应从托管里扣出一
-        # 个「整单价格」的额度：打手净额走 ORDER_PAYMENT，差额走
-        # SERVICE_FEE_SETTLE 结转平台收入。两条流水合计才等于整单价格，
-        # 不会重复扣减，也不会让服务费永久残留冻结余额。
-        if await self._publisher_requires_escrow(order):
-            escrow_held = await self._publisher_escrow_held(order)
-            # 本次可动用的本单托管额度（历史残留/部分到账时可能小于 price；
-            # 账务异常时 held 可能为负，统一收敛到 0）
-            escrow_slice = max(
-                min(_to_decimal(order.price), escrow_held), _ZERO
-            )
-            payout_actual = min(payout, escrow_slice)
-            payment_tx = await wallet_service.pay_order_from_escrow(
-                order, booster_id=booster_id, amount=payout_actual, note=note
-            )
-            if payment_tx is not None:
-                actual = abs(_to_decimal(payment_tx.amount))
-                # 本次整单额度里，扣掉实际付给打手的净额，剩余即服务费
-                fee = max(escrow_slice - actual, _ZERO)
-                if fee > _ZERO:
-                    fee_tx = await wallet_service.settle_service_fee(
-                        order,
-                        booster_id=booster_id,
-                        amount=fee,
-                        note=note,
-                    )
-                    if fee_tx is not None:
-                        settled_fee = abs(_to_decimal(fee_tx.amount))
-                        # 费率按订单烙盘的百分数留痕（8.00 = 8%）
-                        rate = (
-                            resolve_service_fee_rate(
-                                tier_rate if tier_rate is not None else order.service_fee_rate
-                            )
-                            * Decimal("100")
-                        ).quantize(Decimal("0.01"))
-                        await platform_income_service.record_order_service_fee(
-                            self._db,
-                            order_id=order.id,
-                            booster_id=booster_id,
-                            amount=settled_fee,
-                            rate=rate,
-                        )
-            else:
-                # 返回 None = 该名额已打款过，或发布人冻结为 0：本次不记
-                # 服务费。打手入账已在上方完成，冻结不足不阻断结算。
-                logger.warning(
-                    "Order %s has no servable escrow for booster %s "
-                    "(held %s, payout %s); service fee skipped",
-                    order.id,
-                    booster_id,
-                    escrow_held,
-                    payout,
+        if escrow_backed:
+            if payout > _ZERO:
+                paid = await wallet_service.pay_order_from_escrow(
+                    order, booster_id=booster_id, amount=payout, note=note
+                )
+                if paid is None:
+                    raise HTTPException(409, "订单打款流水已存在，请核对账目")
+            fee = price - payout
+            if fee > _ZERO:
+                settled = await wallet_service.settle_service_fee(
+                    order, booster_id=booster_id, amount=fee, note=note
+                )
+                if settled is None:
+                    raise HTTPException(409, "订单服务费流水已存在，请核对账目")
+                if payout_amount is not None:
+                    rate = (fee * 100 / price).quantize(Decimal("0.01"))
+                else:
+                    rate = resolve_service_fee_rate(
+                        tier_rate if tier_rate is not None else order.service_fee_rate
+                    ) * 100
+                await platform_income_service.record_order_service_fee(
+                    self._db, order_id=order.id, booster_id=booster_id,
+                    amount=fee, rate=rate,
                 )
 
         return payout
@@ -467,7 +455,7 @@ class OrderSettlementMixin:
     async def _payout_cap(self, order: Order) -> Decimal:
         """Maximum allowed payout for one claim settlement."""
         price = Decimal(str(order.price))
-        if order.price_max is not None:
+        if not await self._publisher_requires_escrow(order) and order.price_max is not None:
             price = max(price, Decimal(str(order.price_max)))
         return price
 
@@ -764,7 +752,7 @@ class OrderSettlementMixin:
         # AFTER_APPROVAL stores the review payout terms and starts the timer.
         # A later deposit upgrade may shorten the timer, but must not change
         # the concrete net payout or deduction approved by the reviewer.
-        if await self._holds_after_approval(claim):
+        if await self._holds_after_approval(claim) and claim.settle_hours_snapshot > 0:
             approved_at = datetime.now(timezone.utc)
             claim.approved_at = approved_at
             tier_rate = None
@@ -857,6 +845,9 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="只有下单用户才能确认完成",
             )
+        if user.role != UserRole.ADMIN:
+            payout_amount = None
+            note = None
         if await self._has_pending_cancel_request(order_id=order.id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
