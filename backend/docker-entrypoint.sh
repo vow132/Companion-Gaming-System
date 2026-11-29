@@ -16,4 +16,10 @@ echo "Starting backend service..."
 # 真实客户端 IP 交给应用层 app.core.client_ip 解析：它把「直连对端」
 # （容器私网 IP，落在可信段）当可信代理，再从 XFF 右往左跳过可信代理取
 # 第一个不可信地址，因此客户端伪造的首段会被忽略。
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+#
+# WEB_CONCURRENCY>1 时启动多个 worker 进程（需要 REDIS_URL，否则应用会拒绝
+# 启动）。--proxy-headers 关闭同理：真实 IP 由应用层解析。
+exec uvicorn app.main:app --host 0.0.0.0 --port 8000 \
+    --workers "${WEB_CONCURRENCY:-1}" \
+    --no-proxy-headers \
+    --timeout-graceful-shutdown 20

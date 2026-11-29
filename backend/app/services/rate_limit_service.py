@@ -1,16 +1,43 @@
 """进程内滑动窗口限流。
 
-用法：``check(key, limit, window_seconds)`` 每次请求调用一次，返回
-``(allowed, retry_after)``。当前部署是单 uvicorn 进程，内存桶足够；将来
-加 worker / 多副本时必须换成 Redis，否则每个进程各自计数，实际额度会被
-放大到 worker 数倍。
+用法：``await acheck(key, limit, window_seconds)`` 每次请求调用一次，返回
+``(allowed, retry_after)``。配置 ``REDIS_URL`` 时用 Redis 有序集合实现跨
+worker / 副本共享的滑动窗口；未配置时回退为进程内内存桶（``check``），
+只适用于单 worker 部署。Redis 故障时降级到内存桶并记日志（限流是防护
+措施，不能因为它让业务整体不可用）。
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import time
+import uuid
 from collections import deque
+
+from app.core import redis_client
+
+logger = logging.getLogger(__name__)
+
+# KEYS[1]=zset；ARGV: now_ms, window_ms, limit, member
+# 返回 {allowed(0/1), retry_after_ms}
+_SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+local count = redis.call('ZCARD', key)
+if count >= limit then
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  local retry = window
+  if oldest[2] then retry = tonumber(oldest[2]) + window - now end
+  return {0, retry}
+end
+redis.call('ZADD', key, now, ARGV[4])
+redis.call('PEXPIRE', key, window)
+return {1, 0}
+"""
 
 _BUCKET_CLEANUP_INTERVAL = 60.0
 _BUCKET_IDLE_SECONDS = 3600.0
@@ -49,6 +76,31 @@ def check(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
     bucket.append(now)
     _cleanup(now)
     return True, 0
+
+
+async def acheck(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
+    """``check`` 的共享版本：有 Redis 用 Redis，否则回退进程内实现。"""
+    client = redis_client.get_redis()
+    if client is None:
+        return check(key, limit, window_seconds)
+    now_ms = int(time.time() * 1000)
+    window_ms = max(1, int(window_seconds * 1000))
+    try:
+        allowed, retry_ms = await client.eval(
+            _SLIDING_WINDOW_LUA,
+            1,
+            redis_client.key("rl", key),
+            now_ms,
+            window_ms,
+            int(limit),
+            f"{now_ms}-{uuid.uuid4().hex[:8]}",
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("Redis rate limit failed; falling back to in-process", exc_info=True)
+        return check(key, limit, window_seconds)
+    if int(allowed) == 1:
+        return True, 0
+    return False, max(1, math.ceil(int(retry_ms) / 1000))
 
 
 def _cleanup(now: float) -> None:

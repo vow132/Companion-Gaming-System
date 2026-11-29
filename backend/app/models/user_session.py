@@ -23,6 +23,8 @@ class UserSession(Base):
     __tablename__ = "user_sessions"
     __table_args__ = (
         Index("ix_user_sessions_user_active", "user_id", "revoked_at"),
+        Index("ix_user_sessions_expires_at", "expires_at"),
+        Index("ix_user_sessions_revoked_at", "revoked_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

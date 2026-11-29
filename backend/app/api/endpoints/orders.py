@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -662,7 +661,7 @@ async def list_orders(
             scope, rate = "orders_hall_list", _HALL_SLIM_LIST_RATE
         else:
             scope, rate = "orders_list", _ORDERS_LIST_RATE
-        enforce_user_limit(
+        await enforce_user_limit(
             current_user.id,
             scope,
             rate[0],
@@ -756,7 +755,7 @@ async def get_hall_digest(
     """
     # 摘要也是脚本的高频探测通道：正常前端 2 秒一轮，脚本 0.25-0.4 秒一轮。
     if current_user.role != UserRole.ADMIN:
-        enforce_user_limit(
+        await enforce_user_limit(
             current_user.id,
             "hall_digest",
             _HALL_DIGEST_RATE[0],
@@ -847,14 +846,14 @@ async def get_accept_captcha(
 
     # 反自动化：脚本会一次 Promise.all 并发预取 3 张码；1 次/秒的突发限制
     # 会让后两张直接 429，20 次/分钟的总额度也限制单账号刷图规模。
-    enforce_user_limit(
+    await enforce_user_limit(
         current_user.id,
         "accept_captcha_burst",
         _ACCEPT_CAPTCHA_BURST_RATE[0],
         _ACCEPT_CAPTCHA_BURST_RATE[1],
         code="captcha_rate_limited",
     )
-    enforce_user_limit(
+    await enforce_user_limit(
         current_user.id,
         "accept_captcha_minute",
         _ACCEPT_CAPTCHA_MINUTE_RATE[0],
@@ -864,7 +863,7 @@ async def get_accept_captcha(
 
     # 旧版 60 次/分钟用户桶保留：作为最后一道总额度，也兼容既有测试。
     accept_limit = captcha_service.rate_limit_for("accept")
-    if not captcha_service.check_rate_limit(
+    if not await captcha_service.acheck_rate_limit(
         captcha_service.user_rate_key("accept", current_user.id), accept_limit
     ):
         raise HTTPException(
@@ -923,10 +922,8 @@ async def get_accept_captcha(
         )
 
     # PIL 图片生成放线程池，避免多人同时打开接单弹窗时阻塞事件循环
-    captcha_id, png_bytes = await anyio.to_thread.run_sync(
-        lambda: captcha_service.create(
-            "accept", subject=resolved_order_id, user_id=current_user.id
-        )
+    captcha_id, png_bytes = await captcha_service.acreate(
+        "accept", subject=resolved_order_id, user_id=current_user.id
     )
     b64 = base64.b64encode(png_bytes).decode("ascii")
     return AcceptCaptchaResponse(
@@ -1344,14 +1341,14 @@ async def accept_order(
     """
     # 反自动化：脚本会在放行瞬间连发多张预取码；单用户 1 次/秒 + 同订单
     # 5 次/10 分钟，让它只能一秒试一张，无法靠 3 张码把命中率堆上去。
-    enforce_user_limit(
+    await enforce_user_limit(
         current_user.id,
         "accept",
         _ACCEPT_BURST_RATE[0],
         _ACCEPT_BURST_RATE[1],
         code="accept_rate_limited",
     )
-    enforce_key_limit(
+    await enforce_key_limit(
         f"accept:order:{current_user.id}:{order_id}",
         _ACCEPT_PER_ORDER_RATE[0],
         _ACCEPT_PER_ORDER_RATE[1],
@@ -1366,7 +1363,7 @@ async def accept_order(
             payload is None
             or not payload.captcha_id
             or not payload.captcha_code
-            or not captcha_service.verify(
+            or not await captcha_service.averify(
                 payload.captcha_id,
                 payload.captcha_code,
                 "accept",

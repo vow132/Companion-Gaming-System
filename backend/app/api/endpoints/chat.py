@@ -534,7 +534,7 @@ async def create_or_get_conversation(
 ) -> ConversationResponse:
     # 宽限流只防脚本洪水；新建 ORDER 会话的严格桶在 service 中已有会话
     # 查询之后才计数，打开历史会话不会消耗额度。
-    enforce_user_limit(
+    await enforce_user_limit(
         current_user.id,
         "chat_conversation_create",
         _CHAT_CONVERSATION_CREATE_RATE[0],

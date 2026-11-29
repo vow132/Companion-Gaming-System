@@ -21,6 +21,7 @@ services:
       target: production
     environment:
       DEBUG: "true"
+      WEB_CONCURRENCY: "1"
     volumes:
       # Mount source code for hot reload
       - ./backend/app:/app/app:ro

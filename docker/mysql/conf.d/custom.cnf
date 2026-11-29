@@ -11,11 +11,13 @@ collation-server = utf8mb4_unicode_ci
 # InnoDB settings
 innodb_buffer_pool_size = 256M
 innodb_log_file_size = 64M
-innodb_flush_log_at_trx_commit = 2
+# 资金平台必须为 1：每次提交都刷盘。设为 2 时服务器掉电/系统崩溃会丢失
+# 约 1 秒内已提交的充值、结算、提现记录（支付回调已应答但账没记上）。
+innodb_flush_log_at_trx_commit = 1
 innodb_flush_method = O_DIRECT
 
 # Connection settings
-max_connections = 200
+max_connections = 500
 max_allowed_packet = 64M
 wait_timeout = 28800
 interactive_timeout = 28800

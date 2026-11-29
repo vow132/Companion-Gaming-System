@@ -39,3 +39,6 @@ xlwt==1.3.0
 cos-python-sdk-v5==1.9.45
 
 pywebpush==2.0.3
+
+# Shared state across workers/replicas (captcha, rate limit, presence, WS fanout)
+redis==5.2.1

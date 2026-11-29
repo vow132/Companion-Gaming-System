@@ -142,15 +142,51 @@ def _uses_legacy_tier(
     return claim.settlement_mode_snapshot is None and deposit_enabled and tier is not None
 
 
+# 每页扫描的名额数：按主键 keyset 分页，避免每 10 分钟把全部「已交付未结算」
+# 名额连同订单整行一次性读进内存（订单量增长后这是 O(全部在途订单)）。
+SCAN_PAGE_SIZE = 500
+
+
 async def scan_due_payouts(
     db: AsyncSession, *, now: datetime | None = None
 ) -> list[int]:
-    """扫描并自动结算到账时效到期的交付名额。
+    """扫描并自动结算到账时效到期的交付名额（按页遍历全部候选）。
 
     每个名额独立 savepoint 结算（全额、deduction=0，走与 review_claim 相同的
     结算函数），失败只 log 不影响其他名额；结算成功后给打手发到账通知。
     """
     now = _as_utc(now or datetime.now(timezone.utc))
+    settled: list[int] = []
+    after_id = 0
+    while True:
+        page_settled, last_id = await _scan_due_payouts_page(
+            db, now=now, after_id=after_id, limit=SCAN_PAGE_SIZE
+        )
+        settled.extend(page_settled)
+        if last_id is None:
+            break
+        after_id = last_id
+    if settled:
+        logger.info(
+            "Payout delay scan settled %s claims: %s", len(settled), settled
+        )
+    return settled
+
+
+async def scan_due_payouts_batched() -> list[int]:
+    """后台调度入口：独立会话执行一轮完整扫描。"""
+    from app.db.session import async_session_factory
+
+    async with async_session_factory() as session:
+        settled = await scan_due_payouts(session)
+        await session.commit()
+    return settled
+
+
+async def _scan_due_payouts_page(
+    db: AsyncSession, *, now: datetime, after_id: int, limit: int
+) -> tuple[list[int], int | None]:
+    """扫描一页候选名额；返回 (本页结算的名额 ID, 下一页游标或 None)。"""
 
     from app.services import deposit_service
 
@@ -173,8 +209,11 @@ async def scan_due_payouts(
             OrderClaim.settlement_paused.is_(False),
         )
     )
-    candidates = await db.execute(query.order_by(OrderClaim.id.asc()))
+    candidates = await db.execute(
+        query.where(OrderClaim.id > after_id).order_by(OrderClaim.id.asc()).limit(limit)
+    )
     rows = candidates.all()
+    next_cursor = rows[-1][0].id if len(rows) >= limit else None
     balances = {}
     if deposit_on and rows:
         balance_result = await db.execute(
@@ -347,13 +386,7 @@ async def scan_due_payouts(
                 "Payout settle notification failed for claim %s: %s", claim.id, exc
             )
 
-    if settled_claim_ids:
-        logger.info(
-            "Payout delay scan settled %s claims: %s",
-            len(settled_claim_ids),
-            settled_claim_ids,
-        )
-    return settled_claim_ids
+    return settled_claim_ids, next_cursor
 
 
 async def _notify_auto_settled(

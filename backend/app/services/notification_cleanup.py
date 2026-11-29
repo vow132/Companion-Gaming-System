@@ -73,3 +73,43 @@ async def cleanup_expired_notifications(
             retention_days,
         )
     return deleted_total
+
+
+async def cleanup_stale_user_sessions(
+    session: AsyncSession,
+    *,
+    retention_days: int,
+    batch_size: int = 2000,
+) -> int:
+    """删除已撤销或已过期超过 ``retention_days`` 天的登录会话行。
+
+    每次登录都会插入一行，之前从不清理，表会随用户量线性无限增长。仍有效
+    的会话（未撤销且未过期）永远不会被删。
+    """
+    if retention_days <= 0:
+        return 0
+    batch_size = max(1, min(int(batch_size), 50_000))
+    statement = text(
+        "DELETE FROM user_sessions "
+        "WHERE (revoked_at IS NOT NULL AND revoked_at < DATE_SUB(UTC_TIMESTAMP(), "
+        f"INTERVAL {int(retention_days)} DAY)) "
+        "OR expires_at < DATE_SUB(UTC_TIMESTAMP(), "
+        f"INTERVAL {int(retention_days)} DAY) "
+        f"LIMIT {batch_size}"
+    )
+    deleted_total = 0
+    while True:
+        result = await session.execute(statement)
+        await session.commit()
+        deleted = result.rowcount or 0
+        deleted_total += deleted
+        if deleted < batch_size:
+            break
+        await asyncio.sleep(_BATCH_YIELD_SECONDS)
+    if deleted_total:
+        logger.info(
+            "Session cleanup removed %s stale rows older than %s days",
+            deleted_total,
+            retention_days,
+        )
+    return deleted_total

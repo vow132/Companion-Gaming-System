@@ -183,7 +183,7 @@ class ChatService:
         # 严格限流只覆盖「确实要新建 ORDER 会话」的路径：上面的 existing
         # 查询已全部未命中，不会误伤历史会话的打开/续聊。
         if order is not None:
-            enforce_user_limit(
+            await enforce_user_limit(
                 current_user_id,
                 _NEW_ORDER_CONVERSATION_SCOPE,
                 _NEW_ORDER_CONVERSATION_RATE[0],

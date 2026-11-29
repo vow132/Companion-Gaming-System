@@ -30,14 +30,35 @@ services:
       --default-time-zone='+00:00'
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
-      --innodb-buffer-pool-size=256M
-      --max-connections=200
+      --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-256M}
+      --max-connections=${MYSQL_MAX_CONNECTIONS:-500}
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-rootpassword}"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
+
+  # ===========================================================================
+  # Redis - 跨 worker / 副本共享的短期状态（验证码、限流、在线用户、WS 扇出）
+  # 只存带过期时间的临时数据，不做持久化；重启丢失的只是验证码和限流计数。
+  # ===========================================================================
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.2-alpine}
+    restart: unless-stopped
+    command: >
+      redis-server
+      --save ""
+      --appendonly no
+      --maxmemory ${REDIS_MAXMEMORY:-256mb}
+      --maxmemory-policy volatile-lru
+    networks:
+      - game-boosting-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
 
   # ===========================================================================
   # Backend Service - FastAPI
@@ -49,13 +70,20 @@ services:
     environment:
       TZ: ${TZ:-UTC}
       DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD:-boosting_password}@db:3306/${MYSQL_DATABASE:-game_boosting}
-      DB_POOL_SIZE: ${DB_POOL_SIZE:-40}
-      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-20}
+      # 连接池按「每个 worker」计：总连接 ≈ WEB_CONCURRENCY × (POOL + OVERFLOW)，
+      # 须小于 MySQL max_connections（默认 500）并留出备份/运维余量。
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-25}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-15}
       DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-10}
       DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1200}
       DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
       DB_HEALTH_TIMEOUT: ${DB_HEALTH_TIMEOUT:-3}
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      # 多进程共享状态与 worker 数（WEB_CONCURRENCY>1 必须有 REDIS_URL）
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      # 敏感字段加密密钥（逗号分隔，首个用于加密）；留空沿用 SECRET_KEY 派生密钥
+      DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:-}
       # API Keys
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-your_api_key_here}
       SECRET_KEY: ${SECRET_KEY:-your_super_secret_key_change_in_production}
@@ -88,6 +116,8 @@ services:
       - game-boosting-network
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
