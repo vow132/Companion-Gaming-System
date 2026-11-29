@@ -34,7 +34,8 @@ services:
       --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-256M}
       --max-connections=${MYSQL_MAX_CONNECTIONS:-500}
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      # The image's initialization server listens on the socket before users exist.
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h127.0.0.1 -u"$$MYSQL_USER" -D"$$MYSQL_DATABASE" -Nse "SELECT 1"']
       interval: 10s
       timeout: 5s
       retries: 10
@@ -153,7 +154,7 @@ services:
     image: ${MYSQL_IMAGE:-mysql:8.4}
     restart: unless-stopped
     network_mode: none
-    command: ["--skip-networking", "--mysqlx=OFF", "--innodb-buffer-pool-size=64M"]
+    command: ["--skip-networking", "--mysqlx=OFF", "--socket=/var/run/mysqld/mysqld.sock", "--innodb-buffer-pool-size=64M"]
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
       MYSQL_ROOT_HOST: localhost
@@ -161,7 +162,8 @@ services:
       - restore_mysql_socket:/var/run/mysqld
       - restore_scratch_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "mysql --protocol=socket -uroot -Nse 'SELECT 1'"]
+      # PID 1 is the entrypoint shell until its temporary server has shut down.
+      test: ["CMD-SHELL", 'test "$$(cat /proc/1/comm)" = mysqld && mysql --protocol=SOCKET --socket=/var/run/mysqld/mysqld.sock -uroot -Nse "SELECT 1"']
       interval: 10s
       timeout: 5s
       retries: 15

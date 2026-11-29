@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PYTHON_VERSION: "3.12"
+  PYTHON_VERSION: "3.13"
   NODE_VERSION: "22"
 # 注意：后端单测用的 DB_URL / SECRET_KEY 等只放在对应 job 里。若放在全局，
 # compose 会让 shell 环境变量覆盖 .env，整套服务 e2e 就会拿到测试用的短密钥。
@@ -275,6 +275,21 @@ jobs:
                 - game-boosting-network
           YML
           docker compose up -d --wait --wait-timeout 300
+      - name: Restore through the Compose reader and isolated Unix socket
+        shell: bash
+        run: |
+          set -eo pipefail
+          docker compose exec -T backend sh -ec '
+            dump=$(mktemp)
+            trap "rm -f \"$dump\"" EXIT
+            python -c "import sys; from app.services.db_backup_service import dump_database_to_path; dump_database_to_path(sys.argv[1], include_notifications=False)" "$dump"
+            cat "$dump"
+          ' | docker compose exec -T restore-drill sh /app/scripts/restore-entrypoint.sh sh -ec '
+            dump=$(mktemp)
+            trap "rm -f \"$dump\"" EXIT
+            cat > "$dump"
+            python -m scripts.verify_backup_restore --file "$dump"
+          '
       - name: Run end-to-end checks
         run: |
           pip install httpx==0.28.1 websockets==17.4
@@ -346,6 +361,8 @@ jobs:
           file: ./backend/Dockerfile
           target: production
           push: true
+          pull: true
+          no-cache-filters: python-base,production
           sbom: true
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
@@ -363,6 +380,8 @@ jobs:
           file: ./frontend/Dockerfile
           target: production
           push: true
+          pull: true
+          no-cache-filters: production
           sbom: true
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend

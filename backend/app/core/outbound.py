@@ -5,7 +5,7 @@ import socket
 
 
 def public_addresses(host: str, port: int):
-    if not host or "%" in host:
+    if not host or not host.isprintable() or "%" in host:
         raise ValueError("目标主机地址无效")
     addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for *_, sockaddr in addresses:

@@ -51,6 +51,29 @@ def _restore_url():
     return make_url(raw)
 
 
+async def check_source_reader() -> None:
+    """Check the actual network identity and grants, including mandatory roles."""
+    source_url = make_url(settings.DB_URL)
+    engine = create_async_engine(source_url)
+    try:
+        async with engine.connect() as conn:
+            user, partial_revokes = (await conn.execute(
+                text("SELECT CURRENT_USER(), @@global.partial_revokes")
+            )).one()
+            grants = set((await conn.execute(text("SHOW GRANTS"))).scalars())
+        db = source_url.database or ""
+        grant_db = db if partial_revokes else db.replace("_", "\\_")
+        principal = "`gbp_restore_reader`@`%`"
+        expected = {
+            f"GRANT USAGE ON *.* TO {principal}",
+            f"GRANT SELECT ON `{grant_db}`.* TO {principal}",
+        }
+        if user != "gbp_restore_reader@%" or grants != expected:
+            raise RuntimeError("生产恢复读取账号必须仅具有业务库 SELECT 权限，请核查账号与角色授权")
+    finally:
+        await engine.dispose()
+
+
 def _defaults_file() -> Path:
     from app.services.db_backup_service import _quote_option_value
     url = _restore_url()

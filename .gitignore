@@ -46,6 +46,7 @@ frontend/node_modules/
 .claude/
 .superpowers/
 .worktrees/
+/.work/
 docs/superpowers/
 
 # Assets (large binary files)

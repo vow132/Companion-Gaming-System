@@ -29,10 +29,10 @@ RUN npm run build
 # Stage 2: Production
 # =============================================================================
 
-FROM nginx:1.30-alpine AS production
+FROM nginx:1.30-alpine3.24 AS production
 
-# Remove default nginx config
-RUN rm -rf /etc/nginx/conf.d/*
+# Install available security fixes from this Alpine release.
+RUN apk upgrade --no-cache && rm -rf /etc/nginx/conf.d/*
 
 # Copy custom nginx configuration
 COPY nginx.conf /etc/nginx/conf.d/default.conf

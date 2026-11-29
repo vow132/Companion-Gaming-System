@@ -1,6 +1,6 @@
 <script setup>
 import { safeNote } from '@/utils/safeHtml'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import Lightbox from '@/components/Lightbox.vue'
@@ -1695,7 +1695,7 @@ onMounted(() => {
   window.addEventListener('focus', handleDetailVisibility)
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   detailLoadSeq += 1
   reviewsLoadSeq += 1
   ordersStore.clearCurrentOrder()

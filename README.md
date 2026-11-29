@@ -10,7 +10,7 @@
 | 打手 | 大厅抢单、多人单名额、订单聊天、交付、保证金、钱包和提现 |
 | 管理员 | 商品与用户管理、服务费和分成、财务报表、提现回执、存储、备份和审计 |
 
-后端采用 Python 3.12、FastAPI、异步 SQLAlchemy 和 Alembic。前端采用 Vue 3、Pinia 和 Vite。生产栈使用 MySQL 8.4、Redis 和 Nginx。文件支持本地卷与腾讯云 COS。AI 需求分析、邮件验证码、Web Push 和支付网关按需配置。
+后端采用 Python 3.13、FastAPI、异步 SQLAlchemy 和 Alembic。前端采用 Vue 3、Pinia 和 Vite。生产栈使用 MySQL 8.4、Redis 和 Nginx。文件支持本地卷与腾讯云 COS。AI 需求分析、邮件验证码、Web Push 和支付网关按需配置。
 
 ## 从源码启动
 
