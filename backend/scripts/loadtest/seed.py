@@ -92,6 +92,9 @@ async def main(boosters: int, orders: int, out: str) -> None:
     with open(out, "w") as handle:
         json.dump(tokens, handle)
     print(f"seeded {len(tokens)} boosters, {orders} orders -> {out}")
+    from app.db.session import engine
+
+    await engine.dispose()
 
 
 if __name__ == "__main__":

@@ -232,5 +232,14 @@ async def main() -> int:
     return 0
 
 
+async def _run() -> int:
+    from app.db.session import engine
+
+    try:
+        return await main()
+    finally:
+        await engine.dispose()
+
+
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(asyncio.run(_run()))

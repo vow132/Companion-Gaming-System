@@ -59,5 +59,14 @@ async def main() -> None:
         print(f"{table}.{column}: re-encrypted {changed} rows")
 
 
+async def _run() -> None:
+    from app.db.session import engine
+
+    try:
+        await main()
+    finally:
+        await engine.dispose()
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(_run())
