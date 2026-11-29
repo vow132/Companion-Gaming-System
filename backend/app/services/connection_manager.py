@@ -29,6 +29,13 @@ _PRESENCE_HEARTBEAT_SECONDS = 15
 _SEND_TIMEOUT_SECONDS = 5.0
 
 
+def _apply_cache_invalidation(name: str) -> None:
+    if name == "hall_sort":
+        from app.services.site_setting_service import invalidate_hall_sort_cache
+
+        invalidate_hall_sort_cache()
+
+
 class ConnectionManager:
     """WebSocket 连接管理器。
 
@@ -137,6 +144,8 @@ class ConnectionManager:
                 await self._local_close_user(
                     int(payload["user_id"]), int(payload["code"]), str(payload["reason"])
                 )
+            elif op == "invalidate":
+                _apply_cache_invalidation(str(payload.get("name") or ""))
             elif op == "close_session":
                 await self._local_close_session(
                     int(payload["user_id"]),
@@ -146,6 +155,10 @@ class ConnectionManager:
                 )
         except Exception:  # noqa: BLE001
             logger.warning("Failed to apply remote WebSocket op %s", op, exc_info=True)
+
+    async def publish_cache_invalidation(self, name: str) -> None:
+        """通知其他 worker 丢弃某个进程内缓存（本进程由调用方自行失效）。"""
+        await self._publish({"op": "invalidate", "name": name})
 
     async def _presence_loop(self) -> None:
         while True:

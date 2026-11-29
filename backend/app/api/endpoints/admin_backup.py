@@ -21,6 +21,7 @@ from app.models.database_backup import STATUS_RUNNING, STATUS_SUCCESS, DatabaseB
 from app.models.site_setting import SiteSetting
 from app.models.user import User
 from app.schemas.backup import (
+    BackupDownloadLinkResponse,
     BackupRunListResponse,
     BackupRunOut,
     BackupRunRequestResponse,
@@ -228,13 +229,120 @@ async def list_backup_runs(
 
 @router.get(
     "/runs/{run_id}/download",
-    summary="下载一份成功的 gzip 备份",
+    summary="下载一份成功的 gzip 备份（需带管理员令牌，适合脚本/API 调用）",
 )
 async def download_backup_run(
     run_id: int,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> Response:
+    record = await _downloadable_record(db, run_id)
+    return await _stream_backup(db, record, current_admin.id)
+
+
+# 浏览器下载用的一次性短链接：浏览器直接导航到该地址，边下边写磁盘；
+# 走带 Authorization 头的 XHR 只能把整份备份读进内存（Blob）再保存，
+# 备份到几 GB 时页面会卡死甚至崩溃。
+_DOWNLOAD_LINK_TTL_SECONDS = 60
+_DOWNLOAD_TOKEN_TYPE = "backup_download"
+_used_download_tokens: dict[str, float] = {}
+
+
+async def _consume_token_once(jti: str) -> bool:
+    """令牌只能用一次：有 Redis 时跨进程判重，否则进程内判重。"""
+    import time
+
+    from app.core import redis_client
+
+    client = redis_client.get_redis()
+    if client is not None:
+        return bool(
+            await client.set(
+                redis_client.key("backup_dl", jti),
+                "1",
+                nx=True,
+                ex=_DOWNLOAD_LINK_TTL_SECONDS * 2,
+            )
+        )
+    now = time.monotonic()
+    for key, expires in list(_used_download_tokens.items()):
+        if expires <= now:
+            _used_download_tokens.pop(key, None)
+    if jti in _used_download_tokens:
+        return False
+    _used_download_tokens[jti] = now + _DOWNLOAD_LINK_TTL_SECONDS * 2
+    return True
+
+
+@router.post(
+    "/runs/{run_id}/download-link",
+    response_model=BackupDownloadLinkResponse,
+    summary="生成浏览器直接下载备份用的一次性短链接（60 秒内有效）",
+)
+async def create_backup_download_link(
+    run_id: int,
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+) -> BackupDownloadLinkResponse:
+    import uuid
+    from datetime import timedelta
+
+    import jwt
+
+    from app.core.config import settings
+
+    record = await _downloadable_record(db, run_id)
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=_DOWNLOAD_LINK_TTL_SECONDS)
+    token = jwt.encode(
+        {
+            "type": _DOWNLOAD_TOKEN_TYPE,
+            "run_id": record.id,
+            "sub": str(current_admin.id),
+            "jti": uuid.uuid4().hex,
+            "exp": expires_at,
+        },
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    return BackupDownloadLinkResponse(
+        url=f"{settings.API_V1_PREFIX}/admin/backup/download?token={token}",
+        expires_at=expires_at,
+    )
+
+
+@router.get(
+    "/download",
+    summary="凭一次性短链接下载备份（浏览器直接导航，流式写盘）",
+)
+async def download_backup_by_link(
+    db: DatabaseSession,
+    token: str = Query(..., max_length=2048),
+) -> Response:
+    import jwt
+
+    from app.core.config import settings
+    from app.models.user import UserRole
+
+    invalid = HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN, detail="下载链接无效或已过期，请重新点击下载"
+    )
+    try:
+        claims = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+    except jwt.PyJWTError as exc:
+        raise invalid from exc
+    if claims.get("type") != _DOWNLOAD_TOKEN_TYPE or not claims.get("jti"):
+        raise invalid
+    admin = await db.get(User, int(claims.get("sub") or 0))
+    # 签发后管理员被停用/降级，链接立即失效
+    if admin is None or not admin.is_active or admin.role != UserRole.ADMIN:
+        raise invalid
+    if not await _consume_token_once(str(claims["jti"])):
+        raise invalid
+    record = await _downloadable_record(db, int(claims.get("run_id") or 0))
+    return await _stream_backup(db, record, admin.id)
+
+
+async def _downloadable_record(db, run_id: int) -> DatabaseBackup:
     record = await db.get(DatabaseBackup, run_id)
     # 只能下载已成功且确实有对象的记录；失败记录没有可用的备份文件。
     if (
@@ -246,7 +354,10 @@ async def download_backup_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="备份记录不存在或没有可下载的备份文件",
         )
+    return record
 
+
+async def _stream_backup(db, record: DatabaseBackup, admin_id: int) -> Response:
     cos_config = await storage_service.get_cos_config(db)
     if cos_config is None:
         raise HTTPException(
@@ -268,7 +379,7 @@ async def download_backup_run(
     # 敏感数据导出审计：只记追踪标识，不记备份内容或任何密钥。
     logger.info(
         "Database backup downloaded admin_id=%s run_id=%s object_key=%s size_bytes=%s",
-        current_admin.id,
+        admin_id,
         record.id,
         record.object_key,
         size_bytes,
@@ -281,12 +392,9 @@ async def download_backup_run(
         # 备份是敏感数据：禁止浏览器/中间代理缓存这份响应。
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
     }
     if content_length is not None:
         headers["Content-Length"] = str(content_length)
     # 流式返回：几十 GB 的备份也不会整份进内存。
-    return StreamingResponse(
-        chunks,
-        media_type="application/gzip",
-        headers=headers,
-    )
+    return StreamingResponse(chunks, media_type="application/gzip", headers=headers)

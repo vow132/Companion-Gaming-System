@@ -153,6 +153,24 @@ async def test_websocket_fanout_across_workers(shared_redis):
         await worker_b.stop()
 
 
+async def test_cache_invalidation_reaches_other_workers(shared_redis):
+    from app.services import site_setting_service
+    from app.services.connection_manager import ConnectionManager
+
+    worker_a = ConnectionManager()
+    worker_b = ConnectionManager()
+    await worker_a.start()
+    await worker_b.start()
+    try:
+        await asyncio.sleep(0.3)
+        site_setting_service._HALL_SORT_CACHE["expires_at"] = 10**12
+        await worker_a.publish_cache_invalidation("hall_sort")
+        await _wait_for(lambda: site_setting_service._HALL_SORT_CACHE["expires_at"] == 0.0)
+    finally:
+        await worker_a.stop()
+        await worker_b.stop()
+
+
 async def test_websocket_per_user_connection_cap(monkeypatch):
     from app.services.connection_manager import ConnectionManager
 

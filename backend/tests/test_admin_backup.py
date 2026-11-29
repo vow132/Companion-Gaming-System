@@ -424,3 +424,53 @@ async def test_download_requires_cos_config(
     )
     assert response.status_code == 400
     assert "COS" in response.json()["detail"]
+
+
+async def test_download_link_is_single_use_and_streams(
+    client: AsyncClient, admin_user: dict, registered_user: dict, db_session, monkeypatch
+):
+    """浏览器下载：先换一次性短链接，再凭链接（无需 Authorization 头）流式下载。"""
+    record = _make_run(
+        started_at=datetime(2026, 11, 26, 12, 0, 0),
+        finished_at=datetime(2026, 11, 26, 12, 1, 0),
+        object_key="db-backups/mysql-20261126-120000.sql.gz",
+        size_bytes=6,
+    )
+    db_session.add(record)
+    await db_session.commit()
+
+    async def _get_cos_config(_db):
+        return COS_CONFIG
+
+    async def _open_stream(key, config, **kwargs):
+        return iter([b"gz", b"data"]), 6
+
+    monkeypatch.setattr(storage_service, "get_cos_config", _get_cos_config)
+    monkeypatch.setattr(storage_service, "open_stream_for_config", _open_stream)
+
+    # 非管理员不能换链接
+    denied = await client.post(
+        f"{ADMIN_RUNS}/{record.id}/download-link", headers=auth_header(registered_user)
+    )
+    assert denied.status_code == 403
+
+    link = await client.post(
+        f"{ADMIN_RUNS}/{record.id}/download-link", headers=auth_header(admin_user)
+    )
+    assert link.status_code == 200, link.text
+    url = link.json()["url"]
+    assert url.startswith("/api/v1/admin/backup/download?token=")
+    path = url.removeprefix("/api/v1")
+
+    first = await client.get(path)
+    assert first.status_code == 200
+    assert first.content == b"gzdata"
+    assert first.headers["content-disposition"] == 'attachment; filename="mysql-20261126-120000.sql.gz"'
+    assert first.headers["cache-control"] == "no-store"
+
+    # 同一链接第二次使用失效
+    again = await client.get(path)
+    assert again.status_code == 403
+
+    forged = await client.get(path[:-4] + "abcd")
+    assert forged.status_code == 403

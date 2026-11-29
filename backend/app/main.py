@@ -117,6 +117,7 @@ async def _notification_cleanup_loop() -> None:
     from app.core.singleton import run_exclusive
     from app.services.notification_cleanup import (
         cleanup_expired_notifications,
+        cleanup_old_notifications,
         cleanup_stale_user_sessions,
     )
 
@@ -125,6 +126,13 @@ async def _notification_cleanup_loop() -> None:
             await cleanup_expired_notifications(
                 session,
                 retention_days=settings.NOTIFICATION_RETENTION_DAYS,
+                batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
+            )
+        async with async_session_factory() as session:
+            await cleanup_old_notifications(
+                session,
+                read_retention_days=settings.NOTIFICATION_READ_RETENTION_DAYS,
+                max_retention_days=settings.NOTIFICATION_MAX_RETENTION_DAYS,
                 batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
             )
         async with async_session_factory() as session:

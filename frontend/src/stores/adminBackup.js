@@ -6,7 +6,8 @@
  * - PUT  /admin/backup/settings          保存上述设置（只提交前 5 个字段）
  * - POST /admin/backup/run               立即触发一次手动备份（409 = 已有备份执行中）
  * - GET  /admin/backup/runs?page=&page_size=  备份历史（分页）
- * - GET  /admin/backup/runs/{id}/download    下载 gzip 备份（Content-Disposition 带文件名）
+ * - POST /admin/backup/runs/{id}/download-link  换取 60 秒一次性下载链接，浏览器直接
+ *        导航下载（边下边写盘）；备份可能有几 GB，不能用 XHR 读成 Blob 放进内存
  *
  * 约定与其它后台 store 一致：每个 action 都返回 { success, data, error } 且不抛错；
  * 错误文案优先取后端中文 detail（err.detail / err.original.response.data.detail / err.message）。
@@ -16,7 +17,6 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 import api from '@/utils/api'
-import { downloadBlobFile, parseContentDispositionFilename } from '@/utils/downloadFile'
 
 const emptySettings = {
   enabled: false,
@@ -85,39 +85,17 @@ function normalizeSettings(data) {
   }
 }
 
-// axios 的 headers key 视运行环境可能大小写不一，统一按小写找
-function readContentDisposition(headers) {
-  if (!headers) {
-    return ''
-  }
-  const direct = headers['content-disposition']
-  if (direct) {
-    return direct
-  }
-  const key = Object.keys(headers).find((name) => name.toLowerCase() === 'content-disposition')
-  return key ? headers[key] : ''
-}
-
-function fallbackDownloadName(run) {
-  const key = String(run?.object_key || '')
-  const base = key.split(/[\\/]/).pop()?.trim()
-  if (base) return base
-  return run?.id ? `database-backup-${run.id}.sql.gz` : 'database-backup.sql.gz'
-}
-
-// 下载失败时后端可能返回 JSON，但 responseType=blob 让 data 变成 Blob；
-// 尽量把里面的中文 detail 解出来，解不出来就让调用方用通用文案。
-async function readBlobDetail(data) {
-  if (typeof Blob === 'undefined' || !(data instanceof Blob)) {
-    return null
-  }
-  try {
-    const text = await data.text()
-    const parsed = JSON.parse(text)
-    return typeof parsed?.detail === 'string' && parsed.detail ? parsed.detail : null
-  } catch {
-    return null
-  }
+// 由浏览器原生下载（流式写盘）：同源链接 + download 属性，不离开当前页面
+function startBrowserDownload(url) {
+  if (typeof document === 'undefined') return
+  const link = document.createElement('a')
+  link.href = url
+  link.rel = 'noopener'
+  link.setAttribute('download', '')
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
 }
 
 export const useAdminBackupStore = defineStore('adminBackup', () => {
@@ -224,23 +202,13 @@ export const useAdminBackupStore = defineStore('adminBackup', () => {
     }
     error.value = ''
     try {
-      const response = await api.get(`/admin/backup/runs/${run.id}/download`, {
-        responseType: 'blob',
-      })
-      const payload = response.data
-      const blob = typeof Blob !== 'undefined' && payload instanceof Blob
-        ? payload
-        : new Blob([payload], { type: 'application/gzip' })
-      const filename =
-        parseContentDispositionFilename(readContentDisposition(response.headers)) ||
-        fallbackDownloadName(run)
-      downloadBlobFile(blob, filename)
-      return { success: true, data: { filename } }
+      const response = await api.post(`/admin/backup/runs/${run.id}/download-link`)
+      const url = response.data?.url
+      if (!url) throw new Error('未获取到下载链接')
+      startBrowserDownload(url)
+      return { success: true, data: { url } }
     } catch (err) {
-      const detail =
-        err?.detail ??
-        err?.original?.response?.data?.detail ??
-        (await readBlobDetail(err?.original?.response?.data))
+      const detail = err?.detail ?? err?.original?.response?.data?.detail
       const message = (typeof detail === 'string' && detail) || err?.message || '下载备份失败'
       error.value = message
       return { success: false, error: message, detail: detail ?? null }

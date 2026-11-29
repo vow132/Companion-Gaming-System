@@ -14,6 +14,7 @@ from app.models.user import User
 from app.schemas.site_setting import SiteSettingResponse, SiteSettingUpdate
 from app.schemas.user import MessageResponse
 from app.services.file_service import save_image_upload
+from app.core.post_commit import run_after_commit
 from app.services.site_setting_service import invalidate_hall_sort_cache
 
 router = APIRouter(prefix="/admin/site", tags=["admin-site"])
@@ -77,14 +78,20 @@ async def update_site_settings(
     setting.updated_by = current_admin.id
     await db.flush()
     await db.refresh(setting)
-    # 进程内缓存失效：放在 refresh 之后、事务 commit 之前。极端情况下另一个
-    # 工作进程/请求可能在本事务提交前的一瞬读到旧值，但缓存 15 秒内自愈，
-    # 这个窗口可以接受，且不必为此引入跨进程失效机制。
-    invalidate_hall_sort_cache()
+    # 缓存失效放到事务提交之后（提交前失效会被并发请求用旧值重新填上），
+    # 并广播给其他 worker / 副本，各自立即丢弃缓存。
+    await run_after_commit(_invalidate_hall_sort_everywhere)
     if setting.hall_sort_mode != old_hall_sort_mode:
         # 排序方向变了：广播给在线大厅（post-commit 注册，回滚时自动作废）
         await broadcast_hall_sort_changed(sort_mode=setting.hall_sort_mode)
     return setting
+
+
+async def _invalidate_hall_sort_everywhere() -> None:
+    from app.services.connection_manager import get_connection_manager
+
+    invalidate_hall_sort_cache()
+    await get_connection_manager().publish_cache_invalidation("hall_sort")
 
 
 @router.put("/logo", response_model=SiteSettingResponse, summary="上传站点 Logo")

@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     NOTIFICATION_RETENTION_DAYS: int = 2
     NOTIFICATION_CLEANUP_BATCH_SIZE: int = 2000
     NOTIFICATION_CLEANUP_INTERVAL_SECONDS: int = 6 * 3600
+    # 普通通知保留：已读 90 天、最长 365 天（0 = 不按该规则清理）
+    NOTIFICATION_READ_RETENTION_DAYS: int = 90
+    NOTIFICATION_MAX_RETENTION_DAYS: int = 365
 
     # Wallet: platform commission rate charged on order settlement.
     # Booster income = order_price * (1 - COMMISSION_RATE), rounded to cents.

@@ -309,6 +309,7 @@ async def _check_conversation_access(user_id: int, conversation_id: int) -> bool
 
 
 _TYPING_MIN_INTERVAL_SECONDS = 2.0
+_TYPING_ACCESS_CACHE_SECONDS = 60.0
 
 
 @router.websocket("/ws")
@@ -371,7 +372,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
     connection_manager = get_connection_manager()
     await connection_manager.connect(current_user.id, websocket, session_id)
     connected_at = time.monotonic()
-    allowed_conversations: set[int] = set()
+    allowed_conversations: dict[int, float] = {}
     typing_sent_at: dict[int, float] = {}
     close_code: int | None = None
     disconnect_kind = "client_disconnect"
@@ -453,7 +454,8 @@ async def chat_websocket(websocket: WebSocket) -> None:
             now_typing = time.monotonic()
             if now_typing - typing_sent_at.get(conversation_id, 0.0) < _TYPING_MIN_INTERVAL_SECONDS:
                 continue
-            if conversation_id not in allowed_conversations:
+            # 权限缓存 60 秒：被移出会话的用户最多 60 秒后不能再发输入提示
+            if allowed_conversations.get(conversation_id, 0.0) <= now_typing:
                 has_access = await _check_conversation_access(
                     user_id=current_user.id,
                     conversation_id=conversation_id,
@@ -463,8 +465,9 @@ async def chat_websocket(websocket: WebSocket) -> None:
                         _build_ws_event("error", {"message": "无权访问该会话"})
                     )
                     continue
-                if len(allowed_conversations) < 200:
-                    allowed_conversations.add(conversation_id)
+                if len(allowed_conversations) >= 200:
+                    allowed_conversations.clear()
+                allowed_conversations[conversation_id] = now_typing + _TYPING_ACCESS_CACHE_SECONDS
             typing_sent_at[conversation_id] = now_typing
 
             await connection_manager.send_to_conversation(

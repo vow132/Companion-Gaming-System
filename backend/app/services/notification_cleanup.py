@@ -113,3 +113,47 @@ async def cleanup_stale_user_sessions(
             retention_days,
         )
     return deleted_total
+
+
+async def cleanup_old_notifications(
+    session: AsyncSession,
+    *,
+    read_retention_days: int,
+    max_retention_days: int,
+    batch_size: int = 2000,
+) -> int:
+    """普通通知保留策略：已读的保留 ``read_retention_days`` 天，任何通知最多保留
+    ``max_retention_days`` 天。
+
+    通知只是提醒，业务事实都在订单/钱包/售后表里；不设上限的话，这张表会随
+    用户量和时间线性增长，拖慢未读数和列表查询。聊天消息不在这里清理：它们
+    是售后与纠纷的证据，单独长期保存。
+    """
+    total = 0
+    statements = []
+    if read_retention_days > 0:
+        statements.append(
+            "DELETE FROM notifications WHERE is_read = 1 AND created_at < "
+            f"DATE_SUB(UTC_TIMESTAMP(), INTERVAL {int(read_retention_days)} DAY) "
+            "LIMIT {batch}"
+        )
+    if max_retention_days > 0:
+        statements.append(
+            "DELETE FROM notifications WHERE created_at < "
+            f"DATE_SUB(UTC_TIMESTAMP(), INTERVAL {int(max_retention_days)} DAY) "
+            "LIMIT {batch}"
+        )
+    batch_size = max(1, min(int(batch_size), 50_000))
+    for template in statements:
+        statement = text(template.format(batch=batch_size))
+        while True:
+            result = await session.execute(statement)
+            await session.commit()
+            deleted = result.rowcount or 0
+            total += deleted
+            if deleted < batch_size:
+                break
+            await asyncio.sleep(_BATCH_YIELD_SECONDS)
+    if total:
+        logger.info("Notification retention removed %s rows", total)
+    return total
