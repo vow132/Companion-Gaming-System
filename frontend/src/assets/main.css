@@ -606,6 +606,21 @@
     @apply border-0 bg-transparent px-3 py-1.5 shadow-none;
   }
 
+  /* 分组 tab（管理台）：每组一行，组名在左，窄屏下组内自动换行 */
+  .tab-bar--grouped {
+    @apply flex w-full flex-col items-stretch gap-1;
+  }
+  .tab-group {
+    @apply flex flex-wrap items-center gap-1;
+  }
+  .tab-group + .tab-group {
+    border-top: 1px solid var(--line-1);
+    padding-top: 4px;
+  }
+  .tab-group__label {
+    @apply w-full px-2 pt-1 text-[11px] font-semibold tracking-[0.08em] text-ink-3 sm:w-20 sm:shrink-0 sm:whitespace-nowrap sm:pt-0;
+  }
+
   .tab-bar .tab-pill:hover {
     color: var(--text-1);
   }

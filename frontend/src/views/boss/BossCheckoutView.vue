@@ -8,6 +8,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
 import BottomSheet from '@/components/boss/BottomSheet.vue'
+import CouponPicker from '@/components/boss/CouponPicker.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import { LEVEL_LABEL, WORK_STATUS_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
 
@@ -41,8 +42,12 @@ const maxQuantity = computed(() => {
   return Math.max(1, Math.min(99, p.daily_limit - Number(p.today_ordered || 0)))
 })
 const total = computed(() => (sku.value ? Number(sku.value.price) * form.quantity : 0))
+// 优惠券：平台补贴优惠部分，老板只付差价
+const coupon = ref(null)
+const discount = computed(() => Math.min(Number(coupon.value?.discount || 0), total.value))
+const payable = computed(() => Math.max(0, Math.round((total.value - discount.value) * 100) / 100))
 const balance = computed(() => Number(wallet.value?.available_balance ?? 0))
-const shortfall = computed(() => Math.max(0, total.value - balance.value))
+const shortfall = computed(() => Math.max(0, Math.round((payable.value - balance.value) * 100) / 100))
 const eligible = computed(() =>
   candidates.value.filter((b) => b.work_status !== 'RESTING' && (sku.value?.required_level !== 'ACE' || b.booster_level === 'ACE')),
 )
@@ -70,6 +75,7 @@ async function submit() {
       game_account: form.game_account || undefined,
       game_password: form.game_password || undefined,
       notes: form.notes || undefined,
+      coupon_id: coupon.value?.id || undefined,
     })
     router.replace({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
@@ -191,8 +197,15 @@ onMounted(async () => {
             <span class="bx-num">¥{{ formatMoney(balance) }}</span>
           </div>
           <div class="mt-2 flex items-center justify-between text-sm">
-            <span class="bx-muted">本单托管</span>
+            <span class="bx-muted">订单金额</span>
             <span class="bx-num">¥{{ formatMoney(total) }}</span>
+          </div>
+          <div class="mt-2">
+            <CouponPicker v-model="coupon" scope="PRODUCT" :total="total" />
+          </div>
+          <div class="mt-2 flex items-center justify-between text-sm">
+            <span class="bx-muted">本单实付（托管）</span>
+            <span class="bx-num font-semibold">¥{{ formatMoney(payable) }}</span>
           </div>
           <div v-if="shortfall > 0" class="warn mt-4">
             <span>余额还差 ¥{{ formatMoney(shortfall) }}，充值后即可下单</span>
@@ -205,8 +218,8 @@ onMounted(async () => {
         <div class="pay-bar">
           <div class="bx-container flex max-w-3xl items-center gap-4 md:px-0">
             <div class="flex-1">
-              <p class="text-xs bx-faint">合计</p>
-              <p class="flex items-baseline gap-0.5"><span class="bx-price text-lg">¥</span><span class="bx-price text-4xl">{{ formatMoney(total) }}</span></p>
+              <p class="text-xs bx-faint">实付<template v-if="discount > 0"> · 已优惠 ¥{{ formatMoney(discount) }}</template></p>
+              <p class="flex items-baseline gap-0.5"><span class="bx-price text-lg">¥</span><span class="bx-price text-4xl">{{ formatMoney(payable) }}</span></p>
             </div>
             <button type="button" class="bx-btn bx-btn-primary min-w-[150px]" :disabled="!canSubmit" @click="submit">
               {{ submitting ? '提交中…' : '确认支付' }}

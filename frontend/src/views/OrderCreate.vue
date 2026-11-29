@@ -11,6 +11,7 @@ import { useAppUpdateStore } from '@/stores/appUpdate'
 import { useSiteStore } from '@/stores/site'
 import BottomSheet from '@/components/boss/BottomSheet.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
+import CouponPicker from '@/components/boss/CouponPicker.vue'
 import DesignationPicker from '@/components/order/DesignationPicker.vue'
 import SignedImage from '@/components/SignedImage.vue'
 import api from '@/utils/api'
@@ -281,9 +282,15 @@ const effectiveClaims = computed(() => (
   claimMode.value === 'designated' ? 1 : Math.max(1, Math.trunc(Number(formData.value.max_claims) || 1))
 ))
 const escrowTotal = computed(() => Math.round(unitPrice.value * effectiveClaims.value * 100) / 100)
+// 优惠券（自定义发单范围）：平台补贴优惠部分，老板只冻结差价；管理员发单不能用券
+const coupon = ref(null)
+const couponDiscount = computed(() => (
+  isAdminPublisher.value ? 0 : Math.min(Number(coupon.value?.discount || 0), escrowTotal.value)
+))
+const payableTotal = computed(() => Math.max(0, Math.round((escrowTotal.value - couponDiscount.value) * 100) / 100))
 const balanceShortfall = computed(() => {
   if (isAdminPublisher.value || walletBalance.value == null) return 0
-  return Math.max(0, Math.round((escrowTotal.value - walletBalance.value) * 100) / 100)
+  return Math.max(0, Math.round((payableTotal.value - walletBalance.value) * 100) / 100)
 })
 // 本单实际服务费率（%）：逐单开关开启时看本单设置，否则按全局费率
 const effectiveFeeRate = computed(() => {
@@ -312,7 +319,8 @@ const advancedSummary = computed(() => {
     parts.push(`${DEFAULT_PAYOUT_DELAY_DAYS} 天到账`)
   } else {
     const text = `${days > 0 ? `${days}天` : ''}${hours > 0 ? `${hours}小时` : ''}`
-    parts.push(text ? `${text}到账` : '完结即到账')
+    // 后端不接受 0 天 0 小时：摘要直接提示，不要写成「完结即到账」误导发单人
+    parts.push(text ? `${text}到账` : '到账时效不能为 0')
   }
   parts.push(formData.value.require_delivery_image ? '结单需截图' : '结单不强制截图')
   const compensation = Number(formData.value.compensation_amount)
@@ -654,6 +662,9 @@ async function publishOrder() {
       if (individualServiceFeeEnabled.value) {
         payload.service_fee_enabled = formData.value.service_fee_enabled
         if (serviceFeeRate != null) payload.service_fee_rate = serviceFeeRate
+      }
+      if (!isAdminPublisher.value && coupon.value?.id) {
+        payload.coupon_id = coupon.value.id
       }
       const keptAttachments = carriedAttachments()
       if (keptAttachments.length) {
@@ -1091,10 +1102,16 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
               </div>
             </div>
 
+            <div v-if="!isAdminPublisher" class="summary-coupon">
+              <CouponPicker v-model="coupon" scope="CUSTOM" :total="escrowTotal" />
+            </div>
+
             <div class="summary-total">
               <div class="min-w-0 flex-1">
-                <p class="text-xs bx-faint">{{ isAdminPublisher ? '订单金额（管理员发单不冻结余额）' : '托管合计' }}</p>
-                <p class="flex items-baseline gap-0.5"><span class="bx-price text-lg">¥</span><span class="bx-price text-3xl md:text-4xl">{{ escrowTotal.toFixed(2) }}</span></p>
+                <p class="text-xs bx-faint">
+                  {{ isAdminPublisher ? '订单金额（管理员发单不冻结余额）' : '实付托管' }}<template v-if="couponDiscount > 0"> · 已优惠 ¥{{ couponDiscount.toFixed(2) }}</template>
+                </p>
+                <p class="flex items-baseline gap-0.5"><span class="bx-price text-lg">¥</span><span class="bx-price text-3xl md:text-4xl">{{ payableTotal.toFixed(2) }}</span></p>
               </div>
               <div class="flex shrink-0 gap-2">
                 <button v-if="createdOrderUploadFailed" type="button" class="bx-btn bx-btn-ghost" @click="router.push({ name: 'order-detail', params: { id: createdOrderId } })">查看已创建订单</button>
@@ -1356,6 +1373,10 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
 }
 .summary--boss { bottom: calc(64px + env(safe-area-inset-bottom)); }
 .summary-total { display: flex; align-items: center; gap: 12px; }
+.summary-coupon { margin-bottom: 8px; }
+@media (min-width: 1024px) {
+  .summary-coupon { margin: 12px 0 0; }
+}
 .summary-detail { display: none; }
 @media (min-width: 768px) {
   .summary { bottom: 16px; margin: 0; padding: 20px; border-radius: 22px; border: 1px solid var(--bx-line); }

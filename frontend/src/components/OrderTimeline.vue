@@ -42,7 +42,9 @@ const steps = computed(() => {
     { key: 'created', title: '需求已发出', time: fmt(o.created_at), active: true, done: true },
     { key: 'accept', title: '接手订单', time: s === 'PENDING' ? '等待中…' : (o.locked_at ? fmt(o.locked_at) : '—'), active: ['LOCKED','DELIVERED','COMPLETED','DISPUTED'].includes(s), done: ['LOCKED','DELIVERED','COMPLETED','DISPUTED'].includes(s), pending: s === 'PENDING' },
     { key: 'locked', title: '进行中', time: o.locked_at ? fmt(o.locked_at) : '未开始', active: ['LOCKED','DELIVERED','COMPLETED','DISPUTED'].includes(s), done: ['LOCKED','DELIVERED','COMPLETED','DISPUTED'].includes(s) },
-    { key: 'delivered', title: ['DELIVERED','COMPLETED'].includes(s) ? '已结束' : '待结束', time: o.delivered_at ? fmt(o.delivered_at) : '未结束', active: ['DELIVERED','COMPLETED'].includes(s), done: ['DELIVERED','COMPLETED'].includes(s) },
+    // 名额制订单的交付时间记在各名额上，订单级 delivered_at 可能为空：
+    // 已结束时不能再显示「未结束」，没有时间就只写「已交付」。
+    { key: 'delivered', title: ['DELIVERED','COMPLETED'].includes(s) ? '已结束' : '待结束', time: o.delivered_at ? fmt(o.delivered_at) : (['DELIVERED','COMPLETED'].includes(s) ? '已交付' : '未结束'), active: ['DELIVERED','COMPLETED'].includes(s), done: ['DELIVERED','COMPLETED'].includes(s) },
     { key: 'completed', title: '老板已确认', time: o.completed_at ? fmt(o.completed_at) : '待确认', active: s === 'COMPLETED', done: s === 'COMPLETED' },
   ]
 })

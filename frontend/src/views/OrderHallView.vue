@@ -236,10 +236,35 @@ function getAttachment(order) {
   return typeof url === 'string' && url.startsWith('/uploads/orders/') ? url : ''
 }
 
+// 打手分成档位（/me/commission）：按全局费率收费的订单，结算时用打手自己的档位费率
+const myCommission = ref(null)
+async function loadMyCommission() {
+  if (!authStore.isBooster) return
+  try {
+    myCommission.value = (await api.get('/me/commission')).data
+  } catch {
+    myCommission.value = null
+  }
+}
+
+// 打手到手金额：有服务费时才显示（费率 0 时到手 = 价格，不重复展示）
+function getTakeHome(order) {
+  const price = Number(order?.price)
+  if (!Number.isFinite(price) || price <= 0) return null
+  const tierApplies = myCommission.value?.enabled && order.service_fee_source === 'GLOBAL'
+  const rate = tierApplies ? Number(myCommission.value.current_rate) : Number(order.service_fee_rate || 0)
+  if (!Number.isFinite(rate) || rate <= 0) return null
+  return Math.round(price * (1 - rate / 100) * 100) / 100
+}
+
 // 元信息拆成独立 chip：炸单赔偿 / 到账时效 / 当前情况各自换行也不互相截断。
 // tone 只影响底色，文案与卡片原先单行拼接的片段一一对应。
 function getMetaChips(order) {
   const chips = []
+  const takeHome = authStore.isBooster ? getTakeHome(order) : null
+  if (takeHome != null) {
+    chips.push({ key: 'net', label: `到手约 ${formatPrice(takeHome)}`, tone: 'net' })
+  }
   if (order.compensation_amount) {
     chips.push({
       key: 'compensation',
@@ -260,6 +285,7 @@ function getMetaChips(order) {
 
 function getMetaChipClass(chip) {
   // 当前情况是接单决策的关键数字，用更实的底色；其余两条保持中性，避免卡片内颜色过多。
+  if (chip?.tone === 'net') return 'tag tabular-nums !bg-success-soft !text-success'
   if (chip?.tone === 'claims') return 'tag tabular-nums !bg-surface-3 !text-ink-1'
   return 'tag tabular-nums !bg-surface-3 !text-ink-2'
 }
@@ -728,6 +754,7 @@ async function startHallLifecycle() {
 }
 
 onMounted(() => {
+  loadMyCommission()
   hallUnmounted = false
   if (!countdownTimer) {
     countdownTimer = window.setInterval(() => {

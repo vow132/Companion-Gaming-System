@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import AuthShell from '@/components/auth/AuthShell.vue'
 import { useCountdown } from '@/composables/useCountdown'
@@ -11,6 +11,9 @@ import { PAGE_BACKGROUNDS } from '@/data/gameImages'
 import { getGamePlatformLabel, getGameServiceTypes, resolveGameVisual } from '@/utils/gameCatalog'
 
 const router = useRouter()
+const route = useRoute()
+// 通过邀请链接（/register?invite=CODE）注册：带上邀请码，好友首单后邀请人获得返利
+const inviteCode = ref(String(route.query.invite || '').trim().toUpperCase().slice(0, 16))
 const authStore = useAuthStore()
 const gamesStore = useGamesStore()
 const siteStore = useSiteStore()
@@ -200,7 +203,7 @@ async function handleRegister() {
     password.value,
     emailCodeRequired.value ? '' : captchaId.value,
     emailCodeRequired.value ? '' : captchaCode.value.trim(),
-    { emailCode: emailCodeRequired.value ? emailCode.value : '', remember: remember.value },
+    { emailCode: emailCodeRequired.value ? emailCode.value : '', remember: remember.value, inviteCode: inviteCode.value },
   )
   if (result.success) {
     router.push('/')
@@ -254,6 +257,10 @@ onMounted(async () => {
 
       <div v-if="errorMessage" class="message-error">
         {{ errorMessage }}
+      </div>
+
+      <div v-if="inviteCode" class="message-info" data-testid="register-invite">
+        好友邀请你加入（邀请码 {{ inviteCode }}），注册后可能获得新人优惠券。
       </div>
 
       <form class="space-y-5" @submit.prevent="handleRegister">

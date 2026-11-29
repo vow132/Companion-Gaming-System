@@ -697,6 +697,9 @@ class OrderCancellationMixin:
                 if int(settled_result.scalar() or 0) > 0:
                     order.status = OrderStatus.COMPLETED
                     order.completed_at = now
+                    from app.services import marketing_service
+
+                    await marketing_service.on_order_completed(self._db, order)
                 else:
                     order.status = OrderStatus.CANCELLED
                     order.cancelled_at = order.cancelled_at or now

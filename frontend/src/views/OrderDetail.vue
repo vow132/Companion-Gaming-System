@@ -369,6 +369,10 @@ const detailStats = computed(() => {
   if (o.service_type) items.push({ icon: 'S', label: '服务', value: o.service_type })
   if (o.server) items.push({ icon: 'R', label: '区服', value: o.server })
   items.push({ icon: '$', label: '金额', value: formatOrderPrice(o), valueClass: 'text-price' })
+  // 发单人自己看：用过优惠券时写明平台补贴了多少（打手按原价结算，不展示给打手）
+  if (isOwner.value && Number(o.coupon_discount) > 0) {
+    items.push({ icon: '券', label: '优惠券', value: `平台补贴 -${formatPrice(o.coupon_discount)}`, valueClass: 'text-success' })
+  }
   items.push({ icon: 'T', label: '发布时间', value: formatShortDate(o.created_at) })
   return items
 })

@@ -60,6 +60,18 @@ const routes = [
     meta: { title: '我的订单', layout: 'boss', requiresAuth: true },
   },
   {
+    path: '/me/coupons',
+    name: 'boss-coupons',
+    component: () => import('@/views/boss/BossCouponsView.vue'),
+    meta: { title: '我的优惠券', layout: 'boss', requiresAuth: true },
+  },
+  {
+    path: '/me/invite',
+    name: 'boss-invite',
+    component: () => import('@/views/boss/BossInviteView.vue'),
+    meta: { title: '邀请好友', layout: 'boss', requiresAuth: true },
+  },
+  {
     path: '/apply',
     name: 'boss-apply',
     component: () => import('@/views/boss/BossApplyView.vue'),

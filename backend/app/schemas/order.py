@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from app.core.money import resolve_service_fee_rate
+from app.core.privacy import mask_email
 from app.models.order import DEFAULT_PAYOUT_DELAY_DAYS, PaymentStatus, ClaimStatus
 from app.models.order_cancel_request import OrderCancelRequestStatus
 from app.schemas.serializers import serialize_datetime_utc
@@ -159,6 +160,9 @@ class OrderCreate(BaseModel):
     description_raw: str | None = Field(default=None, max_length=2000, description="原始需求描述")
     max_claims: int = Field(default=1, ge=1, le=100)
     # 指定派单（v1）：点名一个接单人，且必须只有 1 个名额。
+    coupon_id: int | None = Field(
+        default=None, ge=1, description="使用的优惠券（用户券 ID）；平台补贴优惠部分"
+    )
     designated_booster_id: int | None = Field(
         default=None,
         ge=1,
@@ -592,10 +596,15 @@ class UserBrief(BaseModel):
 
     id: int
     username: str
+    # 交易对方可见：邮箱一律脱敏（p***@example.com），完整邮箱只在后台接口返回
     email: str
     role: str | None = Field(default=None, description="发布人角色：ADMIN=管理员发布，USER=用户发布")
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("email")
+    def _mask_email(self, value: str) -> str:
+        return mask_email(value)
 
 
 class DesignatedBoosterBrief(BaseModel):
@@ -718,6 +727,13 @@ class OrderResponse(BaseModel):
     service_fee_amount: Decimal | None = Field(
         default=None,
         description="服务费金额 = 订单金额 × 有效费率（分位四舍五入）",
+    )
+    service_fee_source: str | None = Field(
+        default=None,
+        description="费率来源：GLOBAL 全局（开启分成档位时按打手档位结算）/ CUSTOM 逐单 / OFF 不收",
+    )
+    coupon_discount: Decimal | None = Field(
+        default=None, description="优惠券优惠金额（平台补贴；老板实付 = 托管总额 - 优惠）"
     )
     net_amount: Decimal | None = Field(
         default=None,
@@ -924,7 +940,7 @@ class OrderClaimItem(BaseModel):
     order_id: int = Field(description="订单ID")
     booster_id: int = Field(description="报名用户ID")
     booster_nickname: str | None = Field(default=None, description="报名用户昵称")
-    booster_email: str | None = Field(default=None, description="报名用户邮箱")
+    booster_email: str | None = Field(default=None, description="报名用户邮箱（脱敏）")
     status: str = Field(default="CLAIMED", description="名额状态：CLAIMED/DELIVERED/SETTLED/CANCELLED")
     delivery_note: str | None = Field(default=None, description="交付汇报说明")
     delivery_attachments: DeliveryAttachmentList | None = Field(
@@ -984,6 +1000,10 @@ class OrderClaimItem(BaseModel):
         return serialize_datetime_utc(value)
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("booster_email")
+    def _mask_booster_email(self, value: str | None) -> str | None:
+        return mask_email(value)
 
 
 class OrderClaimListResponse(BaseModel):

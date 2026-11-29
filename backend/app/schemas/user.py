@@ -74,6 +74,10 @@ class UserRegister(BaseModel):
         description="N 天内免登录；false 时会话最多 24 小时",
     )
 
+    invite_code: str | None = Field(
+        default=None, max_length=16, description="邀请码（通过邀请链接注册时带上）"
+    )
+
     @field_validator("username")
     @classmethod
     def validate_username(cls, v: str) -> str:

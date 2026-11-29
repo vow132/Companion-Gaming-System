@@ -161,6 +161,12 @@ onMounted(async () => {
             <p class="text-xs font-medium uppercase tracking-[0.12em] text-primary">当前保证金权益</p>
             <span class="tag !bg-primary !text-white">{{ currentTierLabel }}</span>
           </div>
+          <!-- 保证金功能关闭时后端不施加任何档位限制（无等待、无每日上限），
+               不能再按档位表展示「等待 30 秒」之类的权益，免得打手误会 -->
+          <p v-if="overview.enabled === false" class="mt-3 text-sm text-ink-1">
+            保证金功能未开启：接单不受档位限制，无需等待、不限每日单数。
+          </p>
+          <template v-else>
           <p class="mt-3 text-sm text-ink-1">
             接单等待 {{ formatWaitSeconds(overview.wait_seconds) }}
             <span class="mx-2 text-ink-3">·</span>
@@ -178,6 +184,7 @@ onMounted(async () => {
               下次刷新 {{ formatDateTime(overview.daily_limit_reset_at) }}
             </template>
           </p>
+          </template>
         </article>
       </div>
     </section>

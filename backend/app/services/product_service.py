@@ -429,6 +429,7 @@ class ProductService:
             server=payload.server,
             boss_contact=payload.boss_contact,
             notes=payload.notes,
+            coupon_id=payload.coupon_id,
         )
         order = await get_order_service(self._db).create_order(
             order_data,

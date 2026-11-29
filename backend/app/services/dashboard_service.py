@@ -44,7 +44,8 @@ class DashboardService:
         user_count_q = select(func.count()).select_from(User)
         total_users = (await self.db.execute(user_count_q)).scalar_one()
 
-        booster_count_q = select(func.count()).where(User.role != UserRole.ADMIN)
+        # 2026-11-29 角色拆分后 USER 是老板，只有 BOOSTER 才算打手
+        booster_count_q = select(func.count()).where(User.role == UserRole.BOOSTER)
         total_boosters = (await self.db.execute(booster_count_q)).scalar_one()
 
         # Order counts
@@ -211,7 +212,7 @@ class DashboardService:
             )
             .outerjoin(claim_stats, User.id == claim_stats.c.booster_id)
             .outerjoin(legacy_completed, User.id == legacy_completed.c.booster_id)
-            .where(User.role != UserRole.ADMIN)
+            .where(User.role == UserRole.BOOSTER)
             .order_by(
                 revenue_expr.desc(),
                 completed_count_expr.desc(),

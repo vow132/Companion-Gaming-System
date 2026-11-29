@@ -1,4 +1,5 @@
 <script setup>
+import BoosterIncomePanel from '@/components/wallet/BoosterIncomePanel.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -413,12 +414,19 @@ async function contactPlatformForAfterSale() {
 }
 
 // 统计卡＝白卡同款，仅数字颜色区分语义（文档 5 节：可用余额/提现=ink-1、冻结=warning、收入=success）
-const statCards = computed(() => [
-  { label: '可用余额', value: formatPrice(walletInfo.value.available_balance), valueClass: 'text-ink-1', cardClass: 'stat-card' },
-  { label: '冻结金额', value: formatPrice(walletInfo.value.frozen_balance), valueClass: 'text-warning', cardClass: 'stat-card' },
-  { label: '累计收入', value: formatPrice(walletInfo.value.total_income), valueClass: 'text-success', cardClass: 'stat-card' },
-  { label: '累计提现', value: formatPrice(walletInfo.value.total_withdrawn), valueClass: 'text-ink-1', cardClass: 'stat-card' },
-])
+// 老板只下单不接单：没有「订单收入」，冻结的钱就是发单托管，按老板的说法展示
+const statCards = computed(() => (authStore.isBoss
+  ? [
+      { label: '可用余额', value: formatPrice(walletInfo.value.available_balance), valueClass: 'text-ink-1', cardClass: 'stat-card' },
+      { label: '托管中', value: formatPrice(walletInfo.value.frozen_balance), valueClass: 'text-warning', cardClass: 'stat-card' },
+      { label: '累计提现', value: formatPrice(walletInfo.value.total_withdrawn), valueClass: 'text-ink-1', cardClass: 'stat-card' },
+    ]
+  : [
+      { label: '可用余额', value: formatPrice(walletInfo.value.available_balance), valueClass: 'text-ink-1', cardClass: 'stat-card' },
+      { label: '冻结金额', value: formatPrice(walletInfo.value.frozen_balance), valueClass: 'text-warning', cardClass: 'stat-card' },
+      { label: '累计收入', value: formatPrice(walletInfo.value.total_income), valueClass: 'text-success', cardClass: 'stat-card' },
+      { label: '累计提现', value: formatPrice(walletInfo.value.total_withdrawn), valueClass: 'text-ink-1', cardClass: 'stat-card' },
+    ]))
 
 const transactions = computed(() => walletStore.transactions)
 const transactionsPagination = computed(() => walletStore.transactionsPagination)
@@ -592,6 +600,10 @@ onUnmounted(() => {
               提现
             </button>
           </div>
+          <!-- 后台没配置在线充值时给出去路：老板要先有余额才能下单 -->
+          <p v-if="!rechargeConfig.enabled && !authStore.isAdmin" class="text-sm text-ink-2">
+            在线充值暂未开放，如需充值请联系管理员。
+          </p>
         </div>
 
         <!-- 手机 2×2 统计卡，桌面端一行四张 -->
@@ -605,7 +617,7 @@ onUnmounted(() => {
     </section>
 
     <!-- 审核中订单：已交付汇报、等待订单发布人审核打款的接单记录 -->
-    <section v-if="!authStore.isAdmin" class="surface-card p-4 sm:p-6 lg:p-8">
+    <section v-if="!authStore.isAdmin && !authStore.isBoss" class="surface-card p-4 sm:p-6 lg:p-8">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-lg font-semibold text-ink-1">交付结算中的订单</h2>
         <div class="flex flex-wrap justify-end gap-2 text-xs font-semibold tabular-nums">
@@ -658,6 +670,8 @@ onUnmounted(() => {
 
     <div class="wallet-grid">
     <!-- 保证金：可用余额转入保证金，按门槛匹配阶梯权益 -->
+    <BoosterIncomePanel v-if="authStore.isBooster" />
+
     <section v-if="!authStore.isAdmin && showDepositCard" class="surface-card border-primary/30 p-4 sm:p-6 lg:p-8">
       <div class="flex items-center justify-between gap-4">
         <div>

@@ -67,7 +67,9 @@ def _to_decimal(value: Decimal | int | str) -> Decimal:
     return Decimal(str(value))
 
 
-def calculate_order_income(order: Order, payout_amount: Decimal | None = None) -> Decimal:
+def calculate_order_income(
+    order: Order, payout_amount: Decimal | None = None, fee_rate: Decimal | None = None
+) -> Decimal:
     """Return the concrete booster income used by order settlement.
 
     An explicit payout is already the net amount agreed by the reviewer and
@@ -79,8 +81,9 @@ def calculate_order_income(order: Order, payout_amount: Decimal | None = None) -
     """
     if payout_amount is not None:
         return _to_decimal(payout_amount).quantize(_CENT, rounding=ROUND_HALF_UP)
+    # fee_rate：打手分成档位给出的费率（百分数），优先于订单烙盘的费率
     commission_rate = resolve_service_fee_rate(
-        getattr(order, "service_fee_rate", None)
+        fee_rate if fee_rate is not None else getattr(order, "service_fee_rate", None)
     )
     return (
         _to_decimal(order.price) * (Decimal("1") - commission_rate)
@@ -664,6 +667,7 @@ class WalletService:
         payout_amount: Decimal | None = None,
         note: str | None = None,
         booster_id: int | None = None,
+        fee_rate: Decimal | None = None,
     ) -> Optional[WalletTransaction]:
         """
         Credit a booster's income for an order.
@@ -701,7 +705,7 @@ class WalletService:
             if note:
                 remark = f"{remark}：{note}"
         else:
-            income = calculate_order_income(order)
+            income = calculate_order_income(order, fee_rate=fee_rate)
             remark = f"订单 #{order.id} 结算收入"
             if note:
                 remark = f"{remark}：{note}"

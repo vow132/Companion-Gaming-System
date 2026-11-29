@@ -169,7 +169,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function register(email, username, password, captchaId, captchaCode, options = {}) {
-    const { emailCode = '', remember = false } = options
+    const { emailCode = '', remember = false, inviteCode = '' } = options
     loading.value = true
     error.value = null
 
@@ -186,6 +186,7 @@ export const useAuthStore = defineStore('auth', () => {
       if (captchaId) payload.captcha_id = captchaId
       if (captchaCode) payload.captcha_code = captchaCode
       if (emailCode) payload.email_code = String(emailCode).trim()
+      if (inviteCode) payload.invite_code = String(inviteCode).trim()
 
       const response = await api.post('/auth/register', payload)
       applyTokenResponse(response.data, !!remember)

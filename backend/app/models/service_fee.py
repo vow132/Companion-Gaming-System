@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Numeric
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -40,6 +40,15 @@ class ServiceFeeSetting(Base):
         server_default="0",
     )
 
+    # 打手分成档位（2026-11-29）：开启后，按全局费率收费的订单在结算时改用
+    # 打手所在档位的费率（见 commission_tiers）；发布人逐单自定义的费率不变。
+    tiers_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    # 档位统计窗口：最近 N 天结算的单数；0 = 累计全部
+    tier_window_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=30, server_default="30"
+    )
     updated_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

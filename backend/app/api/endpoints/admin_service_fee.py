@@ -14,7 +14,21 @@ from fastapi import APIRouter, Depends
 from app.api.deps import CurrentUser, DatabaseSession, get_current_admin
 from app.models.user import User
 from app.schemas.service_fee import ServiceFeeSettingsResponse, ServiceFeeSettingsUpdate
-from app.services import service_fee_service
+from app.services import commission_service, service_fee_service
+from app.schemas.service_fee import CommissionTierItem
+
+
+async def _settings_response(db) -> ServiceFeeSettingsResponse:
+    setting = await service_fee_service.get_or_create_service_fee_setting(db)
+    tiers = await commission_service.list_tiers(db)
+    return ServiceFeeSettingsResponse(
+        service_fee_rate=setting.service_fee_rate,
+        individual_service_fee_enabled=setting.individual_service_fee_enabled,
+        tiers_enabled=bool(setting.tiers_enabled),
+        tier_window_days=int(setting.tier_window_days or 0),
+        tiers=[CommissionTierItem.model_validate(tier) for tier in tiers],
+        updated_at=setting.updated_at,
+    )
 
 router = APIRouter(prefix="/admin/service-fee", tags=["admin-service-fee"])
 
@@ -35,12 +49,7 @@ async def get_service_fee_settings(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> ServiceFeeSettingsResponse:
-    setting = await service_fee_service.get_or_create_service_fee_setting(db)
-    return ServiceFeeSettingsResponse(
-        service_fee_rate=setting.service_fee_rate,
-        individual_service_fee_enabled=setting.individual_service_fee_enabled,
-        updated_at=setting.updated_at,
-    )
+    return await _settings_response(db)
 
 
 @router.put(
@@ -61,14 +70,16 @@ async def update_service_fee_settings(
         )
     if payload.individual_service_fee_enabled is not None:
         setting.individual_service_fee_enabled = payload.individual_service_fee_enabled
+    if payload.tiers_enabled is not None:
+        setting.tiers_enabled = payload.tiers_enabled
+    if payload.tier_window_days is not None:
+        setting.tier_window_days = payload.tier_window_days
+    if payload.tiers is not None:
+        await commission_service.replace_tiers(db, [tier.model_dump() for tier in payload.tiers])
     setting.updated_by = current_admin.id
     await db.flush()
     await db.refresh(setting)
-    return ServiceFeeSettingsResponse(
-        service_fee_rate=setting.service_fee_rate,
-        individual_service_fee_enabled=setting.individual_service_fee_enabled,
-        updated_at=setting.updated_at,
-    )
+    return await _settings_response(db)
 
 
 @public_router.get(
@@ -81,9 +92,4 @@ async def get_service_fee_settings_public(
     db: DatabaseSession,
     current_user: CurrentUser,
 ) -> ServiceFeeSettingsResponse:
-    setting = await service_fee_service.get_or_create_service_fee_setting(db)
-    return ServiceFeeSettingsResponse(
-        service_fee_rate=setting.service_fee_rate,
-        individual_service_fee_enabled=setting.individual_service_fee_enabled,
-        updated_at=setting.updated_at,
-    )
+    return await _settings_response(db)

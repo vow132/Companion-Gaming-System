@@ -260,6 +260,11 @@ async def register(
         user.is_verified = True
         await db.flush()
 
+    # 营销：绑定邀请人、发新人券 / 被邀请人券（与注册同一事务）
+    from app.services import marketing_service
+
+    await marketing_service.on_user_registered(db, user, user_data.invite_code)
+
     return await _issue_session_tokens(
         db,
         request,

@@ -151,6 +151,26 @@ class OrderAcceptanceMixin:
         # An enabled switch, or an older caller without fee fields, inherits global.
         return global_rate
 
+    async def _resolve_order_service_fee_source(
+        self,
+        enabled: bool | None,
+        requested: Decimal | None,
+    ) -> str:
+        """与 ``_resolve_order_service_fee`` 同口径地给出费率来源（GLOBAL/CUSTOM/OFF）。
+
+        只有 GLOBAL 的订单在开启分成档位后按打手档位结算（见 commission_service）。
+        """
+        from app.services import commission_service, service_fee_service
+
+        setting = await service_fee_service.get_or_create_service_fee_setting(self._db)
+        if not setting.individual_service_fee_enabled:
+            return commission_service.FEE_SOURCE_GLOBAL
+        if enabled is False:
+            return commission_service.FEE_SOURCE_OFF
+        if requested is not None:
+            return commission_service.FEE_SOURCE_CUSTOM
+        return commission_service.FEE_SOURCE_GLOBAL
+
     async def _deposit_gate(
         self, booster_id: int, *, deposit_on: bool | None = None
     ) -> tuple[int, bool]:
