@@ -520,13 +520,12 @@ async def test_login_rate_limit(client, registered_user, rate_limits_enabled, mo
     statuses = [(await _login(client, email, "WrongPass1")).status_code for _ in range(6)]
     assert statuses == [401] * 5 + [429]
 
-    # 按账号：换 IP（重置 IP 桶）也会被挡
-    from app.services import rate_limit_service
-
-    rate_limit_service.reset()
+    # 按账号：IP 限额放宽后，同一账号仍按自己的桶限流（换 IP 也挡得住）。
+    # 用另一个账号，避免上一段在共享（Redis）桶里留下的计数影响断言。
     monkeypatch.setattr(auth_endpoints, "LOGIN_IP_LIMIT", (1000, 60))
     monkeypatch.setattr(auth_endpoints, "LOGIN_ACCOUNT_LIMIT", (3, 900))
-    statuses = [(await _login(client, email, "WrongPass1")).status_code for _ in range(4)]
+    other = "someone-else@example.com"
+    statuses = [(await _login(client, other, "WrongPass1")).status_code for _ in range(4)]
     assert statuses == [401] * 3 + [429]
 
 

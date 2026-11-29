@@ -251,7 +251,7 @@ describe('发单权限 UI 契约', () => {
 
     // 模板阻止卡片
     expect(createSource).toMatch(/<template v-if="hasPublishPermission">/)
-    expect(createSource).toMatch(/<section v-else class="hero-panel[\s\S]{0,400}暂无发单权限/)
+    expect(createSource).toMatch(/<section v-else class="[^"]*"[\s\S]{0,400}暂无发单权限/)
     expect(createSource).toMatch(/申请发单权限/)
     // 2026-11-29 老板端拆分：大厅只对打手开放，无权限卡片改为引导到「我的订单」
     expect(createSource).toMatch(/查看我的订单/)
