@@ -14,6 +14,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import ttl_cache
 from app.core.product_time import product_day_bounds
 from app.core.security import escape_like
 from app.models.booster_service import BoosterService
@@ -699,7 +700,19 @@ class ProductService:
     # ── 客户点单榜 ───────────────────────────────────────────────────────
 
     async def customer_rank(self, period: Literal["day", "week", "all"] = "week") -> CustomerRankResponse:
-        """按老板下单消费额排名（取消的订单不计），昵称脱敏。"""
+        """按老板下单消费额排名（取消的订单不计），昵称脱敏。
+
+        公开接口、无需登录：结果短时缓存，避免被反复请求时每次都对全部订单
+        做聚合（period=all 是全表扫描）。
+        """
+        cached = await ttl_cache.get_or_compute(
+            f"customer_rank:{period}", lambda: self._compute_customer_rank(period)
+        )
+        return cached.model_copy(deep=True)
+
+    async def _compute_customer_rank(
+        self, period: Literal["day", "week", "all"]
+    ) -> CustomerRankResponse:
         start = _period_start_utc(period, datetime.now(timezone.utc))
         filters = [
             Order.status != OrderStatus.CANCELLED,

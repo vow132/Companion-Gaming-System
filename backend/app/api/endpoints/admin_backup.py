@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 
 from app.api.deps import DatabaseSession, get_current_admin
@@ -253,15 +254,16 @@ async def download_backup_run(
             detail=f"{_COS_SETUP_HINT}后再下载备份",
         )
 
-    payload = await storage_service.read_bytes_for_config(
+    opened = await storage_service.open_stream_for_config(
         record.object_key, cos_config, timeout_seconds=300
     )
-    if payload is None:
+    if opened is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="备份对象不存在或已被清理",
         )
-    data, _content_type = payload
+    chunks, content_length = opened
+    size_bytes = content_length if content_length is not None else record.size_bytes
 
     # 敏感数据导出审计：只记追踪标识，不记备份内容或任何密钥。
     logger.info(
@@ -269,18 +271,22 @@ async def download_backup_run(
         current_admin.id,
         record.id,
         record.object_key,
-        len(data),
+        size_bytes,
     )
 
     # 文件名只取服务端写入的 object_key 的 basename，绝不用请求参数拼头。
     basename = record.object_key.rsplit("/", 1)[-1]
-    return Response(
-        content=data,
+    headers = {
+        "Content-Disposition": f'attachment; filename="{basename}"',
+        # 备份是敏感数据：禁止浏览器/中间代理缓存这份响应。
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if content_length is not None:
+        headers["Content-Length"] = str(content_length)
+    # 流式返回：几十 GB 的备份也不会整份进内存。
+    return StreamingResponse(
+        chunks,
         media_type="application/gzip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{basename}"',
-            # 备份是敏感数据：禁止浏览器/中间代理缓存这份响应。
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )

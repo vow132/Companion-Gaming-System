@@ -97,6 +97,9 @@ class NewOrderBroadcast:
     requires_ace: bool = False
 
 
+_RECIPIENT_QUERY_CHUNK = 1000
+
+
 async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
     """后台任务：为新单落库通知并 WS 推送，返回实际写入条数。
 
@@ -170,7 +173,6 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
             if job.designated_booster_id is not None:
                 filters.append(User.id == job.designated_booster_id)
             else:
-                filters.append(User.id.in_(online_ids))
                 if job.product_id is not None:
                     filters.append(
                         exists(
@@ -183,8 +185,19 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
                     if job.requires_ace:
                         filters.append(User.booster_level == "ACE")
 
-            result = await db.execute(select(User.id).where(*filters))
-            recipient_ids = [int(uid) for uid in result.scalars().all()]
+            if job.designated_booster_id is not None:
+                result = await db.execute(select(User.id).where(*filters))
+                recipient_ids = [int(uid) for uid in result.scalars().all()]
+            else:
+                # 在线人数上万时单条 IN (...) 列表过长：按 1000 个一批查询。
+                recipient_ids = []
+                ordered_online = sorted(online_ids)
+                for offset in range(0, len(ordered_online), _RECIPIENT_QUERY_CHUNK):
+                    chunk = ordered_online[offset:offset + _RECIPIENT_QUERY_CHUNK]
+                    result = await db.execute(
+                        select(User.id).where(*filters, User.id.in_(chunk))
+                    )
+                    recipient_ids.extend(int(uid) for uid in result.scalars().all())
             if job.exclude_user_id is not None:
                 recipient_ids = [
                     uid for uid in recipient_ids if uid != job.exclude_user_id
@@ -200,15 +213,21 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
                 return 0
 
             # 通知偏好只读校验（缺失偏好记录视为全部开启，避免逐用户懒建写库）
-            pref_result = await db.execute(
-                select(UserPreference).where(
-                    UserPreference.user_id.in_(recipient_ids)
+            settings = {}
+            for offset in range(0, len(recipient_ids), _RECIPIENT_QUERY_CHUNK):
+                pref_result = await db.execute(
+                    select(UserPreference).where(
+                        UserPreference.user_id.in_(
+                            recipient_ids[offset:offset + _RECIPIENT_QUERY_CHUNK]
+                        )
+                    )
                 )
-            )
-            settings = {
-                pref.user_id: pref.notification_settings
-                for pref in pref_result.scalars().all()
-            }
+                settings.update(
+                    {
+                        pref.user_id: pref.notification_settings
+                        for pref in pref_result.scalars().all()
+                    }
+                )
 
             title = "新订单发布"
             if job.designated_booster_id is not None:

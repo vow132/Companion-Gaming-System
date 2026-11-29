@@ -551,15 +551,19 @@ async def get_many_tier_wait_seconds(
         await ensure_default_tiers(db)
         tiers = await _enabled_tiers_once(db)
 
-    wallet_result = await db.execute(
-        select(Wallet.user_id, Wallet.deposit_balance).where(
-            Wallet.user_id.in_(ids)
+    balances: dict[int, Decimal] = {}
+    for offset in range(0, len(ids), 1000):  # 在线人数上万时分批 IN
+        wallet_result = await db.execute(
+            select(Wallet.user_id, Wallet.deposit_balance).where(
+                Wallet.user_id.in_(ids[offset:offset + 1000])
+            )
         )
-    )
-    balances = {
-        int(user_id): Decimal(str(balance or 0))
-        for user_id, balance in wallet_result.all()
-    }
+        balances.update(
+            {
+                int(user_id): Decimal(str(balance or 0))
+                for user_id, balance in wallet_result.all()
+            }
+        )
 
     waits: dict[int, int] = {}
     for uid in ids:

@@ -308,6 +308,9 @@ async def _check_conversation_access(user_id: int, conversation_id: int) -> bool
         return result.scalar_one_or_none() is not None
 
 
+_TYPING_MIN_INTERVAL_SECONDS = 2.0
+
+
 @router.websocket("/ws")
 async def chat_websocket(websocket: WebSocket) -> None:
     """聊天 WebSocket 端点，只处理推送和 typing 转发。
@@ -368,6 +371,8 @@ async def chat_websocket(websocket: WebSocket) -> None:
     connection_manager = get_connection_manager()
     await connection_manager.connect(current_user.id, websocket, session_id)
     connected_at = time.monotonic()
+    allowed_conversations: set[int] = set()
+    typing_sent_at: dict[int, float] = {}
     close_code: int | None = None
     disconnect_kind = "client_disconnect"
 
@@ -443,15 +448,24 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 )
                 continue
 
-            has_access = await _check_conversation_access(
-                user_id=current_user.id,
-                conversation_id=conversation_id,
-            )
-            if not has_access:
-                await websocket.send_json(
-                    _build_ws_event("error", {"message": "无权访问该会话"})
-                )
+            # 正在输入是按键级事件：同一会话 2 秒内只转发一次，且会话权限
+            # 在本连接内缓存，避免每次按键都查两次数据库（权限 + 参与者）。
+            now_typing = time.monotonic()
+            if now_typing - typing_sent_at.get(conversation_id, 0.0) < _TYPING_MIN_INTERVAL_SECONDS:
                 continue
+            if conversation_id not in allowed_conversations:
+                has_access = await _check_conversation_access(
+                    user_id=current_user.id,
+                    conversation_id=conversation_id,
+                )
+                if not has_access:
+                    await websocket.send_json(
+                        _build_ws_event("error", {"message": "无权访问该会话"})
+                    )
+                    continue
+                if len(allowed_conversations) < 200:
+                    allowed_conversations.add(conversation_id)
+            typing_sent_at[conversation_id] = now_typing
 
             await connection_manager.send_to_conversation(
                 conversation_id=conversation_id,

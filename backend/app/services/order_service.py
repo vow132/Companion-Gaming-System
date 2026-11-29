@@ -15,6 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, joinedload, selectinload
 
+from app.core import ttl_cache
+from app.core.config import settings
 from app.core.money import resolve_service_fee_rate
 from app.core.product_time import product_day_bounds
 from app.core.security import encrypt_text, escape_like
@@ -1131,6 +1133,9 @@ class OrderService:
         管理员不加过滤），摘要计数远大于大厅实际能渲染的条目；2026-11-22
         起大厅只下发可抢订单，摘要必须同步收窄。
         """
+        ttl = float(settings.HALL_DIGEST_CACHE_SECONDS)
+        if ttl > 0:
+            return await self._hall_digest_from_snapshot(user, ttl)
         query = select(
             func.count(Order.id),
             func.max(Order.updated_at),
@@ -1139,6 +1144,79 @@ class OrderService:
         query = query.where(build_public_hall_scope(user))
         row = (await self._db.execute(query)).one()
         return int(row[0] or 0), _ensure_utc(row[1]), _ensure_utc(row[2])
+
+    async def _load_open_hall_rows(self) -> list[tuple]:
+        """全站「可抢订单」的最小列快照（与 build_public_hall_scope 去掉
+        按人条件后的部分同口径）。"""
+        now = datetime.now(timezone.utc)
+        result = await self._db.execute(
+            select(
+                Order.updated_at,
+                Order.deadline,
+                Order.designated_booster_id,
+                Order.product_id,
+                ProductSku.required_level,
+            )
+            .outerjoin(ProductSku, ProductSku.id == Order.sku_id)
+            .where(
+                Order.status.in_((OrderStatus.PENDING, OrderStatus.LOCKED)),
+                Order.claim_status == ClaimStatus.OPEN,
+                Order.is_archived.is_(False),
+                or_(Order.deadline.is_(None), Order.deadline > now),
+                Order.claimed_count < Order.max_claims,
+            )
+        )
+        return [
+            (_ensure_utc(updated_at), _ensure_utc(deadline), designated, product_id, level)
+            for updated_at, deadline, designated, product_id, level in result.all()
+        ]
+
+    async def _hall_digest_from_snapshot(
+        self, user: User, ttl: float
+    ) -> tuple[int, datetime | None, datetime | None]:
+        """大厅摘要的共享快照实现：结果与 SQL 版本同口径。
+
+        摘要是每个在线打手 10 秒一次的轮询心跳，原先每次都对订单表跑一条
+        带关联子查询的聚合，查询量随在线人数线性增长。可抢订单集合对所有
+        人相同，只有「指定给谁」「商品资格」因人而异：全站共享一份 2 秒快照，
+        按人过滤在内存里完成，每人只多一条按主键前缀的小查询（已勾选商品）。
+        """
+        rows = await ttl_cache.get_or_compute(
+            "hall_open_rows", self._load_open_hall_rows, ttl_seconds=ttl
+        )
+        is_admin = user.role == UserRole.ADMIN
+        selected_products: set[int] = set()
+        if not is_admin and any(row[3] is not None for row in rows):
+            selected_products = set(
+                (
+                    await self._db.execute(
+                        select(BoosterProduct.product_id).where(
+                            BoosterProduct.booster_id == user.id
+                        )
+                    )
+                ).scalars().all()
+            )
+        is_ace = (user.booster_level or BoosterLevel.NORMAL.value) == BoosterLevel.ACE.value
+        now = datetime.now(timezone.utc)
+        count = 0
+        max_updated: datetime | None = None
+        min_deadline: datetime | None = None
+        for updated_at, deadline, designated, product_id, required_level in rows:
+            if deadline is not None and deadline <= now:
+                continue
+            if designated is not None and designated != user.id:
+                continue
+            if not is_admin and product_id is not None and designated != user.id:
+                if product_id not in selected_products:
+                    continue
+                if not is_ace and required_level == BoosterLevel.ACE.value:
+                    continue
+            count += 1
+            if updated_at is not None and (max_updated is None or updated_at > max_updated):
+                max_updated = updated_at
+            if deadline is not None and (min_deadline is None or deadline < min_deadline):
+                min_deadline = deadline
+        return count, max_updated, min_deadline
 
     async def hall_stats(self, user: User) -> dict[str, int]:
         """大厅顶部统计条的全量口径数字（老板 2026-10-19 反馈「数字不准」）。

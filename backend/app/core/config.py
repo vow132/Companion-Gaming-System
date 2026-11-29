@@ -125,6 +125,11 @@ class Settings(BaseSettings):
     # 单用户同时打开的 WebSocket 上限（多标签/多端），超出时关闭最早的连接。
     WS_MAX_CONNECTIONS_PER_USER: int = 8
 
+    # 排行榜等全站聚合结果的进程内缓存秒数（0 = 不缓存，测试使用）
+    AGGREGATE_CACHE_SECONDS: int = 30
+    # 大厅摘要（每个在线打手 10 秒轮询一次）共享的「可抢订单」快照缓存秒数
+    HALL_DIGEST_CACHE_SECONDS: float = 2.0
+
     # 登录会话保留：已撤销/已过期超过该天数的会话行由清理任务删除。
     USER_SESSION_RETENTION_DAYS: int = 30
 

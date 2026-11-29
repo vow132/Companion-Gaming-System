@@ -182,6 +182,22 @@ def _reset_rate_limit_state():
 
 
 @pytest.fixture(autouse=True)
+def _disable_aggregate_cache(monkeypatch):
+    """排行榜等聚合缓存会让用例之间互相看到旧结果：测试中关闭。"""
+    from app.core import ttl_cache
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGGREGATE_CACHE_SECONDS", 0)
+    # TEST_HALL_DIGEST_SNAPSHOT=1：大厅摘要走共享快照实现（极短 TTL，等价于
+    # 每次重新取快照），用同一批用例验证它与 SQL 实现同口径。
+    import os
+
+    snapshot = os.environ.get("TEST_HALL_DIGEST_SNAPSHOT") == "1"
+    monkeypatch.setattr(settings, "HALL_DIGEST_CACHE_SECONDS", 1e-6 if snapshot else 0)
+    ttl_cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_active_user_registry():
     """活跃通知轮询登记表是进程内状态，按用例清空。
 

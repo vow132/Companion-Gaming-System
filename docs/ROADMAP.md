@@ -327,3 +327,44 @@
 - 订单详情、消息中心、钱包仍是旧的页面结构（已随 token 换色），是第二阶段的重点。
 - 本地后端不要用 `--reload` 启动。在这台 Windows 机器上，WatchFiles 只检测到过一次变更，改了代码以后服务器还在跑旧代码。现在的启动方式是不带 reload，改完后端代码要手动重启。
 - `components/auth/AnimatedCharacters.vue` 已不再使用，可以删除。
+
+### 2026-11-29（全面检查与修复）
+
+分支 `claude/wizardly-thompson-luk573`，共 5 个提交。
+
+**Bug / 安全**
+- 启动时不再把「邮箱等于 `DEFAULT_ADMIN_EMAIL` 的普通账号」自动提为管理员（注册不验邮箱，可被抢注提权）。
+- `SECRET_KEY` 仍是占位默认值时拒绝启动（DEBUG 除外）；少于 32 字符记错误日志。
+- 敏感字段加密改用独立、可轮换的 `DATA_ENCRYPTION_KEYS`（MultiFernet）；旧的 SECRET_KEY 派生密钥永远留在解密链末尾，老数据照常可解。轮换后执行 `python -m scripts.reencrypt_sensitive_fields`。
+- 支付商户密钥（`payment_gateways.secret_key`、`payment_settings.epay_key`）改为落库加密（迁移 083 自动加密存量）。
+- `IntegrityError` / `DataError` 不再被当成「数据库不可用」返回 503，改为 409 / 400。
+- 商品已售数原子自增；达人列表王牌在前；新单通知文案不再写「管理员发布」；提交后的后台推送任务保留强引用。
+- 服务卡按小时下单：至少 1 小时、0.5 小时步长、金额 > 0。
+- 商品每日限购按**件数**计，并发安全（锁买家钱包行 + 锁定读计数）；结算页数量上限 = 今日剩余件数。
+- 单行配置表（站点 / 保证金 / 支付 / 服务费 / 提现渠道 / 提现规则）并发首次创建不再撞主键；默认保证金档位不会被写两份。
+
+**多进程 / 扩容**
+- 新增可选 Redis（`REDIS_URL`）：验证码、两种限流、活跃用户登记表、WS 跨进程扇出与在线集合。未配置时回退进程内实现（测试默认走这条）。
+- 定时任务（自动结算、充值补单、通知/会话清理、数据库备份）用 MySQL `GET_LOCK` 保证全局单实例。
+- `docker-entrypoint.sh` 读 `WEB_CONCURRENCY` 启动多 worker；`WEB_CONCURRENCY>1` 且没有 `REDIS_URL` 时拒绝启动。compose 新增 redis 服务，默认 2 个 worker，连接池按 worker 计（25+15），MySQL `max_connections` 500、缓冲池可用 `MYSQL_INNODB_BUFFER_POOL_SIZE` 调。
+- `innodb_flush_log_at_trx_commit` 改为 1（资金数据掉电不丢）。
+- 自动结算按 500 条分页扫描；新单通知收件人查询 / 偏好 / 钱包按 1000 个一批；单用户 WS 连接数上限；正在输入事件节流并缓存会话权限。
+- 大厅摘要改为全站共享 2 秒「可抢订单」快照 + 按人内存过滤（与 SQL 实现同口径，CI 用 `TEST_HALL_DIGEST_SNAPSHOT=1` 再跑一遍相关用例）。
+- 排行榜 / 客户点单榜聚合结果缓存 30 秒（`AGGREGATE_CACHE_SECONDS`）。
+- 数据库备份改为分片流式上传、下载流式返回，不再整份读进内存。
+- 过期 / 撤销超过 30 天的登录会话定期清理。迁移 082 补清理与限购用的索引。
+
+**依赖**
+- python-jose → PyJWT，passlib → bcrypt（哈希格式不变），FastAPI 0.115 / Starlette、python-multipart 0.0.20、uvicorn 0.34、SQLAlchemy 2.0.40、Pydantic 2.10、pytest 8；镜像 Python 3.12、Node 22、nginx 1.27。
+
+**上线前必做**
+1. 确认生产 `.env` 的 `SECRET_KEY` 不是占位值，否则新版本拒绝启动。
+2. 建议设置 `DATA_ENCRYPTION_KEYS`（生成方法见 `.env.example`），重启后执行一次 `python -m scripts.reencrypt_sensitive_fields`。
+3. 拉起新的 redis 服务（compose 已包含）；按 CPU 核数设置 `WEB_CONCURRENCY`，并核对 `WEB_CONCURRENCY × (DB_POOL_SIZE + DB_MAX_OVERFLOW) < MYSQL_MAX_CONNECTIONS`。
+4. 迁移 082/083 会在启动时自动执行；083 会加密支付密钥，回滚用 `alembic downgrade 082_scale_indexes`。
+
+**未做 / 需要决策**
+- MySQL 8.0 已停止官方支持，升级到 8.4 LTS 需要先去掉 compose 里的 `--default-authentication-plugin=mysql_native_password`，且数据目录升级不可逆，请在有备份的维护窗口手动做。
+- 聊天消息、非广播类通知没有保留期限，长期会持续增长，需要业务上定保留策略后再加清理。
+- 新单通知仍是「每个在线打手一行」，Redis 模式下每条推送会经过所有 worker；在线打手达到数万时应改为「广播一条 + 每人已读游标」。
+- `order_service.py` 约 4900 行，建议后续按领域拆分。

@@ -551,3 +551,61 @@ async def test_hourly_service_order_requires_min_one_hour(
     )
     assert ok.status_code == 201, ok.text
     assert Decimal(ok.json()["price"]) == Decimal("60.00")
+
+
+async def test_hall_digest_snapshot_matches_sql_path(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+    monkeypatch,
+):
+    """大厅摘要共享快照实现与 SQL 实现逐项一致（商品资格 / ACE / 指定单）。"""
+    from app.core import ttl_cache
+    from app.core.config import settings
+    from app.models.user import UserRole
+    from app.services.order_service import get_order_service
+
+    product = await _create_product(client, admin_user)
+    other = await _create_product(client, admin_user, title="另一个商品")
+    await _fund(client, admin_user, registered_user["user"]["id"], "1000.00")
+    await client.put(
+        "/boosters/me/products", json={"product_ids": [product["id"]]}, headers=auth_header(booster_user)
+    )
+    for prod, sku_name in ((product, "普通打手"), (product, "王牌打手"), (other, "普通打手")):
+        resp = await client.post(
+            f"/products/{prod['id']}/order",
+            json={"sku_id": _sku(prod, sku_name)["id"], "boss_contact": "wx"},
+            headers=auth_header(registered_user),
+        )
+        assert resp.status_code == 201, resp.text
+    extra = await client.post(
+        f"/products/{other['id']}/order",
+        json={"sku_id": _sku(other, "普通打手")["id"], "boss_contact": "wx"},
+        headers=auth_header(registered_user),
+    )
+    assert extra.status_code == 201
+
+    async def both(user: User) -> tuple:
+        service = get_order_service(db_session)
+        monkeypatch.setattr(settings, "HALL_DIGEST_CACHE_SECONDS", 0)
+        sql = await service.hall_digest(user)
+        monkeypatch.setattr(settings, "HALL_DIGEST_CACHE_SECONDS", 60)
+        ttl_cache.clear()
+        snap = await service.hall_digest(user)
+        return sql, snap
+
+    booster = await db_session.get(User, booster_user["user"]["id"])
+    admin = await db_session.get(User, admin_user["user"]["id"])
+    sql, snap = await both(booster)
+    assert sql == snap
+    assert sql[0] == 1  # 只有已勾选商品的普通规格单
+    booster.booster_level = "ACE"
+    await db_session.commit()
+    sql, snap = await both(booster)
+    assert sql == snap and sql[0] == 2
+    assert admin.role == UserRole.ADMIN
+    sql, snap = await both(admin)
+    assert sql == snap and sql[0] == 4
+    ttl_cache.clear()

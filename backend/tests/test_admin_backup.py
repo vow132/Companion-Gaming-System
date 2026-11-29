@@ -325,14 +325,14 @@ async def test_download_returns_gzip_bytes_and_basename(
     async def _get_cos_config(_db):
         return COS_CONFIG
 
-    async def _read_bytes(key, config, **kwargs):
+    async def _open_stream(key, config, **kwargs):
         assert kwargs.get("timeout_seconds") == 300
         assert key == "db-backups/mysql-20261126-120000.sql.gz"
         assert config is COS_CONFIG
-        return b"gzdata", "application/gzip"
+        return iter([b"gz", b"data"]), 6
 
     monkeypatch.setattr(storage_service, "get_cos_config", _get_cos_config)
-    monkeypatch.setattr(storage_service, "read_bytes_for_config", _read_bytes)
+    monkeypatch.setattr(storage_service, "open_stream_for_config", _open_stream)
 
     response = await client.get(
         f"{ADMIN_RUNS}/{record.id}/download",
@@ -392,11 +392,11 @@ async def test_download_missing_object_returns_404(
     async def _get_cos_config(_db):
         return COS_CONFIG
 
-    async def _read_bytes(_key, _config, **_kwargs):
+    async def _open_stream(_key, _config, **_kwargs):
         return None
 
     monkeypatch.setattr(storage_service, "get_cos_config", _get_cos_config)
-    monkeypatch.setattr(storage_service, "read_bytes_for_config", _read_bytes)
+    monkeypatch.setattr(storage_service, "open_stream_for_config", _open_stream)
 
     response = await client.get(
         f"{ADMIN_RUNS}/{record.id}/download",

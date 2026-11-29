@@ -89,6 +89,18 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
+      # tests/test_redis_shared_state.py 用它验证多 worker 共享状态路径
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      TEST_REDIS_URL: redis://127.0.0.1:6379/15
     defaults:
       run:
         working-directory: backend
@@ -110,6 +122,16 @@ jobs:
       # conftest 用 root + MYSQL_ROOT_PASSWORD 自动建 game_boosting_test 库并 create_all
       - name: Run tests
         run: python -m pytest ${{ steps.shard.outputs.files }} -q -p no:cacheprovider
+      # 大厅摘要共享快照实现与 SQL 实现必须同口径：用同一批用例再跑一遍
+      - name: Hall digest snapshot path
+        if: matrix.shard == 1
+        env:
+          TEST_HALL_DIGEST_SNAPSHOT: "1"
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_hall_digest.py tests/test_hall_public_scope.py
+          tests/test_hall_sort_mode.py tests/test_designated_order_core.py
+          tests/test_boss_catalog.py tests/test_anti_automation_rate_limits.py
 
   # ── 前端：构建 + 单元测试 ─────────────────────────────────────────────
   frontend:

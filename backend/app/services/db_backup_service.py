@@ -812,9 +812,9 @@ async def run_backup(
             object_key = storage_service.normalize_key(
                 f"{prefix}/mysql-{_utc_now():%Y%m%d-%H%M%S}.sql.gz"
             )
-            payload = await asyncio.to_thread(tmp_path.read_bytes)
-            await storage_service.save_bytes_for_config(
-                payload,
+            # 分片流式上传：不把整份 dump 读进内存（库变大后会 OOM）。
+            await storage_service.save_file_for_config(
+                tmp_path,
                 object_key,
                 "application/gzip",
                 cos_config,

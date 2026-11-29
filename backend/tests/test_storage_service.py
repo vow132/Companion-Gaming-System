@@ -520,3 +520,25 @@ async def test_slow_cos_put_runs_in_thread_and_keeps_loop_responsive(
     # 300ms 阻塞若发生在事件循环里，ticks 只能是 0 或 1
     assert ticks >= 5
     assert fake.objects["orders/slow.jpg"] == b"payload"
+
+
+async def test_local_file_upload_and_stream_roundtrip(tmp_path, monkeypatch):
+    """数据库备份走「文件上传 + 分块流式读取」，不整份进内存。"""
+    from app.core.config import settings
+    from app.services import storage_service
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path / "uploads"))
+    source = tmp_path / "dump.sql.gz"
+    payload = b"x" * (storage_service._STREAM_CHUNK_BYTES * 2 + 123)
+    source.write_bytes(payload)
+    config = storage_service.StorageConfig(mode="LOCAL")
+
+    await storage_service.save_file_for_config(source, "db-backups/a.sql.gz", "application/gzip", config)
+    opened = await storage_service.open_stream_for_config("db-backups/a.sql.gz", config)
+    assert opened is not None
+    chunks, length = opened
+    received = list(chunks)
+    assert length == len(payload)
+    assert len(received) == 3
+    assert b"".join(received) == payload
+    assert await storage_service.open_stream_for_config("db-backups/missing.gz", config) is None

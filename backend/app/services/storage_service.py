@@ -744,6 +744,154 @@ async def save_bytes_for_config(
         raise StorageError("文件保存失败，请稍后重试") from exc
 
 
+# 大文件（数据库备份）分片上传参数：COS SDK 的 PartSize 单位是 MB。
+_MULTIPART_PART_SIZE_MB = 16
+_MULTIPART_THREADS = 4
+_STREAM_CHUNK_BYTES = 1024 * 1024
+
+
+def _cos_upload_file(client, bucket: str, key: str, path: str, content_type: str) -> None:
+    client.upload_file(
+        Bucket=bucket,
+        Key=key,
+        LocalFilePath=path,
+        PartSize=_MULTIPART_PART_SIZE_MB,
+        MAXThread=_MULTIPART_THREADS,
+        ContentType=content_type or "application/octet-stream",
+    )
+
+
+def _local_copy(key: str, source: str) -> None:
+    import shutil
+
+    path = _local_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, path)
+    try:
+        os.chmod(path, 0o644)
+    except OSError:
+        pass
+
+
+async def save_file_for_config(
+    path: str | os.PathLike,
+    key: str,
+    content_type: str,
+    config: StorageConfig,
+    *,
+    timeout_seconds: float | None = None,
+) -> None:
+    """按显式配置上传**本地文件**（分片、流式，不把整个文件读进内存）。
+
+    数据库备份专用：库到几十 GB 时 ``read_bytes()`` + ``put_object`` 会把
+    整份 dump 放进内存直接 OOM，单请求上传也受 5GB 上限约束。
+    """
+    normalized = normalize_key(key)
+    source = os.fspath(path)
+    try:
+        if config.mode == _COS_MODE:
+            client = (
+                _cos_client(config, timeout_seconds=timeout_seconds)
+                if timeout_seconds is not None
+                else _cos_client(config)
+            )
+            await anyio.to_thread.run_sync(
+                _cos_upload_file, client, config.bucket, normalized, source, content_type
+            )
+        else:
+            await anyio.to_thread.run_sync(_local_copy, normalized, source)
+    except StorageError:
+        raise
+    except Exception as exc:
+        logger.error(
+            "storage file upload failed mode=%s key=%s error=%s",
+            config.mode,
+            normalized,
+            type(exc).__name__,
+        )
+        raise StorageError("文件保存失败，请稍后重试") from exc
+
+
+def _close_cos_body(body) -> None:
+    raw = getattr(body, "_rt", None)
+    closer = getattr(raw, "close", None)
+    if callable(closer):
+        try:
+            closer()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _iter_cos_body(body):
+    try:
+        while True:
+            chunk = body.read(_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        _close_cos_body(body)
+
+
+def _iter_local_file(path):
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            yield chunk
+
+
+def _cos_open_stream(client, bucket: str, key: str):
+    _, _, _, CosServiceError = _cos_sdk()
+    try:
+        response = client.get_object(Bucket=bucket, Key=key)
+    except CosServiceError as exc:
+        try:
+            status = exc.get_status_code()
+            error_code = str(exc.get_error_code() or "")
+        except Exception:  # noqa: BLE001
+            status, error_code = None, ""
+        if status == 404 or error_code in ("NoSuchKey", "NoSuchResource"):
+            return None
+        raise
+    body = response.get("Body")
+    if body is None:
+        raise StorageError("对象存储返回内容为空")
+    length = None
+    for header_name, header_value in response.items():
+        if str(header_name).lower() == "content-length":
+            try:
+                length = int(header_value)
+            except (TypeError, ValueError):
+                length = None
+    return _iter_cos_body(body), length
+
+
+async def open_stream_for_config(
+    key: str, config: StorageConfig, *, timeout_seconds: float | None = None
+):
+    """打开对象的**同步分块迭代器**（交给 StreamingResponse，在线程池里迭代）。
+
+    返回 ``(iterator, content_length | None)``；对象不存在返回 None。用于
+    下载数据库备份这类大文件，避免整份读进内存。
+    """
+    normalized = normalize_key(key)
+    if config.mode == _COS_MODE:
+        client = (
+            _cos_client(config, timeout_seconds=timeout_seconds)
+            if timeout_seconds is not None
+            else _cos_client(config)
+        )
+        return await anyio.to_thread.run_sync(
+            _cos_open_stream, client, config.bucket, normalized
+        )
+    path = _local_path(normalized)
+    if not path.is_file():
+        return None
+    return _iter_local_file(path), path.stat().st_size
+
+
 async def read_bytes(key: str, db) -> tuple[bytes, str] | None:
     """读取对象，返回 (bytes, content_type)；当前后端不存在时返回 None。"""
     normalized = normalize_key(key)
