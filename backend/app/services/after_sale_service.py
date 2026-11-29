@@ -470,6 +470,17 @@ async def create_after_sale(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="售后金额不能超过订单派单价",
         )
+    # 用了优惠券的订单：老板实际只付了「派单价 - 本名额分摊的优惠」，平台补贴
+    # 的部分不能经售后退成老板可提现的现金（多名额订单按名额平均分摊优惠）。
+    coupon_discount = _to_decimal(getattr(order, "coupon_discount", None) or 0)
+    if coupon_discount > _ZERO:
+        share = (coupon_discount / max(int(order.max_claims or 1), 1)).quantize(_CENT, rounding=ROUND_HALF_UP)
+        paid_cap = max(_to_decimal(order.price) - share, _ZERO)
+        if amount_value > paid_cap:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"售后金额不能超过实付 ¥{paid_cap}（平台优惠券补贴的 ¥{share} 不退）",
+            )
     image_urls = _normalize_images(images, user_id=requester.id)
 
     pending_result = await db.execute(

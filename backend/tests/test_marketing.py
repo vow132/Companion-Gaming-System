@@ -256,3 +256,26 @@ async def test_marketing_admin_endpoints_require_admin(client, registered_user):
         headers=auth_header(registered_user),
     )
     assert bad.status_code in (403, 422)
+
+
+async def test_after_sale_cannot_refund_the_platform_subsidy(
+    client, admin_user, registered_user, booster_user, db_session
+):
+    template = await _template(client, admin_user)
+    await _fund(client, admin_user, registered_user, 100)
+    coupon = await _claim(client, registered_user, template["id"])
+    order = (await _publish(client, registered_user, coupon_id=coupon["id"])).json()
+    await _settle_one(client, registered_user, booster_user, order["id"])
+
+    too_much = await client.post(
+        f"/orders/{order['id']}/after-sales",
+        json={"reason": "服务没有按约完成，申请退款", "amount": "100.00", "images": []},
+        headers=auth_header(registered_user),
+    )
+    assert too_much.status_code == 400 and "实付 ¥80.00" in too_much.text
+    ok = await client.post(
+        f"/orders/{order['id']}/after-sales",
+        json={"reason": "服务没有按约完成，申请退款", "amount": "80.00", "images": []},
+        headers=auth_header(registered_user),
+    )
+    assert ok.status_code in (200, 201), ok.text
