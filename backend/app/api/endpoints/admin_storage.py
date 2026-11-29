@@ -97,7 +97,7 @@ def _spawn(job: _StorageJob, kind: str, operation) -> None:
             progress = storage_migration.MigrationProgress(running=True)
         else:
             storage_migration.reset_cleanup_progress()
-            progress = storage_migration.CleanupProgress(**storage_job.status("cleanup"))
+            progress = storage_migration.cleanup_progress
             progress.running = True
         storage_job.save(kind, asdict(progress))
 

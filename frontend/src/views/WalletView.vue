@@ -1,5 +1,5 @@
 <script setup>
-import { checkoutDraft } from '@/utils/checkoutDraft'
+import { checkoutDraft, setCheckoutTrade } from '@/utils/checkoutDraft'
 import { rawKeyFor } from '@/utils/signedImage'
 import SignedImage from '@/components/SignedImage.vue'
 import BoosterIncomePanel from '@/components/wallet/BoosterIncomePanel.vue'
@@ -28,6 +28,7 @@ import { describeRefreshRule, quotaNotice, validateWithdrawAmount } from '@/util
 
 const route = useRoute()
 const router = useRouter()
+const checkoutRecharge = ref(false)
 const resumeCheckout = computed(() => checkoutDraft(authStore.user?.id))
 const walletStore = useWalletStore()
 const authStore = useAuthStore()
@@ -166,6 +167,7 @@ async function submitRecharge() {
 
   rechargeMessage.value = { type: 'success', text: '正在跳转到支付页面…' }
   showRechargeModal.value = false
+  if (checkoutRecharge.value && result.data?.trade_no) setCheckoutTrade(authStore.user.id, result.data.trade_no)
   submitPayForm(result.data?.pay_url, result.data?.params)
   await Promise.all([walletStore.fetchMyRecharges({ page: 1 }), walletStore.fetchWallet()])
 }
@@ -437,6 +439,12 @@ const transactionsPagination = computed(() => walletStore.transactionsPagination
 const myWithdrawals = computed(() => walletStore.myWithdrawals)
 const myWithdrawalsPagination = computed(() => walletStore.myWithdrawalsPagination)
 const myRecharges = computed(() => walletStore.myRecharges)
+watch(myRecharges, (items) => {
+  const draft = checkoutDraft(authStore.user?.id)
+  if (!draft?.tradeNo || !items.some((item) => item.trade_no === draft.tradeNo && item.status === 'SUCCESS')) return
+  setCheckoutTrade(authStore.user.id, null)
+  router.replace({ name: 'boss-checkout', params: { id: draft.productId }, query: { resume: '1' } })
+})
 const myRechargesPagination = computed(() => walletStore.myRechargesPagination)
 
 function messageClass(type) {
@@ -559,11 +567,12 @@ async function refreshAll() {
 onMounted(() => {
   // 从接单失败弹窗「去充值」跳转过来：直接打开充值弹层，并清掉 URL 参数避免重进再弹
   if (route.query.recharge === '1' && !authStore.isAdmin) {
+    checkoutRecharge.value = resumeCheckout.value?.productId === Number(route.query.checkout)
     openRecharge()
     // 老板端下单余额不足时会带上差额（?amount=），直接预填充值金额
     const amount = Number(route.query.amount)
     if (Number.isFinite(amount) && amount > 0) rechargeForm.value.amount = String(Math.ceil(amount))
-    router.replace({ query: { ...route.query, recharge: undefined, amount: undefined } })
+    router.replace({ query: { ...route.query, recharge: undefined, amount: undefined, checkout: undefined } })
   }
   // 并行拉取：钱包数据与审核中报名单互不依赖，串行会放大远程库延迟
   // 渠道开关单独一路：拉不到（如 403）不阻塞页面，isChannelEnabled 会按默认全开兜底

@@ -1,7 +1,7 @@
 """Schemas for administrator user management."""
 
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import (
@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.schemas.admin import AdminWalletAdjustRequest
 from app.models.user import UserRole
 from app.schemas.serializers import serialize_datetime_utc
 
@@ -156,20 +157,8 @@ class BulkPublishPermissionPreviewResponse(BaseModel):
     pending: int
 
 
-class AdminAdjustBalanceRequest(BaseModel):
-    amount: Decimal
-    reason: str = Field(..., min_length=1, max_length=255)
-
-    @field_validator("amount", mode="before")
-    @classmethod
-    def validate_amount(cls, value: object) -> Decimal:
-        try:
-            amount = Decimal(str(value).replace("¥", "").replace("元", "").replace(",", "").strip())
-        except (InvalidOperation, ValueError) as exc:
-            raise ValueError("调整金额必须是有效数字") from exc
-        if not amount.is_finite():
-            raise ValueError("调整金额必须是有效数字")
-        return amount
+class AdminAdjustBalanceRequest(AdminWalletAdjustRequest):
+    """Compatible name for the user-management wallet adjustment contract."""
 
 
 class AdminUserMessageResponse(BaseModel):

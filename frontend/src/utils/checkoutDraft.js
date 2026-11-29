@@ -20,6 +20,13 @@ export function checkoutDraft(userId) {
   return null
 }
 
+export function setCheckoutTrade(userId, tradeNo) {
+  const draft = checkoutDraft(userId)
+  if (draft) {
+    try { sessionStorage.setItem(key, JSON.stringify({ ...draft, tradeNo })) } catch { /* 存储不可用 */ }
+  }
+}
+
 export function clearCheckoutDraft() {
   try { sessionStorage.removeItem(key) } catch { /* 存储不可用 */ }
 }

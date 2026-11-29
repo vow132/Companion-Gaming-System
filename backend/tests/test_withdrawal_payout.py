@@ -656,6 +656,18 @@ async def test_create_payout_batch_happy_path(
     assert resp.status_code == 400, resp.text
     assert "已属于批次" in resp.json()["detail"], resp.text
 
+    batch_path = f"/admin/withdrawals/payout-batches/{batch['id']}"
+    assert batch["can_edit"] is True
+    removed = await client.delete(f"{batch_path}/items/{pending['id']}", headers=auth_header(admin_user))
+    assert removed.status_code == 204
+    updated = await _batch_detail(client, admin_user, batch["id"])
+    assert updated["item_count"] == 1
+    assert Decimal(str(updated["total_amount"])) == Decimal(str(approved["net_amount"]))
+    removed = await client.delete(batch_path, headers=auth_header(admin_user))
+    assert removed.status_code == 204
+    recreated = await _create_batch(client, admin_user, ids=[pending["id"], approved["id"]])
+    assert recreated.status_code == 201, recreated.text
+
     # 自定义备注原样落库（换一笔提现再建）
     _, fresh = await _make_withdrawal(
         client,

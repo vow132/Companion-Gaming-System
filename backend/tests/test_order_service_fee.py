@@ -346,7 +346,9 @@ async def test_fee_rounding_matrix(
     assert order["net_amount"] == expected_net
 
 
+@pytest.mark.parametrize("confirmation", ["review", "confirm"])
 async def test_non_admin_review_is_forced_to_fixed_net_amount(
+    confirmation: str,
     client: AsyncClient,
     admin_user: dict,
     registered_user: dict,
@@ -407,20 +409,15 @@ async def test_non_admin_review_is_forced_to_fixed_net_amount(
     )
     claim = resp.json()["items"][0]
 
-    # 发布人试图按全额 150 + 扣 20 + 备注审核：全部被忽略
-    resp = await client.put(
-        f"/orders/{order_id}/claims/{claim['id']}/review",
-        json={
-            "action": "approve",
-            "amount": "150.00",
-            "deduction": "20.00",
-            "note": "想改就改",
-        },
-        headers=auth_header(registered_user),
-    )
+    details = {"amount": "150.00", "note": "想改就改"}
+    if confirmation == "review":
+        path = f"/orders/{order_id}/claims/{claim['id']}/review"
+        details.update(action="approve", deduction="20.00")
+    else:
+        path = f"/orders/{order_id}/confirm"
+    resp = await client.put(path, json=details, headers=auth_header(registered_user))
     assert resp.status_code == 200, resp.text
-    approved = resp.json()
-    assert approved["status"] == "SETTLED"
+    assert resp.json()["status"] == ("SETTLED" if confirmation == "review" else "COMPLETED")
 
     # 打手实收 = 固定净额 138.00（150 - 12 服务费，不扣赔偿）；
     # 加上测试充值的 100 元，余额为 238.00

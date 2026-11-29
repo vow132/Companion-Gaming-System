@@ -285,6 +285,7 @@ class OrderCreationMixin:
             payable = escrow_required - coupon_discount
             wallet_service = get_wallet_service(self._db)
             publisher_wallet = await wallet_service.get_or_create_wallet(user.id)
+            publisher_wallet = await wallet_service._lock_wallet(publisher_wallet.id)
             if _to_decimal(publisher_wallet.available_balance) < payable:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -482,6 +483,7 @@ class OrderCreationMixin:
         if not is_admin_buyer:
             wallet_service = get_wallet_service(self._db)
             buyer_wallet = await wallet_service.get_or_create_wallet(current_user.id)
+            buyer_wallet = await wallet_service._lock_wallet(buyer_wallet.id)
             if _to_decimal(buyer_wallet.available_balance) < _to_decimal(price):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,

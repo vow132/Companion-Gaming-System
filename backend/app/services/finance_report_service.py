@@ -14,6 +14,7 @@ from decimal import Decimal
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.core.product_time import PRODUCT_TIMEZONE, product_local_date
 from app.models.order import ClaimLifecycleStatus, OrderClaim
@@ -111,7 +112,7 @@ async def booster_monthly(db: AsyncSession, user_id: int, months: int = 6) -> li
                 period.label("p"),
                 func.sum(case((WalletTransaction.type == T.ORDER_INCOME, WalletTransaction.amount), else_=0)),
                 func.sum(case((WalletTransaction.type.in_(DEDUCTION_TYPES), func.abs(WalletTransaction.amount)), else_=0)),
-                func.sum(case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.coalesce(WithdrawalRequest.net_amount, func.abs(WalletTransaction.amount))), else_=0)),
+                func.sum(case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.coalesce(func.nullif(WithdrawalRequest.net_amount, 0), func.abs(WalletTransaction.amount))), else_=0)),
             )
             .outerjoin(WithdrawalRequest, WithdrawalRequest.id == WalletTransaction.withdrawal_id)
             .where(
@@ -172,15 +173,19 @@ async def boosters_for_month(db: AsyncSession, month: str) -> list[dict]:
         case((WalletTransaction.type.in_(DEDUCTION_TYPES), func.abs(WalletTransaction.amount)), else_=0)
     )
     withdrawn = func.sum(
-        case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.coalesce(WithdrawalRequest.net_amount, func.abs(WalletTransaction.amount))), else_=0)
+        case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.coalesce(func.nullif(WithdrawalRequest.net_amount, 0), func.abs(WalletTransaction.amount))), else_=0)
     )
+    past_earnings = aliased(WalletTransaction)
+    earned_before = select(past_earnings.id).where(
+        past_earnings.wallet_id == Wallet.id, past_earnings.type == T.ORDER_INCOME,
+    ).exists()
     result = await db.execute(
         select(User.id, User.username, User.booster_level, income, deductions, withdrawn)
         .join(Wallet, Wallet.user_id == User.id)
         .join(WalletTransaction, WalletTransaction.wallet_id == Wallet.id)
         .outerjoin(WithdrawalRequest, WithdrawalRequest.id == WalletTransaction.withdrawal_id)
         .where(
-            (User.role == UserRole.BOOSTER) | User.id.in_(select(OrderClaim.booster_id)),
+            (User.role == UserRole.BOOSTER) | User.id.in_(select(OrderClaim.booster_id)) | earned_before,
             WalletTransaction.created_at >= start,
             WalletTransaction.created_at < end,
         )

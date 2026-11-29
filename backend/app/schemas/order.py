@@ -842,6 +842,7 @@ class OrderDetailResponse(OrderResponse):
     """Plaintext credentials are populated only after a current claim is verified."""
 
     game_password: str | None = None
+    after_sale_max_amount: Decimal | None = None
 
 
 class OrderListResponse(BaseModel):

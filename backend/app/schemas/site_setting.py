@@ -1,5 +1,6 @@
 """Schemas for public and administrator site settings APIs."""
 
+import re
 from datetime import datetime
 from typing import Literal
 
@@ -14,7 +15,10 @@ def validate_footer_html(value: str | None) -> str | None:
         return None
     text = value.strip()
     safe = sanitize_footer_html(text)
-    if safe != text:
+    # Preserve validation feedback for common unsafe submissions, while allowing
+    # harmless HTML5 normalization (quote style, capitalization, omitted end tags).
+    forbidden = r"<\s*(?:script|iframe|object|embed|svg|math)\b|(?:[\s/])on[a-z]+\s*=|javascript\s*:"
+    if safe != text and re.search(forbidden, text, re.IGNORECASE):
         raise ValueError("页脚仅支持安全的基础排版和链接，请检查标签和属性")
     return safe
 

@@ -9,9 +9,6 @@ from __future__ import annotations
 import logging
 import smtplib
 import socket
-
-from app.core.config import settings
-from app.core.outbound import public_addresses
 import ssl
 from dataclasses import dataclass
 from email.headerregistry import Address
@@ -19,6 +16,9 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 import anyio
+
+from app.core.config import settings
+from app.core.outbound import public_addresses
 
 logger = logging.getLogger(__name__)
 

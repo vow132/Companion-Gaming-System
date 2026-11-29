@@ -271,7 +271,7 @@ async def test_order_attachment_still_returns_relative_uploads_url(
     assert item["url"].startswith("/uploads/orders/")
     assert not item["url"].startswith("http")
     # 返回值与落盘位置一致：本地磁盘确实有该文件
-    stored = upload_dir / "orders" / item["url"].rsplit("/", 1)[-1]
+    stored = upload_dir / item["url"].removeprefix("/uploads/")
     assert stored.is_file()
 
 

@@ -91,12 +91,74 @@ function getChannel() {
  * 应答其他标签页的借令牌请求（只借出 sessionStorage 里的令牌；免登录模式
  * 本来就在 localStorage，新标签页自己能读到）。应用启动时调用一次。
  */
-export function startTokenSharing() {
+export function refreshClaims(token) {
+  try {
+    const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const claims = JSON.parse(atob(encoded))
+    if (claims.type === 'refresh' && claims.sub && claims.sid) return claims
+  } catch { /* 旧格式或已损坏的 token 交由服务端判定 */ }
+  return null
+}
+
+export function isNewerRefresh(original, candidate) {
+  const a = refreshClaims(original)
+  const b = refreshClaims(candidate)
+  return Boolean(a && b && a.sid === b.sid && a.sub === b.sub && a.ver === b.ver && Number(b.gen) > Number(a.gen || 0))
+}
+
+export function announceRefresh(access, refresh) {
+  if (refreshClaims(refresh)) getChannel()?.postMessage({ type: 'rotation', access, refresh })
+}
+
+// sessionStorage 标签页不能直接读取彼此的令牌。持锁者先查找同一会话
+// 更新的一代，解决后台标签页错过广播或等锁期间被冻结的问题。
+export async function findRefreshedTokens(original, waitMs = SHARE_TIMEOUT_MS, waitForRemembered = false) {
+  const stored = readStoredTokens()
+  if (stored.access && isNewerRefresh(original, stored.refresh)) return stored
+  const claims = refreshClaims(original)
+  if (!claims || (stored.remember && !waitForRemembered)) return null
+  const bus = getChannel()
+  if (!bus) return null
+  return new Promise((resolve) => {
+    const finish = (tokens) => {
+      clearTimeout(timer)
+      bus.removeEventListener('message', receive)
+      globalThis.removeEventListener?.('storage', onStorage)
+      resolve(tokens)
+    }
+    function receive({ data }) {
+      if (data?.type === 'rotation' && data.access && isNewerRefresh(original, data.refresh)) finish(data)
+    }
+    function onStorage() {
+      const next = readStoredTokens()
+      if (next.access && isNewerRefresh(original, next.refresh)) finish(next)
+    }
+    const timer = setTimeout(() => finish(null), waitMs)
+    globalThis.addEventListener?.('storage', onStorage)
+    bus.addEventListener('message', receive)
+    bus.postMessage({ type: 'rotation-request', sid: claims.sid, gen: claims.gen || 0 })
+  })
+}
+
+export function startTokenSharing(onRotation = () => {}) {
   const bus = getChannel()
   if (!bus) return () => {}
   const onMessage = (event) => {
-    if (event?.data?.type !== 'request') return
+    const data = event?.data
+    if (!data) return
     const tokens = readStoredTokens()
+    if (data.type === 'rotation') {
+      if (data.access && data.refresh) onRotation(data)
+      return
+    }
+    if (data.type === 'rotation-request') {
+      const claims = refreshClaims(tokens.refresh)
+      if (tokens.access && claims?.sid === data.sid && Number(claims.gen) > Number(data.gen)) {
+        bus.postMessage({ type: 'rotation', access: tokens.access, refresh: tokens.refresh })
+      }
+      return
+    }
+    if (data.type !== 'request') return
     if (tokens.remember || !tokens.access || !tokens.refresh) return
     bus.postMessage({ type: 'share', access: tokens.access, refresh: tokens.refresh })
   }

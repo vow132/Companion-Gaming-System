@@ -44,7 +44,7 @@ class ResignRequest(BaseModel):
 
 
 class ResignResponse(BaseModel):
-    """重新签发结果：新的签名 URL（COS 模式）或原 URL（LOCAL 模式）。"""
+    """重新签发结果：有时限的 COS 或本地私有媒体地址。"""
 
     url: str = Field(description="可直接用于图片 src 的 URL")
 

@@ -17,8 +17,7 @@
    所以「谁能看这张图」必须在签发这一刻算清楚。替用户签发一个无权访问的
    key 就等于把该对象公开 7 天。
 
-存储模式仍由 ``storage_service.get_storage_config`` 决定：LOCAL 模式本模块
-完全不介入（返回 None / 原字符串），历史 ``/uploads`` 静态直读行为不变。
+本地私有资源和未迁移资源通过短时签名链接读取。仅公开媒体前缀可匿名访问。
 """
 
 from __future__ import annotations
@@ -33,11 +32,11 @@ from typing import Any
 
 import anyio
 from pydantic import BaseModel
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import bindparam, delete, func, or_, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 
 from app.models.chat import ConversationParticipant, Message, MessageType
-from app.models.order import ClaimStatus, Order, OrderClaim, OrderStatus
+from app.models.order import Order, OrderClaim
 from app.models.order_after_sale import OrderAfterSale
 from app.services.media_access import is_private_key, is_public_key, local_media_url
 from app.models.signed_url_cache import SignedUrlCache
@@ -191,7 +190,7 @@ def _now_dt(now: int) -> datetime:
 #
 # 正确语义是：**只有确认存在于 COS 的对象才直连 COS，否则保留 /uploads 相对
 # 路径**，让中间件自己按 COS → 本地磁盘的顺序回源。这样部分迁移期间两种图
-# 都能打开，也符合「本地历史图保持匿名可读」的产品决定。
+# 都能打开。
 #
 # 代价：每次签发多一次 HEAD 往返。因此结果进进程内缓存（含「不存在」的否定
 # 结果），TTL 远短于签名窗口：迁移完成后最多等待一个 TTL 就会自动变为直连。
@@ -464,10 +463,16 @@ async def sign_urls_in_payload(db, obj, viewer: User | None = None):
     """Issue private capabilities only after checking the actual recipient."""
     urls: list[str] = []
     _collect_managed_urls(obj, urls)
+    unique = {url: key_from_url(url) for url in urls}
     keys = []
-    for url in dict.fromkeys(urls):
-        key = key_from_url(url)
-        if key and (is_public_key(key) or (viewer and await authorize_url(db, viewer, url))):
+    order_urls = [url for url, key in unique.items() if key and key.startswith("orders/") and is_private_key(key)]
+    if viewer and order_urls:
+        allowed = set(order_urls) if _is_admin(viewer) else await _visible_order_attachment_urls(db, viewer, order_urls)
+        keys.extend(unique[url] for url in allowed)
+    for url, key in unique.items():
+        if not key or key.startswith("orders/"):
+            continue
+        if is_public_key(key) or (viewer and await authorize_url(db, viewer, url)):
             keys.append(key)
     signed = await _sign_keys(db, keys)
     for key in keys:
@@ -493,22 +498,35 @@ def _json_contains_candidates(url: str) -> list[Any]:
     ]
 
 
-async def _authorize_order_attachment(db, user: User, url: str) -> bool:
-    """订单附件/交付附件：发布人、该单任意报名打手（OrderClaim）、管理员。"""
-    candidates = _json_contains_candidates(url)
-    if url.startswith("/uploads/orders/"):
-        attached = or_(*(func.json_contains(Order.attachments, c) for c in candidates))
-        allowed = [Order.user_id == user.id, select(OrderClaim.id).where(OrderClaim.order_id == Order.id, OrderClaim.booster_id == user.id).exists()]
-        if user.role == UserRole.BOOSTER:
-            allowed.append(
-                Order.status.in_((OrderStatus.PENDING, OrderStatus.LOCKED))
-                & (Order.claim_status == ClaimStatus.OPEN) & Order.is_archived.is_(False)
-                & (Order.claimed_count < Order.max_claims)
-                & or_(Order.deadline.is_(None), Order.deadline > datetime.now(timezone.utc).replace(tzinfo=None))
-                & or_(Order.designated_booster_id.is_(None), Order.designated_booster_id == user.id)
+async def _visible_order_attachment_urls(db, user: User, urls: list[str]) -> set[str]:
+    """Check an entire hall page in one database round trip, including legacy copies."""
+    statement = text("""
+        SELECT COALESCE(image.object_url, image.raw_url) AS url
+        FROM orders o
+        JOIN JSON_TABLE(o.attachments, '$[*]' COLUMNS (
+            object_url VARCHAR(500) COLLATE utf8mb4_bin PATH '$.url',
+            raw_url VARCHAR(500) COLLATE utf8mb4_bin PATH '$' NULL ON ERROR
+        )) AS image
+        LEFT JOIN order_claims c ON c.order_id = o.id AND c.booster_id = :viewer
+        WHERE COALESCE(image.object_url, image.raw_url) IN :urls
+        GROUP BY COALESCE(image.object_url, image.raw_url)
+        HAVING COUNT(DISTINCT o.user_id) = 1 AND MAX(
+            o.user_id = :viewer OR c.id IS NOT NULL OR (
+                :booster AND o.status IN ('PENDING', 'LOCKED') AND o.claim_status = 'OPEN'
+                AND NOT o.is_archived AND o.claimed_count < o.max_claims
+                AND (o.deadline IS NULL OR o.deadline > UTC_TIMESTAMP())
+                AND (o.designated_booster_id IS NULL OR o.designated_booster_id = :viewer)
             )
-        return await db.scalar(select(Order.id).where(attached, or_(*allowed)).limit(1)) is not None
+        )
+    """).bindparams(bindparam("urls", expanding=True))
+    rows = await db.scalars(statement, {"urls": urls, "viewer": user.id, "booster": user.role == UserRole.BOOSTER})
+    return set(rows)
 
+
+async def _authorize_order_attachment(db, user: User, url: str) -> bool:
+    if url.startswith("/uploads/orders/"):
+        return url in await _visible_order_attachment_urls(db, user, [url])
+    candidates = _json_contains_candidates(url)
     in_claim = or_(*(func.json_contains(OrderClaim.delivery_attachments, c) for c in candidates))
     if await db.scalar(select(OrderClaim.id).join(Order, Order.id == OrderClaim.order_id).where(
         in_claim, or_(Order.user_id == user.id, OrderClaim.booster_id == user.id)
@@ -589,7 +607,8 @@ async def authorize_url(db, user: User | None, url: str) -> bool:
             return await db.scalar(select(OrderAfterSale.id).where(
                 OrderAfterSale.requester_id == owner_id,
                 OrderAfterSale.booster_id == user.id,
-                func.json_contains(OrderAfterSale.images, json.dumps(url)),
+                or_(*(func.json_contains(OrderAfterSale.images, candidate)
+                      for candidate in _json_contains_candidates(url))),
             ).limit(1)) is not None
         return False
 

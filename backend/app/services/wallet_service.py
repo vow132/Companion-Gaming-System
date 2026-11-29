@@ -265,10 +265,13 @@ class WalletService:
         balance_before = _to_decimal(wallet.available_balance)
         balance_after = balance_before + available_delta
 
-        if (balance_after < _ZERO
-                or wallet.frozen_balance + frozen_delta < _ZERO
-                or wallet.deposit_balance + deposit_delta < _ZERO):
+        new_frozen = wallet.frozen_balance + frozen_delta
+        new_deposit = wallet.deposit_balance + deposit_delta
+        if min(balance_after, new_frozen, new_deposit) < _ZERO:
             raise HTTPException(400, "钱包余额不足，资金操作已取消")
+        if max(balance_after, new_frozen, new_deposit, wallet.total_income + income_delta,
+               wallet.total_withdrawn + withdrawn_delta) >= Decimal("10000000000"):
+            raise HTTPException(400, "金额超过钱包账本精度上限")
 
         transaction = WalletTransaction(
             wallet_id=wallet.id,
@@ -287,7 +290,7 @@ class WalletService:
 
         wallet.available_balance = balance_after
         if frozen_delta:
-            wallet.frozen_balance = _to_decimal(wallet.frozen_balance) + frozen_delta
+            wallet.frozen_balance = new_frozen
         if income_delta:
             wallet.total_income = _to_decimal(wallet.total_income) + income_delta
         if withdrawn_delta:
@@ -295,7 +298,7 @@ class WalletService:
                 _to_decimal(wallet.total_withdrawn) + withdrawn_delta
             )
         if deposit_delta:
-            wallet.deposit_balance = _to_decimal(wallet.deposit_balance) + deposit_delta
+            wallet.deposit_balance = new_deposit
         wallet.updated_at = datetime.now(timezone.utc)
 
         await self._db.flush()
@@ -437,6 +440,15 @@ class WalletService:
             frozen_delta=-amount,
             withdrawn_delta=amount,
         )
+
+    async def adjust_user_balance(
+        self, user_id: int, *, amount: Decimal, operator_id: int, reason: str,
+    ) -> tuple[Wallet, WalletTransaction]:
+        if await self._db.scalar(select(User.id).where(User.id == user_id)) is None:
+            raise HTTPException(404, "用户不存在")
+        wallet = await self.get_or_create_wallet(user_id)
+        entry = await self.admin_adjust(wallet, amount=amount, operator_id=operator_id, reason=reason)
+        return wallet, entry
 
     async def admin_adjust(
         self,
@@ -1415,6 +1427,7 @@ class WalletService:
                 detail="提现金额必须为整数（元）",
             )
 
+        await self._db.execute(select(User.id).where(User.id == user.id).with_for_update())
         wallet = await self.get_or_create_wallet(user.id)
 
         # 锁住该用户的钱包行：同一用户的并发提交会被串行化，第二个请求等第一个

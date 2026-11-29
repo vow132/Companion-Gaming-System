@@ -80,7 +80,7 @@ export function isSignedCosUrl(url) {
   if (typeof url !== 'string' || !url) return false
   if (url.startsWith('/uploads/')) return false
   const parsed = safeParseUrl(url)
-  if (!parsed) return false
+  if (!parsed || !/^https?:$/.test(parsed.protocol)) return false
   if (parsed.searchParams.has('q-signature') || parsed.searchParams.has('q-sign-algorithm')) {
     return true
   }

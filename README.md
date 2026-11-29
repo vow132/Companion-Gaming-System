@@ -39,7 +39,7 @@ docker compose ps
 3. 通过 `docker compose logs --tail=100 backend frontend` 查看启动情况。后端容器内的 `/health` 探测数据库，前端的 `/nginx-health` 仅检查 Nginx。
 4. 在后台配置业务项。支付回调使用 `BACKEND_CORS_ORIGINS` 中的可信来源，未匹配时选首个具体地址。请把外网 HTTPS 站点放在首位，并与网关签约配置核对。使用 COS 时保持桶私有，为历史公开素材配置 CDN 时限制可读取的对象前缀。在部署环境中配置独立私有备份桶的 `BACKUP_COS_BUCKET`、`BACKUP_COS_REGION`、`BACKUP_COS_SECRET_ID`、`BACKUP_COS_SECRET_KEY`。恢复历史备份时需要保留原媒体桶及其读取权限。内部邮件中继可在部署环境显式设置 `SMTP_INTERNAL_RELAY=主机名:端口`。
 
-升级前先保存数据库备份、上传卷和加密密钥，记录当前两个镜像标签。升级后核验 `docker compose exec backend alembic current`、登录、订单详情和钱包流水。数据库迁移与镜像版本需配套回滚。
+升级前先保存数据库备份、上传卷和加密密钥，记录当前两个镜像标签。升级后核验 `docker compose exec backend alembic current`、登录、订单详情和钱包流水。已有负余额的钱包会阻断资金约束迁移，应先按流水对账。旧提现批次缺少历史导出标记，升级后按已导出处理，仍可导入回执。数据库迁移与镜像版本需配套回滚。
 
 ```bash
 # 在维护容器中验证最近一次成功的 COS 备份
@@ -47,6 +47,8 @@ docker compose run --rm --no-deps --entrypoint python restore-drill -m scripts.v
 # 启用 Prometheus（宿主机回环端口默认 9090）
 docker compose --profile monitoring up -d prometheus
 ```
+
+完整的审查对应关系及旧钱包、提现批次、备份的处理方式见[审查修复与升级说明](docs/AUDIT.md)。
 
 ## 开发与测试
 

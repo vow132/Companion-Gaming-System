@@ -187,6 +187,12 @@ async def on_order_completed(db: AsyncSession, order: Order) -> None:
     publisher = await db.get(User, order.user_id)
     if publisher is None or publisher.invited_by_id is None:
         return
+    paid_by_publisher = await db.scalar(select(func.sum(-WalletTransaction.amount)).where(
+        WalletTransaction.order_id == order.id,
+        WalletTransaction.type.in_((WalletTransactionType.ESCROW_HOLD, WalletTransactionType.ESCROW_RELEASE)),
+    ))
+    if _dec(paid_by_publisher) <= _ZERO:
+        return
     exists = (
         await db.execute(select(InviteReward.id).where(InviteReward.invitee_id == publisher.id))
     ).scalar_one_or_none()

@@ -642,14 +642,14 @@ class OrderAcceptanceMixin:
                 detail="订单不存在",
             )
 
-        if order.is_archived or order.claim_status != ClaimStatus.OPEN:
-            raise HTTPException(409, "派单要求订单处于开放接单状态")
-
         if order.status != OrderStatus.PENDING:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="只有待接单的订单才能派单",
             )
+
+        if order.is_archived or order.claim_status != ClaimStatus.OPEN:
+            raise HTTPException(409, "派单要求订单处于开放接单状态")
 
         if order.booster_id is not None:
             raise HTTPException(
@@ -690,13 +690,24 @@ class OrderAcceptanceMixin:
             )
         )
         previous_claim = existing_claim.scalar_one_or_none()
-        if previous_claim is not None:
-            if previous_claim.status == ClaimLifecycleStatus.CANCELLED:
-                raise HTTPException(409, "该打手在此订单的名额已取消，请指派其他打手")
-            raise HTTPException(409, "该打手已有名额")
-        self._db.add(OrderClaim(
-            order_id=order.id, booster_id=locked_booster.id, status=ClaimLifecycleStatus.CLAIMED,
-        ))
+        if previous_claim is None:
+            self._db.add(OrderClaim(
+                order_id=order.id, booster_id=locked_booster.id, status=ClaimLifecycleStatus.CLAIMED,
+            ))
+        else:
+            if previous_claim.status != ClaimLifecycleStatus.CANCELLED:
+                raise HTTPException(409, "该打手已有名额")
+            posted = await self._db.scalar(select(WalletTransaction.id).where(
+                WalletTransaction.order_id == order.id, WalletTransaction.booster_id == locked_booster.id,
+            ).limit(1))
+            if posted is not None:
+                raise HTTPException(409, "该打手的历史名额已产生资金流水，请另建订单或指派其他打手")
+            await self.reset_delivery_submission(previous_claim, order, "管理员重新派单")
+            previous_claim.delivery_rejection_reason = None
+            previous_claim.delivery_rejected_at = None
+            previous_claim.settled_at = None
+            previous_claim.settlement_paused = False
+            previous_claim.created_at = order.locked_at
         order.claimed_count += 1
         if order.claimed_count >= order.max_claims:
             order.claim_status = ClaimStatus.FULL

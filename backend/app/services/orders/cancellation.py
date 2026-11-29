@@ -3,6 +3,8 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from html import escape
+
 from app.services.orders.common import *  # noqa: F401,F403
 
 
@@ -94,7 +96,7 @@ class OrderCancellationMixin:
             )
 
         if reason and order.status != OrderStatus.CANCELLED:
-            order.notes = f"[ADMIN] {reason}" + (
+            order.notes = f"[ADMIN] {escape(reason)}" + (
                 f"\n{order.notes}" if order.notes else ""
             )
         return await self._cancel_order_locked(order, reason="订单取消，托管解冻")
@@ -296,7 +298,20 @@ class OrderCancellationMixin:
         return result_map
 
 
-    async def pending_cancel_order_ids(self, order_ids: list[int]) -> set[int]:
+    @staticmethod
+    def _cancel_view_scope(viewer: User | None):
+        if viewer is None or viewer.role == UserRole.ADMIN:
+            return true()
+        return or_(Order.user_id == viewer.id, OrderCancelRequest.requester_id == viewer.id,
+                   OrderCancelRequest.recipient_id == viewer.id)
+
+    @staticmethod
+    def _after_sale_view_scope(viewer: User | None):
+        if viewer is None or viewer.role == UserRole.ADMIN:
+            return true()
+        return or_(Order.user_id == viewer.id, OrderAfterSale.booster_id == viewer.id)
+
+    async def pending_cancel_order_ids(self, order_ids: list[int], viewer: User | None = None) -> set[int]:
         """返回这批订单中仍存在待处理取消协商的订单 ID 集合。
 
         列表/详情接口据此给前端打「申请取消中」标记：取消申请挂起期间
@@ -307,11 +322,12 @@ class OrderCancellationMixin:
         # list_orders 已把本页的挂起标记并入分页 SELECT 顺带取回；请求内命中
         # 同一订单集合时直接复用，省掉一次独立往返（集合不同则回退查询，绝不串请求）。
         cache = self._db.info.get("_gb_pending_cancel")
-        if cache is not None and cache[0] == frozenset(order_ids):
+        if cache is not None and cache[0] == (frozenset(order_ids), viewer.id if viewer and viewer.role != UserRole.ADMIN else None):
             return set(cache[1])
         result = await self._db.execute(
-            select(OrderCancelRequest.order_id)
+            select(OrderCancelRequest.order_id).join(Order, Order.id == OrderCancelRequest.order_id)
             .where(
+                self._cancel_view_scope(viewer),
                 OrderCancelRequest.order_id.in_(order_ids),
                 OrderCancelRequest.status == OrderCancelRequestStatus.PENDING,
             )
@@ -319,7 +335,7 @@ class OrderCancellationMixin:
         )
         return {row[0] for row in result.all()}
 
-    async def pending_after_sale_order_ids(self, order_ids: list[int]) -> set[int]:
+    async def pending_after_sale_order_ids(self, order_ids: list[int], viewer: User | None = None) -> set[int]:
         """返回这批订单中仍存在待处理售后申请的订单 ID 集合。
 
         列表/详情接口据此打「售后处理中」标记：售后期间打手禁止提现，
@@ -328,11 +344,12 @@ class OrderCancellationMixin:
         if not order_ids:
             return set()
         cache = self._db.info.get("_gb_pending_after_sale")
-        if cache is not None and cache[0] == frozenset(order_ids):
+        if cache is not None and cache[0] == (frozenset(order_ids), viewer.id if viewer and viewer.role != UserRole.ADMIN else None):
             return set(cache[1])
         result = await self._db.execute(
-            select(OrderAfterSale.order_id)
+            select(OrderAfterSale.order_id).join(Order, Order.id == OrderAfterSale.order_id)
             .where(
+                self._after_sale_view_scope(viewer),
                 OrderAfterSale.order_id.in_(order_ids),
                 OrderAfterSale.status == AfterSaleStatus.PENDING,
             )
@@ -865,7 +882,7 @@ class OrderCancellationMixin:
         order.pre_dispute_status = order.status
         order.status = OrderStatus.DISPUTED
         if reason:
-            order.notes = f"争议原因: {reason}" + (f"\n{order.notes}" if order.notes else "")
+            order.notes = f"争议原因: {escape(reason)}" + (f"\n{order.notes}" if order.notes else "")
         # 争议处理期间暂停名额的到账倒计时，撤销/处理完再恢复。
         await self.pause_order_settlement(order)
 

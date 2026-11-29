@@ -1,4 +1,5 @@
 """Periodic restore checks in a separate container without an HTTP application."""
+
 import asyncio
 import logging
 
@@ -46,6 +47,7 @@ async def _restore_verify_loop() -> None:
             raise
         except Exception:
             logger.exception("Backup restore drill failed")
+
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)

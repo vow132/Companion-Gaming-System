@@ -1,5 +1,5 @@
 <script setup>
-import { safeHtml } from '@/utils/safeHtml'
+import { safeAnnouncement } from '@/utils/safeHtml'
 import { onBeforeUnmount, onMounted } from 'vue'
 
 defineProps({
@@ -51,7 +51,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
           </button>
         </div>
 
-        <div class="announcement-content mt-6" v-html="safeHtml(announcement.content_html)"></div>
+        <div class="announcement-content mt-6" v-html="safeAnnouncement(announcement.content_html)"></div>
 
         <div class="mt-7 flex justify-end border-t border-line-1 pt-5">
           <button type="button" class="btn-primary min-h-[44px] !px-8" @click="close">我知道了</button>

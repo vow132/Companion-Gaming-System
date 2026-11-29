@@ -495,6 +495,9 @@ async def test_authorize_delivery_attachment_for_claimant(db_session, cos_mode):
         db_session, publisher=publisher, url="/uploads/orders/other-3.jpg"
     )
     claim = await _make_claim(db_session, order=order, booster=claimant)
+    second_booster = await _make_user(db_session, username="second3", role=UserRole.BOOSTER)
+    await _make_claim(db_session, order=order, booster=second_booster)
+    order.max_claims = 2
     claim.delivery_attachments = [
         {
             "url": delivery_url,
@@ -505,6 +508,7 @@ async def test_authorize_delivery_attachment_for_claimant(db_session, cos_mode):
     ]
     await db_session.commit()
 
+    assert not await url_signing.authorize_url(db_session, second_booster, delivery_url)
     assert await url_signing.authorize_url(db_session, claimant, delivery_url) is True
     assert await url_signing.authorize_url(db_session, publisher, delivery_url) is True
     assert await url_signing.authorize_url(db_session, stranger, delivery_url) is False
@@ -593,7 +597,7 @@ async def test_authorize_owner_scoped_images(db_session, cos_mode):
     for url in (qr_url, after_sale_url, booster_proof_url):
         assert await url_signing.authorize_url(db_session, owner, url) is True
         assert await url_signing.authorize_url(db_session, admin, url) is True
-        assert await url_signing.authorize_url(db_session, other, url) is False
+        assert await url_signing.authorize_url(db_session, other, url) is (url == after_sale_url)
         assert await url_signing.authorize_url(db_session, None, url) is False
 
 
@@ -787,3 +791,15 @@ async def test_head_failure_falls_back_to_local_url(db_session, cos_mode, fake_c
     finally:
         _storage_service.exists_for_config = original
         url_signing._EXISTS_CACHE.clear()
+
+async def test_private_local_capability_is_bound_to_file_and_expiration(monkeypatch):
+    from app.services import media_access
+    from urllib.parse import urlsplit
+    key = "orders/private-check.jpg"
+    url = urlsplit(media_access.local_media_url(key))
+    query = url.query.encode()
+    assert media_access.valid_local_signature(key, query)
+    assert not media_access.valid_local_signature("orders/different.jpg", query)
+    assert not media_access.valid_local_signature("db-backups/full.sql.gz", query)
+    monkeypatch.setattr(media_access.time, "time", lambda: 10**12)
+    assert not media_access.valid_local_signature(key, query)

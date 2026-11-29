@@ -7,7 +7,8 @@ import { createPinia } from 'pinia'
 
 import App from './App.vue'
 import router from './router'
-import { startTokenSharing } from './utils/tokenStorage'
+import { useAuthStore } from './stores/auth'
+import { startTokenSharing, isNewerRefresh } from './utils/tokenStorage'
 
 // 老板端设计层（.bx 作用域）与展示字体（本地打包，不依赖 Google Fonts）。
 // boss.css 必须在 main.css 之前：让 Tailwind 工具类（hidden / md:flex 等）能覆盖 .bx-* 组件类
@@ -22,7 +23,6 @@ if ('serviceWorker' in navigator) {
 
 // 「未勾选免登录」的令牌在 sessionStorage：应答新标签页的借用请求，
 // 只要还有一个标签页开着，新开的标签页就不用重新登录
-startTokenSharing()
 
 // Create Vue application
 const app = createApp(App)
@@ -30,6 +30,10 @@ const app = createApp(App)
 // Install Pinia
 const pinia = createPinia()
 app.use(pinia)
+const auth = useAuthStore(pinia)
+startTokenSharing(({ access, refresh }) => {
+  if (isNewerRefresh(auth.refreshToken, refresh)) auth.setTokens(access, refresh)
+})
 
 // Install Vue Router
 app.use(router)

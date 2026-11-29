@@ -43,7 +43,10 @@ def _safe_url(value: str) -> str | None:
     candidate = value.strip()
     if not candidate or candidate.startswith("//") or "\\" in candidate or any(ord(c) < 32 for c in candidate):
         return None
-    parsed = urlparse(candidate)
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return None
     if parsed.scheme in {"http", "https"} and parsed.netloc:
         return candidate
     if not parsed.scheme and candidate.startswith("/"):
@@ -186,7 +189,7 @@ def _iter_css_rules(css: str):
 
 def _sanitize_stylesheet(css: str) -> str:
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
-    if "<" in css or ">" in css:
+    if "<" in css:
         return ""
     css = re.sub(r"@import\b[^;]*(?:;|$)", "", css, flags=re.IGNORECASE)
     output: list[str] = []

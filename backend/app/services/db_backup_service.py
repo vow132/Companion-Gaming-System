@@ -247,8 +247,12 @@ async def recover_stale_runs() -> int:
         rows = (
             (
                 await session.execute(
-                    select(DatabaseBackup).where(DatabaseBackup.status == STATUS_RUNNING,
-                        DatabaseBackup.started_at <= _utc_now() - timedelta(hours=STALE_RUN_HOURS)).with_for_update()
+                    select(DatabaseBackup)
+                    .where(
+                        DatabaseBackup.status == STATUS_RUNNING,
+                        DatabaseBackup.started_at <= _utc_now() - timedelta(hours=STALE_RUN_HOURS),
+                    )
+                    .with_for_update()
                 )
             )
             .scalars()

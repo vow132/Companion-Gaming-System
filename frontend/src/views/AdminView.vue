@@ -687,7 +687,7 @@ async function submitAdjust() {
   }
 
   submittingKey.value = 'wallet-adjust'
-  const result = await adminUsers.confirmBalanceAdjustment(userId, amount, adjustForm.value.reason.trim())
+  const result = await adminUsers.confirmAdjustment(userId, amount, adjustForm.value.reason.trim(), 'balance')
   if (result.cancelled) { submittingKey.value = ''; return }
   if (result.success) {
     adjustMessage.value = {

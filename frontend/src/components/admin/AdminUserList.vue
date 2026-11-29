@@ -360,7 +360,7 @@ async function saveBalance() {
     return
   }
   state.submitting = true
-  const result = await store.confirmBalanceAdjustment(state.user.id, amount, state.reason.trim())
+  const result = await store.confirmAdjustment(state.user.id, amount, state.reason.trim(), 'balance')
   state.submitting = false
   if (result.cancelled) return
   if (result.success) {
@@ -394,8 +394,9 @@ async function saveDeposit() {
     return
   }
   state.submitting = true
-  const result = await store.adjustDeposit(state.user.id, delta, state.remark.trim())
+  const result = await store.confirmAdjustment(state.user.id, delta, state.remark.trim(), 'deposit')
   state.submitting = false
+  if (result.cancelled) return
   if (result.success) {
     depositModal.value = null
     flash('success', `保证金已调整（${delta > 0 ? '+' : ''}${formatPrice(delta)}）`)

@@ -5,7 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
 import EmptyState from '@/components/boss/EmptyState.vue'
-import { bossApi, formatMoney } from '@/api/boss'
+import { bossApi, errorText, formatMoney } from '@/api/boss'
 import { formatDateTime } from '@/utils/display'
 
 const route = useRoute()
@@ -46,16 +46,27 @@ const orders = ref([])
 const page = ref(1)
 const pages = ref(1)
 const loading = ref(true)
+const loadingMore = ref(false)
+const error = ref('')
+let loadSequence = 0
 
 async function load(reset = true) {
-  if (reset) page.value = 1
+  if (!reset && (loadingMore.value || loading.value || page.value >= pages.value)) return
+  const sequence = ++loadSequence
+  const next = reset ? 1 : page.value + 1
   loading.value = reset
+  loadingMore.value = !reset
+  error.value = ''
   try {
-    const data = await bossApi.myOrders({ status: status.value, page: page.value, page_size: 15 })
+    const data = await bossApi.myOrders({ status: status.value, page: next, page_size: 15 })
+    if (sequence !== loadSequence) return
     orders.value = reset ? data.items : [...orders.value, ...data.items]
+    page.value = next
     pages.value = data.pages
+  } catch (e) {
+    if (sequence === loadSequence) error.value = errorText(e, '订单加载失败')
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) { loading.value = false; loadingMore.value = false }
   }
 }
 
@@ -82,6 +93,7 @@ onMounted(() => load(true))
         >{{ tab.label }}</button>
       </div>
 
+      <p v-if="error" class="message-error mt-4" role="alert">{{ error }} <button type="button" class="underline" @click="load(true)">重试</button></p>
       <div v-if="loading" class="mt-5 space-y-3">
         <div v-for="n in 4" :key="n" class="bx-skeleton h-28" />
       </div>
@@ -102,10 +114,10 @@ onMounted(() => load(true))
           </li>
         </ul>
         <div v-if="page < pages" class="mt-6 flex justify-center">
-          <button type="button" class="bx-btn bx-btn-ghost" @click="page += 1; load(false)">加载更多</button>
+          <button type="button" class="bx-btn bx-btn-ghost" :disabled="loadingMore" @click="load(false)">加载更多</button>
         </div>
       </template>
-      <EmptyState v-else title="还没有订单" hint="去首页挑一项服务吧">
+      <EmptyState v-else-if="!error" title="还没有订单" hint="去首页挑一项服务吧">
         <router-link :to="{ name: 'home' }" class="bx-btn bx-btn-primary">去逛逛</router-link>
       </EmptyState>
     </div>

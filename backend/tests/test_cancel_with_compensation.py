@@ -213,6 +213,11 @@ async def test_multi_claim_cancel_only_closes_selected_slot(
         headers=auth_header(publisher),
     )
     assert request_response.status_code == 200, request_response.text
+    for viewer, pending in [(publisher, True), (booster_user, True), (second_booster, False)]:
+        detail = await client.get(f"/orders/{order['id']}", headers=auth_header(viewer))
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["cancel_pending"] is pending
+    assert not (await db_session.get(OrderClaim, second_claim_id)).settlement_paused
     request = request_response.json()
     decision = await client.post(
         f"/orders/{order['id']}/cancel-requests/{request['id']}/decision",

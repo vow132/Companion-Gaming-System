@@ -5,26 +5,26 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.models.order import Order
+from app.models.order import Order, OrderClaim
 from app.schemas.order import OrderAttachment
 from app.services.media_access import is_private_key
 from app.services import storage_service
 
 
 async def owned_attachments(db, items, publisher_id: int):
-    """Use canonical stored metadata and the earliest order as provenance for legacy files."""
+    """Reject ambiguous legacy ownership and reuse canonical metadata."""
     result = []
     for submitted in items or ():
         url = submitted.url
         key = url.removeprefix("/uploads/")
         if not key.startswith("orders/") or not is_private_key(key):
             raise HTTPException(422, "订单附件地址无效")
-        source = await db.scalar(select(Order).where(
-            func.json_contains(Order.attachments, json.dumps({"url": url}))
-        ).order_by(Order.id).limit(1).with_for_update().execution_options(populate_existing=True))
-        if source is None or source.user_id != publisher_id:
+        attached = func.json_contains(Order.attachments, json.dumps({"url": url}))
+        sources = (await db.scalars(select(Order).where(attached).order_by(Order.id)
+                                   .with_for_update().execution_options(populate_existing=True))).all()
+        if not sources or any(order.user_id != publisher_id for order in sources):
             raise HTTPException(403, "只能复用本人已上传的订单附件")
-        item = next(i for i in source.attachments if isinstance(i, dict) and i.get("url") == url)
+        item = next(i for i in sources[0].attachments if isinstance(i, dict) and i.get("url") == url)
         result.append(OrderAttachment.model_validate(item).model_dump())
     return result
 
@@ -45,13 +45,17 @@ async def remove_unreferenced_attachment(url: str):
     """Copied orders may still refer to the same immutable object."""
     from app.db.session import async_session_factory
 
-    key = url.removeprefix("/uploads/")
-    if not key.startswith("orders/") or not is_private_key(key):
+    if not isinstance(url, str):
         return
+    key = url.removeprefix("/uploads/")
+    if not is_private_key(key) or not key.startswith(("orders/", "deliveries/")):
+        return
+    columns = [Order.attachments] if key.startswith("orders/") else [
+        OrderClaim.delivery_attachments, Order.delivery_attachments
+    ]
     async with async_session_factory() as db:
-        remaining = await db.scalar(select(Order.id).where(
-            func.json_contains(Order.attachments, json.dumps({"url": url}))
-        ).limit(1))
-        if remaining is None:
-            await storage_service.delete(key, db)
-            await storage_service.delete_local(key)
+        for column in columns:
+            if await db.scalar(select(1).where(func.json_contains(column, json.dumps({"url": url}))).limit(1)):
+                return
+        await storage_service.delete(key, db)
+        await storage_service.delete_local(key)

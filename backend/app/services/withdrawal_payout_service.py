@@ -174,7 +174,8 @@ class WithdrawalPayoutService:
         result = await self._db.execute(
             select(WithdrawalRequest)
             .where(WithdrawalRequest.id.in_(ordered))
-            .with_for_update()
+            .order_by(WithdrawalRequest.id)
+            .with_for_update().execution_options(populate_existing=True)
         )
         rows_by_id = {row.id: row for row in result.scalars().all()}
 

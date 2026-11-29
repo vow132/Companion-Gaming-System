@@ -3,7 +3,6 @@ Orders API endpoints.
 Handles order creation, listing, and management operations.
 """
 
-import asyncio
 import base64
 import logging
 import re
@@ -13,7 +12,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from app.api.chat_utils import send_order_system_message
@@ -25,7 +24,7 @@ from app.api.deps import (
     get_current_booster,
 )
 from app.api.notification_utils import notify_boosters_new_order, notify_user
-from app.api.rate_limit import enforce_key_limit, enforce_user_limit
+from app.api.rate_limit import enforce_hall_list_limit, enforce_key_limit, enforce_user_limit
 from app.core.config import settings
 from app.core.post_commit import run_after_commit
 from app.core.request_timing import (
@@ -99,7 +98,6 @@ logger = logging.getLogger(__name__)
 # - 接单验证码 1 次/秒 + 20 次/分钟（正常人开一次弹窗，误点刷新也够）
 # - 接单尝试 1 次/秒/用户 + 同一用户同一订单 5 次/10 分钟
 # 可用 settings.RATE_LIMIT_ENABLED 整体关闭（测试默认关闭）。
-_HALL_SLIM_LIST_RATE = (1, 1.5)
 _ORDERS_LIST_RATE = (4, 1.0)
 _HALL_DIGEST_RATE = (1, 1.0)
 _ACCEPT_CAPTCHA_BURST_RATE = (1, 1.0)
@@ -181,18 +179,9 @@ def _legacy_accept_captcha_order_id(request: Request) -> int | None:
 
 
 async def _cleanup_rejected_delivery_files(urls: list[str]) -> None:
-    """Remove rejected proof images only after the transaction commits."""
-    upload_root = Path(settings.UPLOAD_DIR).resolve()
+    """Remove immutable delivery objects once all database references have gone."""
     for url in urls:
-        if not isinstance(url, str) or not url.startswith("/uploads/deliveries/"):
-            continue
-        file_path = (upload_root / url.removeprefix("/uploads/")).resolve()
-        if upload_root not in file_path.parents:
-            continue
-        try:
-            await asyncio.to_thread(file_path.unlink, missing_ok=True)
-        except OSError:
-            logger.warning("Failed to remove rejected delivery image %s", file_path)
+        await remove_unreferenced_attachment(url)
 
 
 def _attachment_items(order) -> list[OrderAttachment]:
@@ -397,9 +386,9 @@ async def _enrich_order_response(db, response: OrderResponse, order, viewer: Use
         elif order.user_id != viewer.id:
             # Reset even if the incoming response was not serialized defensively.
             response.boss_contact = None
-    pending_cancel_ids = await order_service.pending_cancel_order_ids([order.id])
+    pending_cancel_ids = await order_service.pending_cancel_order_ids([order.id], viewer)
     response.cancel_pending = order.id in pending_cancel_ids
-    after_sale_ids = await order_service.pending_after_sale_order_ids([order.id])
+    after_sale_ids = await order_service.pending_after_sale_order_ids([order.id], viewer)
     response.after_sale_pending = order.id in after_sale_ids
     await _apply_accept_window(db, [response], [order], viewer)
     await attach_designated_booster_briefs(db, [response])
@@ -447,12 +436,12 @@ async def _enrich_order_responses(
     # 「申请取消中」标记：整页一条 IN 查询，供前端把徽标/接单状态从
     # 进行中改显为申请取消中（取消协商挂起期间订单状态本身不变）。
     pending_cancel_ids = await order_service.pending_cancel_order_ids(
-        [response.id for response in responses]
+        [response.id for response in responses], viewer
     )
     for response in responses:
         response.cancel_pending = response.id in pending_cancel_ids
     after_sale_ids = await order_service.pending_after_sale_order_ids(
-        [response.id for response in responses]
+        [response.id for response in responses], viewer
     )
     for response in responses:
         response.after_sale_pending = response.id in after_sale_ids
@@ -656,20 +645,12 @@ async def list_orders(
 
     # 大厅轮询限流：脚本以 0.8 秒一轮拉全量列表，正常前端是 10 秒对账、
     # 断线 2 秒兜底。管理员后台看单不限制，避免影响运营操作。
-    # 严格桶覆盖「slim 或 page_size>=100 且不是我的派单」：脚本即使去掉
-    # slim 参数、保留 100 条批量抓取，也仍然被同一额度卡住。
+    # 所有公开大厅列表共用同一额度，分页大小及字段裁剪不改变访问频率。
     if current_user.role != UserRole.ADMIN:
-        if not mine_published:
-            scope, rate = "orders_hall_list", _HALL_SLIM_LIST_RATE
+        if mine_published:
+            await enforce_user_limit(current_user.id, "orders_list", *_ORDERS_LIST_RATE, code="orders_rate_limited")
         else:
-            scope, rate = "orders_list", _ORDERS_LIST_RATE
-        await enforce_user_limit(
-            current_user.id,
-            scope,
-            rate[0],
-            rate[1],
-            code="orders_rate_limited",
-        )
+            await enforce_hall_list_limit(current_user.id)
 
     # 老板ID搜索仅用于"我的派单"（发布人查自己的单）与管理员；
     # 对普通打手关闭该过滤，防止把老板ID当作探测他人订单的条件。
@@ -955,7 +936,7 @@ async def upload_order_attachment(
     attachment_name = Path(attachment.filename or "attachment").name
     if not attachment_name or len(attachment_name) > 255:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="附件文件名无效")
-    url = await save_image_bytes(data, suffix, "orders", db, content_type=content_type)
+    url = await save_image_bytes(data, suffix, f"orders/{order_id}", db, content_type=content_type)
     item = OrderAttachment(
         url=url,
         name=attachment_name,
@@ -1024,7 +1005,7 @@ async def upload_deliver_attachment(
     if not attachment_name or len(attachment_name) > 255:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="附件文件名无效")
     url = await save_image_bytes(
-        data_bytes, suffix, "deliveries", db, content_type=content_type
+        data_bytes, suffix, f"deliveries/{order_id}", db, content_type=content_type
     )
     item = OrderDeliveryAttachment(
         url=url,
@@ -1157,6 +1138,7 @@ async def list_my_claims(
 )
 async def get_order(
     order_id: int,
+    http_response: Response,
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> OrderResponse:
@@ -1179,8 +1161,12 @@ async def get_order(
     # 接单验证码开关由服务端回填，详情页据此决定点「接手」是否先弹验证码。
     # 只在详情接口查询设置，列表接口保持默认 False（避免每页多一次单行查询）。
     setting = await get_or_create_site_setting(db)
+    http_response.headers["Cache-Control"] = "private, no-store"
     response.accept_captcha_required = bool(setting.accept_captcha_enabled)
     detail = OrderDetailResponse(**response.model_dump())
+    if current_user.id == order.user_id and order.status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED):
+        from app.services.after_sale_service import after_sale_max_amount
+        detail.after_sale_max_amount = await after_sale_max_amount(db, order)
     if (current_user.role == UserRole.BOOSTER and response.my_claim is not None
             and response.my_claim.status in (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
             and order.status in (OrderStatus.LOCKED, OrderStatus.DELIVERED, OrderStatus.PENDING)):

@@ -466,10 +466,16 @@ export const useAuthStore = defineStore('auth', () => {
     // 只有 refresh token（access 过期/丢失）也要恢复会话，否则带着有效
     // 登录凭证打开页面会停在未登录态。刷新失败再清空。
     if (refreshToken.value) {
+      const attempted = refreshToken.value
       try {
-        await refreshAccessToken({ refreshToken: refreshToken.value, setTokens })
+        await refreshAccessToken({
+          get refreshToken() { return refreshToken.value },
+          get accessToken() { return accessToken.value },
+          setTokens,
+        })
         await fetchCurrentUser()
       } catch (error) {
+        if (refreshToken.value !== attempted || error.response?.status !== 401) return
         // 刷新失败：先按结构化的 detail.code 记下原因，再清令牌/用户。
         // 已有精确原因（例如并发 WS 4002 已写入 device-limit）时不覆盖。
         const reason = normalizeLogoutReason(lastLogoutReason.value)

@@ -104,6 +104,28 @@ describe('api interceptor: 改密码期间的 401 不能把自己踢下线', () 
     expect(storeState.logout).not.toHaveBeenCalled()
   }, 10000)
 
+  it('旧会话刷新过程中切换账号，旧错误不能清掉新会话或重放请求', async () => {
+    api.defaults.adapter = async (config) => { throw unauthorized(config) }
+    axios.defaults.adapter = async (config) => {
+      storeState.setTokens('account-b-access', 'account-b-refresh')
+      throw unauthorized(config)
+    }
+    await expect(api.get('/auth/me')).rejects.toMatchObject({ message: '登录会话已切换' })
+    expect(storeState.accessToken).toBe('account-b-access')
+    expect(storeState.logout).not.toHaveBeenCalled()
+  })
+
+  it('登录凭据错误显示原始原因，不刷新会话或重定向', async () => {
+    api.defaults.adapter = async (config) => {
+      const error = unauthorized(config)
+      error.response.data.detail = '用户名或密码错误'
+      throw error
+    }
+    await expect(api.post('/auth/login', {})).rejects.toMatchObject({ status: 401, message: '用户名或密码错误' })
+    expect(refreshCalls).toBe(0)
+    expect(storeState.logout).not.toHaveBeenCalled()
+  })
+
   it('没有轮换进行中时，401 仍走原有刷新路径（行为未被改坏）', async () => {
     // 拦截器里 `api(originalRequest)` 重放用的是**调用那一刻** store 里的
     // 令牌，所以这里靠 setTokens 的真实副作用（上面已实现）让重放带新令牌。

@@ -349,7 +349,8 @@ async def chat_websocket(websocket: WebSocket) -> None:
         )
         return
 
-    token = (auth_payload.get("data") or {}).get("token")
+    auth_data = auth_payload.get("data")
+    token = auth_data.get("token") if isinstance(auth_data, dict) else None
     auth_result = await _get_websocket_user(token)
 
     if auth_result is None:
@@ -481,6 +482,9 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 ),
                 exclude_user_id=current_user.id,
             )
+    except WebSocketDisconnect as exc:
+        close_code = exc.code
+        disconnect_kind = "disconnect_during_send"
     finally:
         WS_CONNECTIONS.dec()
         await connection_manager.disconnect(current_user.id, websocket)

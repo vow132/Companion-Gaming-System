@@ -34,6 +34,7 @@ const amount = ref('')
 // 已上传成功的凭证：逐张上传 /after-sale-images 拿 url 后入队，可删除
 const images = ref([])
 const candidates = ref([])
+const noEligibleClaim = ref(false)
 const boosterId = ref(null)
 const uploading = ref(false)
 const uploadError = ref('')
@@ -43,6 +44,7 @@ const submitted = ref(false)
 
 const reasonLen = computed(() => reason.value.length)
 const orderPrice = computed(() => {
+  if (order.value?.after_sale_max_amount != null) return Number(order.value.after_sale_max_amount)
   const unitCents = Math.round(Number(order.value?.price || 0) * 100)
   const couponCents = Math.round(Number(order.value?.coupon_discount || 0) * 100)
   const claims = Math.max(1, Number(order.value?.max_claims || 1))
@@ -68,6 +70,7 @@ const canSubmit = computed(() =>
   && reasonLen.value <= REASON_MAX
   && amount.value !== ''
   && !amountError.value
+  && !noEligibleClaim.value
   && (candidates.value.length < 2 || boosterId.value != null)
 )
 
@@ -75,9 +78,14 @@ async function loadOrder() {
   loadingOrder.value = true
   // 失败时 ordersStore.error 已写好，由 orderError 透出；表单内容保留不丢
   const result = await ordersStore.fetchOrder(orderId)
-  if (result.success && Number(result.data?.max_claims) > 1) {
-    const claims = await ordersStore.fetchClaims(orderId)
-    candidates.value = (claims.data || []).filter((claim) => claim.status === 'SETTLED')
+  if (result.success && (Number(result.data?.max_claims) > 1 || result.data?.status === 'CANCELLED')) {
+    const [claims, records] = await Promise.all([
+      ordersStore.fetchClaims(orderId), afterSalesStore.fetchOrderAfterSales(orderId),
+    ])
+    const handled = new Set((records.data || []).filter((item) => ['APPROVED', 'PENDING'].includes(item.status)).map((item) => item.booster_id))
+    const all = claims.data || []
+    candidates.value = all.filter((claim) => (claim.status === 'SETTLED' || result.data.status === 'CANCELLED') && !handled.has(claim.booster_id))
+    noEligibleClaim.value = !candidates.value.length && (all.length > 0 || !result.data.booster_id)
     if (candidates.value.length === 1) boosterId.value = candidates.value[0].booster_id
   }
   loadingOrder.value = false
@@ -215,6 +223,8 @@ onMounted(loadOrder)
 
     <section v-if="!loadingOrder && !orderError" class="surface-card p-4 sm:p-6 lg:p-8">
       <div class="space-y-5">
+        <p v-if="noEligibleClaim" class="message-info">没有可发起售后的打手名额。</p>
+        <p v-else-if="candidates.length === 1" class="text-sm">涉及的打手 {{ candidates[0].booster_nickname || '打手' }}（#{{ candidates[0].booster_id }}）</p>
         <label v-if="candidates.length > 1" class="block">
           <span class="label">涉及的打手</span>
           <select v-model="boosterId" class="input" required>

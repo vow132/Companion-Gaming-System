@@ -423,6 +423,17 @@ async def _notify_after_sale_withdrawn(
         )
 
 
+async def after_sale_max_amount(db: AsyncSession, order: Order) -> Decimal:
+    price = _to_decimal(order.price)
+    discount = _to_decimal(order.coupon_discount or 0)
+    if discount <= _ZERO:
+        return price
+    from app.services.marketing_service import _subsidy_ledger
+    _, _, gross = await _subsidy_ledger(db, order.id)
+    slots = max(int(gross / price), 1) if gross and price else max(int(order.max_claims or 1), 1)
+    return max(price - (discount / slots).quantize(_CENT, rounding=ROUND_HALF_UP), _ZERO)
+
+
 async def create_after_sale(
     db: AsyncSession,
     *,
@@ -458,7 +469,7 @@ async def create_after_sale(
     if booster_id is None and len(eligible) == 1:
         booster_id = next(iter(eligible))
     if booster_id not in eligible:
-        raise HTTPException(400, "请选择此订单对应名额的接单打手" if eligible else "该订单没有可申请售后的接单打手")
+        raise HTTPException(400, "请选择此订单对应名额的接单打手" if eligible else "该订单没有接单打手可以处理该笔售后")
     await db.execute(select(User.id).where(User.id == booster_id).with_for_update())
 
     reason_text = (reason or "").strip()
@@ -480,18 +491,9 @@ async def create_after_sale(
         )
     # 用了优惠券的订单：老板实际只付了「派单价 - 本名额分摊的优惠」，平台补贴
     # 的部分不能经售后退成老板可提现的现金（多名额订单按名额平均分摊优惠）。
-    coupon_discount = _to_decimal(getattr(order, "coupon_discount", None) or 0)
-    if coupon_discount > _ZERO:
-        from app.services.marketing_service import _subsidy_ledger
-        _, _, gross = await _subsidy_ledger(db, order.id)
-        slots = max(int(gross / order.price), 1) if gross else max(int(order.max_claims or 1), 1)
-        share = (coupon_discount / slots).quantize(_CENT, rounding=ROUND_HALF_UP)
-        paid_cap = max(_to_decimal(order.price) - share, _ZERO)
-        if amount_value > paid_cap:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"售后金额不能超过实付 ¥{paid_cap}（平台优惠券补贴的 ¥{share} 不退）",
-            )
+    paid_cap = await after_sale_max_amount(db, order)
+    if amount_value > paid_cap:
+        raise HTTPException(400, f"售后金额不能超过实付 ¥{paid_cap}（平台优惠券补贴不退）")
     image_urls = _normalize_images(images, user_id=requester.id)
 
     pending_result = await db.execute(
@@ -550,9 +552,11 @@ async def create_after_sale(
     return after_sale
 
 
-async def list_order_after_sales(db: AsyncSession, order_id: int) -> list[dict[str, Any]]:
+async def list_order_after_sales(db: AsyncSession, order_id: int, *, booster_id: int | None = None) -> list[dict[str, Any]]:
     """单个订单的全部售后记录（创建时间倒序）。"""
     query, _requester, _booster = _after_sale_query()
+    if booster_id is not None:
+        query = query.where(OrderAfterSale.booster_id == booster_id)
     result = await db.execute(
         query
         .where(OrderAfterSale.order_id == order_id)
@@ -1232,6 +1236,7 @@ async def has_pending_after_sale_for_booster(db: AsyncSession, booster_id: int) 
 
 
 __all__ = [
+    "after_sale_max_amount",
     "accept_after_sale_as_booster",
     "admin_list_after_sales",
     "create_after_sale",

@@ -18,6 +18,7 @@ from app.models.storage_migration import (
     STATUS_DONE,
     STATUS_FAILED,
     STATUS_PENDING,
+    STATUS_PURGED,
     StorageMigration,
 )
 from app.services import storage_service, storage_migration
@@ -398,6 +399,7 @@ async def test_cleanup_deletes_only_rows_verified_in_cos(
     )
     db_session.add_all(
         [
+            StorageMigration(rel_path="orders/previous.jpg", status=STATUS_PURGED, size_bytes=7, attempts=1),
             StorageMigration(
                 rel_path=existing,
                 status=STATUS_DONE,

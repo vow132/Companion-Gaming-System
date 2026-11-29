@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DatabaseSession, get_current_admin
-from app.models.order import Order
+from app.models.order import Order, OrderClaim
 from app.models.order_after_sale import OrderAfterSale
 from app.models.user import User, UserRole
 from app.schemas.after_sale import (
@@ -63,9 +63,12 @@ async def _sign_item_images(db, viewer: User, items: list[AfterSaleItem]) -> lis
     return await sign_urls_in_payload(db, items, viewer)
 
 
-def _is_order_participant(order: Order, user: User) -> bool:
-    """发布者、该单打手或管理员可见/可操作该单售后。"""
-    return user.role == UserRole.ADMIN or user.id in (order.user_id, order.booster_id)
+async def _is_order_participant(db, order: Order, user: User) -> bool:
+    if user.role == UserRole.ADMIN or user.id in (order.user_id, order.booster_id):
+        return True
+    return await db.scalar(select(OrderClaim.id).where(
+        OrderClaim.order_id == order.id, OrderClaim.booster_id == user.id,
+    )) is not None
 
 
 async def _get_order_or_404(db: DatabaseSession, order_id: int) -> Order:
@@ -119,12 +122,13 @@ async def list_order_after_sale_records(
     db: DatabaseSession,
 ) -> list[AfterSaleItem]:
     order = await _get_order_or_404(db, order_id)
-    if not _is_order_participant(order, current_user):
+    if not await _is_order_participant(db, order, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="只有订单发布者、接单打手或管理员可以查看售后记录",
         )
-    items = await list_order_after_sales(db, order_id)
+    booster_id = None if current_user.role == UserRole.ADMIN or order.user_id == current_user.id else current_user.id
+    items = await list_order_after_sales(db, order_id, booster_id=booster_id)
     return await _sign_item_images(
         db, current_user, [AfterSaleItem.model_validate(item) for item in items]
     )
@@ -150,7 +154,7 @@ async def upload_after_sale_image(
     他人目录的图片。
     """
     order = await _get_order_or_404(db, order_id)
-    if not _is_order_participant(order, current_user):
+    if not await _is_order_participant(db, order, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="只有订单发布者、接单打手或管理员可以上传售后凭证",

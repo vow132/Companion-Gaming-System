@@ -58,6 +58,17 @@ class OrderAdminMixin:
         if user.role != UserRole.ADMIN:
             update_data.pop("service_fee_enabled", None)
             update_data.pop("service_fee_rate", None)
+        # 指定派单单人单：v1 不支持改派，也不允许把名额改回多人（含显式 None，
+        # 它会被下游 setattr 成 NULL 触发 CHECK 约束）。
+        if (
+            order.designated_booster_id is not None
+            and "max_claims" in update_data
+            and update_data["max_claims"] != 1
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="指定派单只能保留 1 个接单名额",
+            )
         if any(update_data[k] is None for k in ("price", "max_claims") if k in update_data):
             raise HTTPException(422, "价格和名额不能为空")
         new_price = update_data.get("price", order.price)
@@ -75,17 +86,6 @@ class OrderAdminMixin:
                     await wallets.hold_escrow(wallet, amount=difference, order_id=order.id)
                 elif difference < _ZERO:
                     await self.release_escrow(order, requested=-difference, reason="修改订单退回差额")
-        # 指定派单单人单：v1 不支持改派，也不允许把名额改回多人（含显式 None，
-        # 它会被下游 setattr 成 NULL 触发 CHECK 约束）。
-        if (
-            order.designated_booster_id is not None
-            and "max_claims" in update_data
-            and update_data["max_claims"] != 1
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="指定派单只能保留 1 个接单名额",
-            )
         if "game_password" in update_data:
             update_data["game_password"] = encrypt_text(update_data["game_password"])
         if "description" in update_data and "intro" not in update_data:
@@ -214,7 +214,11 @@ class OrderAdminMixin:
                 detail="只有管理员才能退款",
             )
 
-        order = await self.get_order_by_id(order_id, admin)
+        order = await self._db.scalar(
+            select(Order).where(Order.id == order_id).with_for_update().execution_options(populate_existing=True)
+        )
+        if order is None:
+            raise HTTPException(404, "订单不存在")
 
         if order.payment_status != PaymentStatus.PAID:
             raise HTTPException(

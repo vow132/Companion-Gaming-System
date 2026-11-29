@@ -74,7 +74,7 @@ class ConnectionManager:
         self._tasks: list[asyncio.Task] = []
         self._pubsub_client = None
         self._leases: dict[WebSocket, tuple[int, str, float]] = {}
-        self._outboxes: dict[WebSocket, deque] = {}
+        self._outboxes: dict[WebSocket, deque[dict]] = {}
         self._writers: dict[WebSocket, asyncio.Task] = {}
         self._dropping: set[WebSocket] = set()
         self._close_tasks: set[asyncio.Task] = set()
@@ -180,7 +180,7 @@ class ConnectionManager:
                         self._enqueue_remote(uid, ws, payload["data"])
             elif op == "close_user":
                 await self._local_close_user(
-                    int(payload["user_id"]), int(payload["code"]), str(payload["reason"])
+                    int(payload["user_id"]), int(payload["code"]), str(payload["reason"]), background=True
                 )
             elif op == "invalidate":
                 _apply_cache_invalidation(str(payload.get("name") or ""))
@@ -189,12 +189,12 @@ class ConnectionManager:
                     int(payload["user_id"]),
                     str(payload["sid"]),
                     int(payload["code"]),
-                    str(payload["reason"]),
+                    str(payload["reason"]), background=True,
                 )
         except Exception:  # noqa: BLE001
             logger.warning("Failed to apply remote WebSocket op %s", op, exc_info=True)
 
-    def _enqueue_remote(self, uid, ws, data):
+    def _enqueue_remote(self, uid: int, ws: WebSocket, data: dict) -> None:
         # Subscription delivery never waits for network I/O. One bounded FIFO
         # per socket preserves publish order and caps memory for slow readers.
         if ws in self._dropping:
@@ -210,7 +210,7 @@ class ConnectionManager:
         if ws not in self._writers:
             self._writers[ws] = asyncio.create_task(self._drain_remote(uid, ws, pending))
 
-    async def _drain_remote(self, uid, ws, pending):
+    async def _drain_remote(self, uid: int, ws: WebSocket, pending: deque[dict]) -> None:
         try:
             while pending and ws not in self._dropping:
                 if not await self._send_and_prune(uid, ws, pending.popleft()):
@@ -219,7 +219,7 @@ class ConnectionManager:
             self._writers.pop(ws, None)
             self._outboxes.pop(ws, None)
 
-    async def _drop_socket(self, uid, ws, code, reason):
+    async def _drop_socket(self, uid: int, ws: WebSocket, code: int, reason: str) -> None:
         try:
             await self.disconnect(uid, ws)
             with contextlib.suppress(Exception):
@@ -339,7 +339,7 @@ class ConnectionManager:
             await self._presence_add(user_id)
         return True
 
-    async def _release_sockets(self, sockets):
+    async def _release_sockets(self, sockets: list[WebSocket]) -> None:
         # Detach before awaiting Redis, so a removed socket cannot resume delivery.
         leases = []
         for ws in sockets:
@@ -389,9 +389,7 @@ class ConnectionManager:
             )
             return True
         except Exception:
-            with contextlib.suppress(Exception):
-                await websocket.close(code=1011, reason="send failed or timed out")
-            await self.disconnect(user_id, websocket)
+            await self._drop_socket(user_id, websocket, 1011, "send failed or timed out")
             return False
 
     async def close_user_connections(
@@ -411,6 +409,7 @@ class ConnectionManager:
         user_id: int,
         code: int = 4001,
         reason: str = "session invalidated",
+        *, background: bool = False,
     ) -> int:
         """主动关闭某用户的全部连接（会话失效时用）。
 
@@ -431,15 +430,23 @@ class ConnectionManager:
             return 0
         await self._release_sockets(sockets)
         await self._presence_remove(user_id)
-        results = await asyncio.gather(
-            *(
-                websocket.close(code=code, reason=reason)
-                for websocket in sockets
-            ),
-            return_exceptions=True,
-        )
-        # 关闭时对端已断开会抛异常，属正常情况，不计入失败
-        return sum(1 for item in results if not isinstance(item, BaseException))
+        return await self._close_detached(sockets, code, reason, background)
+
+    async def _close_detached(self, sockets, code, reason, background):
+        async def close(ws):
+            try:
+                await asyncio.wait_for(ws.close(code=code, reason=reason), _SEND_TIMEOUT_SECONDS)
+                return True
+            except Exception:
+                return False
+
+        if background:
+            for ws in sockets:
+                task = asyncio.create_task(close(ws))
+                self._close_tasks.add(task)
+                task.add_done_callback(self._close_tasks.discard)
+            return len(sockets)
+        return sum(await asyncio.gather(*(close(ws) for ws in sockets)))
 
     async def close_session(
         self,
@@ -460,6 +467,7 @@ class ConnectionManager:
         sid: str,
         code: int = 4002,
         reason: str = "device limit",
+        *, background: bool = False,
     ) -> int:
         gone = False
         async with self._lock:
@@ -477,11 +485,7 @@ class ConnectionManager:
         await self._release_sockets(targets)
         if gone:
             await self._presence_remove(user_id)
-        results = await asyncio.gather(
-            *(websocket.close(code=code, reason=reason) for websocket in targets),
-            return_exceptions=True,
-        )
-        return sum(1 for item in results if not isinstance(item, BaseException))
+        return await self._close_detached(targets, code, reason, background)
 
     async def send_to_user(self, user_id: int, data: dict) -> None:
         """向用户的全部在线连接（所有 worker）并发发送。"""

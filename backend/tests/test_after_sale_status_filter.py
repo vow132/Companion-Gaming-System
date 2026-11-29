@@ -110,11 +110,12 @@ async def _completed_order(
 
 
 async def _create_after_sale(
-    client: AsyncClient, publisher: dict, order_id: int, amount: str = "30.00"
+    client: AsyncClient, publisher: dict, order_id: int, amount: str = "30.00", *, booster_id: int | None = None
 ) -> dict:
     response = await client.post(
         f"/orders/{order_id}/after-sales",
         json={
+            "booster_id": booster_id,
             "reason": "打手未按约定时间完成，要求返还部分费用",
             "amount": amount,
             "images": [],
@@ -406,7 +407,7 @@ async def test_multi_claim_after_sale_filter_only_hits_frozen_booster(
 ):
     """多名额订单：只有该单 booster（真正被冻结提现的那个）命中「售后中」。
 
-    售后记录写的是 order.booster_id；同一订单的其他打手既没被售后、也没被
+    售后记录关联发布者选择的接单名额；同一订单的其他打手既没被售后、也没被
     冻结提现，不应该在「我的接单 → 售后中」里看到这一单（与卡片上现有的
     「售后处理中」标签口径一致）。
     """
@@ -447,7 +448,7 @@ async def test_multi_claim_after_sale_filter_only_hits_frozen_booster(
     # 首接打手持有 order.booster_id，售后记录的 booster_id 就是他
     assert detail.json()["booster_id"] == booster_a["user"]["id"]
 
-    await _create_after_sale(client, publisher, order["id"])
+    await _create_after_sale(client, publisher, order["id"], booster_id=booster_a["user"]["id"])
 
     await db_session.rollback()
     mine_a = await _my_claims(client, booster_a, "AFTER_SALE")

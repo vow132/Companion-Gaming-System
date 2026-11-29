@@ -73,6 +73,7 @@ class AdminWalletAdjustRequest(BaseModel):
     """Request body for a manual wallet adjustment."""
 
     amount: Decimal = Field(
+        max_digits=12, decimal_places=2,
         description="调整金额，正数加余额、负数扣余额",
         examples=[50.00, -20.00],
     )

@@ -60,12 +60,7 @@ _db_backup_task: asyncio.Task | None = None
 
 
 async def _db_backup_loop() -> None:
-    """定时检查数据库备份是否到期，到期则 dump 到 COS。
-
-    多 worker / 多副本下用全局锁保证同一时刻只有一个进程在备份。遗留的
-    RUNNING 记录（上次持锁进程中断）在**持锁**时收尾：所有备份都在锁内执行，
-    拿到锁就意味着没有别的备份在跑。单次失败只 log，等待下一轮。
-    """
+    """在全局锁内定期回收超时记录并调度到期备份。"""
     from app.core.singleton import run_exclusive
     from app.services.db_backup_service import recover_stale_runs, run_if_due
 
@@ -97,7 +92,8 @@ async def _payout_scan_loop() -> None:
         await asyncio.sleep(PAYOUT_SCAN_INTERVAL_SECONDS)
         try:
             _ran, settled_ids = await run_exclusive(
-                "payout_scan", scan_due_payouts_batched, metric="payout_scan")
+                "payout_scan", scan_due_payouts_batched, metric="payout_scan"
+            )
             if settled_ids:
                 logger.info(
                     "Payout delay scheduler settled %s claims", len(settled_ids)

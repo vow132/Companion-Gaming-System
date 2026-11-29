@@ -24,8 +24,11 @@ def _send(endpoint: str, keys: dict, payload: dict) -> None:
         session.trust_env = False
         response = webpush(
             subscription_info={"endpoint": browser_push_endpoint(endpoint), "keys": keys},
-            data=json.dumps(payload), vapid_private_key=settings.PUSH_VAPID_PRIVATE_KEY,
-            vapid_claims={"sub": settings.PUSH_VAPID_SUBJECT}, timeout=10, requests_session=session,
+            data=json.dumps(payload),
+            vapid_private_key=settings.PUSH_VAPID_PRIVATE_KEY,
+            vapid_claims={"sub": settings.PUSH_VAPID_SUBJECT},
+            timeout=10,
+            requests_session=session,
         )
         if not 200 <= response.status_code < 300:
             raise ValueError("推送服务未接受通知")
@@ -47,7 +50,8 @@ async def send_web_push(db, subscription: PushSubscription, payload: dict) -> bo
 
 
 async def push_user_notification(db, user_id: int, payload: dict) -> None:
-    result = await db.execute(select(PushSubscription).where(
-        PushSubscription.user_id == user_id, PushSubscription.enabled.is_(True)))
+    result = await db.execute(
+        select(PushSubscription).where(PushSubscription.user_id == user_id, PushSubscription.enabled.is_(True))
+    )
     for subscription in result.scalars().all():
         await send_web_push(db, subscription, payload)

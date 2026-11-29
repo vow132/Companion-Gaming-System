@@ -1,5 +1,6 @@
 """Administrator endpoints."""
 
+from html import escape
 from datetime import datetime, timezone
 from typing import Annotated
 
@@ -208,6 +209,8 @@ async def intervene_order(
     previous_status = order.status
     if previous_status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED):
         if payload.action == previous_status:
+            if previous_status == OrderStatus.CANCELLED:
+                order = await get_order_service(db).cancel_order_by_admin(order_id)
             return OrderResponse.model_validate(order)
         raise HTTPException(409, "已终结的订单不能再次干预")
     if payload.action == OrderStatus.COMPLETED:
@@ -261,6 +264,7 @@ async def intervene_order(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="订单仍有未清理的赔偿金冻结，不能强制完结订单",
                 )
+        await get_order_service(db).release_all_escrow(order, reason="管理员完结，退回未使用的托管")
     if payload.action == OrderStatus.CANCELLED:
         order = await get_order_service(db).cancel_order_by_admin(
             order_id,
@@ -269,7 +273,7 @@ async def intervene_order(
     else:
         order.status = payload.action
         if payload.reason:
-            order.notes = f"[ADMIN] {payload.reason}" + (f"\n{order.notes}" if order.notes else "")
+            order.notes = f"[ADMIN] {escape(payload.reason)}" + (f"\n{order.notes}" if order.notes else "")
 
     if payload.action == OrderStatus.DELIVERED and previous_status != OrderStatus.DELIVERED:
         order.delivered_at = datetime.now(timezone.utc)
@@ -618,22 +622,9 @@ async def adjust_wallet(
     Positive amount credits, negative amount debits. Zero amounts and
     adjustments that would make the balance negative are rejected.
     """
-    user_result = await db.execute(select(User).where(User.id == user_id))
-    if user_result.scalar_one_or_none() is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="用户不存在",
-        )
-
-    wallet_service = get_wallet_service(db)
-    wallet = await wallet_service.get_or_create_wallet(user_id)
-    await wallet_service.admin_adjust(
-        wallet,
-        amount=payload.amount,
-        operator_id=current_admin.id,
-        reason=payload.reason,
+    wallet, _ = await get_wallet_service(db).adjust_user_balance(
+        user_id, amount=payload.amount, operator_id=current_admin.id, reason=payload.reason,
     )
-    await db.refresh(wallet)
     return WalletResponse.model_validate(wallet)
 
 

@@ -41,8 +41,10 @@ const sku = computed(() => product.value?.skus.find((item) => item.id === form.s
 // 每日限购按件数计：数量上限 = min(99, 今日剩余可购件数)
 const maxQuantity = computed(() => {
   const p = product.value
-  if (!p?.daily_limit) return 99
-  return Math.max(0, Math.min(99, p.daily_limit - Number(p.today_ordered || 0)))
+  const remaining = p?.daily_limit ? p.daily_limit - Number(p.today_ordered || 0) : 99
+  const cents = Math.round(Number(sku.value?.price || 0) * 100)
+  const maxByPrice = cents > 0 ? Math.floor(10000000 / cents) : 99
+  return Math.max(0, Math.min(99, remaining, maxByPrice))
 })
 const total = computed(() => (sku.value ? Number(sku.value.price) * form.quantity : 0))
 // 优惠券：平台补贴优惠部分，老板只付差价
@@ -64,7 +66,7 @@ const canSubmit = computed(() =>
 
 function goRecharge() {
   saveCheckoutDraft(auth.user.id, product.value.id, form, coupon.value?.id)
-  router.push({ name: 'wallet', query: { recharge: '1', amount: Math.ceil(shortfall.value) } })
+  router.push({ name: 'wallet', query: { recharge: '1', amount: Math.ceil(shortfall.value), checkout: String(product.value.id) } })
 }
 
 
@@ -206,6 +208,7 @@ onMounted(async () => {
               <input v-model="form.game_password" type="password" class="bx-input" maxlength="100" autocomplete="new-password" />
             </label>
           </div>
+          <p v-if="route.query.resume === '1'" class="text-xs bx-muted">游戏账号和密码需重新填写。</p>
           <label class="block">
             <span class="bx-field-label">备注</span>
             <textarea v-model="form.notes" class="bx-input min-h-[96px] resize-none" maxlength="1000" placeholder="想打的地图、时间安排等" />

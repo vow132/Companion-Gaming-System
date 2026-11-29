@@ -4,6 +4,8 @@ import {
   __resetTokenSharingForTests,
   borrowSessionTokens,
   clearStoredTokens,
+  findRefreshedTokens,
+  isNewerRefresh,
   readStoredTokens,
   startTokenSharing,
   writeStoredTokens,
@@ -109,5 +111,35 @@ describe('新标签页向已登录的标签页借令牌', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(replies).toEqual([{ type: 'share', access: 'tab-a', refresh: 'tab-r' }])
     stop()
+  })
+})
+
+function refreshToken(sid, gen, sub = '5') {
+  return `jwt.${btoa(JSON.stringify({ type: 'refresh', sub, sid, gen, ver: 0 }))}.test`
+}
+
+describe('跨标签页同步轮换令牌', () => {
+  it('只接受同账号、同设备会话的更新一代', async () => {
+    const original = refreshToken('session-a', 0)
+    expect(isNewerRefresh(original, refreshToken('session-a', 0))).toBe(false)
+    expect(isNewerRefresh(original, refreshToken('session-a', 1, '6'))).toBe(false)
+    expect(isNewerRefresh(original, refreshToken('session-b', 1))).toBe(false)
+    writeStoredTokens('new-access', refreshToken('session-a', 1), true)
+    const result = await findRefreshedTokens(original)
+    expect(result.access).toBe('new-access')
+  })
+
+  it('未勾选记住登录时恢复另一个标签页已刷新的令牌，不将令牌持久化', async () => {
+    const original = refreshToken('session-a', 0)
+    const refresh = refreshToken('session-a', 1)
+    writeStoredTokens('old-access', original, false)
+    const peer = new BroadcastChannel('gbp-auth')
+    otherTabs.push(peer)
+    peer.onmessage = ({ data }) => {
+      if (data.type === 'rotation-request') peer.postMessage({ type: 'rotation', access: 'new-access', refresh })
+    }
+    const result = await findRefreshedTokens(original, 1000)
+    expect(result.refresh).toBe(refresh)
+    expect(local.getItem('refresh_token')).toBeNull()
   })
 })

@@ -185,7 +185,8 @@ async def create_recharge_order(
 def _signed_receipt_ok(params: dict[str, str], merchant_id: str, key: str) -> bool:
     """本平台下单使用易支付兼容协议，回执按同一商户的全字段规则验签。"""
     signature = params.get("sign", "")
-    if not (key and params.get("pid") == merchant_id and params.get("trade_no")
+    upstream_no = params.get("trade_no", "").strip()
+    if not (key and merchant_id and params.get("pid") == merchant_id and 0 < len(upstream_no) <= 64
             and params.get("trade_status") == epay_service.TRADE_SUCCESS
             and params.get("sign_type", "MD5").upper() == "MD5"
             and signature.isascii() and len(signature) == 32):

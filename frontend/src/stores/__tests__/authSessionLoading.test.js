@@ -13,6 +13,7 @@ vi.mock('@/utils/api', () => ({
   refreshAccessToken: (...args) => refreshAccessToken(...args),
 }))
 
+import api from '@/utils/api'
 import { useAuthStore } from '@/stores/auth'
 
 // vitest 环境是 node：给 auth store 一个最小的 localStorage 垫片
@@ -53,6 +54,20 @@ describe('注销会复位 loading（登录按钮不得永久禁用）', () => {
   // 拦截器调 logout() 作废在飞的 fetchCurrentUser，其 finally 因序号
   // 不匹配跳过复位，loading 永久为 true → 登录页按钮永远"进入中..."、
   // 点了没反应，只有整页刷新才能恢复。
+  it('主动退出先撤销服务端会话，再清理令牌和签名 URL 缓存', async () => {
+    const store = useAuthStore()
+    store.setTokens('access-1', 'refresh-1')
+    store.setUser({ id: 4 })
+    localStorage.setItem('signed_img_v1', '{}')
+    api.post.mockImplementationOnce(async () => {
+      expect(store.accessToken).toBe('access-1')
+    })
+    await store.signOut()
+    expect(api.post).toHaveBeenCalledWith('/auth/logout', null, { skipAuthRecovery: true })
+    expect(store.accessToken).toBeNull()
+    expect(localStorage.getItem('signed_img_v1')).toBeNull()
+  })
+
   it('在飞 /auth/me 被 logout 作废后，loading 复位且结果标记 stale', async () => {
     const store = useAuthStore()
     const pending = deferred()

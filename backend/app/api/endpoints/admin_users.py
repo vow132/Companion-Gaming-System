@@ -85,8 +85,11 @@ def _user_response(user: User, wallet: Wallet | None) -> AdminUserResponse:
     )
 
 
-async def _load_user(user_id: int, db: DatabaseSession) -> User:
-    result = await db.execute(select(User).where(User.id == user_id))
+async def _load_user(user_id: int, db: DatabaseSession, *, lock: bool = False) -> User:
+    stmt = select(User).where(User.id == user_id)
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(stmt)
     user = result.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
@@ -238,7 +241,7 @@ async def update_admin_user(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AdminUserDetailResponse:
-    user = await _load_user(user_id, db)
+    user = await _load_user(user_id, db, lock=True)
     data = payload.model_dump(exclude_unset=True)
     # 显式传 publish_banned=null 视为不修改，避免把非空列写成 NULL；
     # 其余已传字段语义保持不变。
@@ -260,13 +263,9 @@ async def update_admin_user(
         if data["role"] not in (UserRole.ADMIN, UserRole.BOOSTER, UserRole.USER):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="角色仅支持 管理员/打手/老板 三种")
     if data.get("role") is not None and data["role"] != user.role:
-        from app.core.post_commit import run_after_commit
-        from app.services import user_session_service
-        from app.services.connection_manager import get_connection_manager
+        from app.services.user_session_service import invalidate_role_sessions
 
-        user.token_version += 1
-        await user_session_service.revoke_all(db, user_id, "role_changed")
-        await run_after_commit(lambda: get_connection_manager().close_user_connections(user_id))
+        await invalidate_role_sessions(db, user)
     new_username = data.get("username")
     if new_username is not None and new_username != user.username:
         duplicate = await db.execute(
@@ -295,7 +294,7 @@ async def reset_admin_user_password(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AdminUserMessageResponse:
-    user = await _load_user(user_id, db)
+    user = await _load_user(user_id, db, lock=True)
     if user.role == UserRole.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -393,13 +392,9 @@ async def adjust_admin_user_balance(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AdminUserBalanceResponse:
-    await _load_user(user_id, db)
-    wallet_service = get_wallet_service(db)
-    wallet = await wallet_service.get_or_create_wallet(user_id)
-    transaction = await wallet_service.admin_adjust(
-        wallet, amount=payload.amount, operator_id=current_admin.id, reason=payload.reason
+    wallet, transaction = await get_wallet_service(db).adjust_user_balance(
+        user_id, amount=payload.amount, operator_id=current_admin.id, reason=payload.reason,
     )
-    await db.refresh(wallet)
     return AdminUserBalanceResponse(
         available=wallet.available_balance,
         frozen=wallet.frozen_balance,

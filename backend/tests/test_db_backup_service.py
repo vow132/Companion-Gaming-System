@@ -402,6 +402,10 @@ async def test_backup_storage_uses_recorded_buckets(db_session, monkeypatch):
     assert (legacy.bucket, legacy.region, legacy.secret_id) == ("media-old", "ap-chengdu", media.secret_id)
     new = await storage_service.get_backup_config(db_session)
     assert (new.bucket, new.secret_id) == ("backup-new", "backup-id")
+    site = await db_session.get(SiteSetting, 1)
+    site.cos_bucket = "backup-new"
+    await db_session.flush()
+    assert await storage_service.get_backup_config(db_session) is None
     older.dedicated_storage = True
     older.storage_bucket = "backup-old"
     dedicated = await storage_service.get_backup_config(db_session, older)

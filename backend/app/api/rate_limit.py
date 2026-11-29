@@ -55,3 +55,6 @@ async def enforce_key_limit(
     allowed, retry_after = await rate_limit_service.acheck(key, limit, window_seconds)
     if not allowed:
         _raise_rate_limited(retry_after, code)
+
+async def enforce_hall_list_limit(user_id: int) -> None:
+    await enforce_user_limit(user_id, "orders_hall_list", 1, 1.5, code="orders_rate_limited")

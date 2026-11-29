@@ -1450,12 +1450,23 @@ function onAfterSaleAccepted() {
 // 避免老板点进申请页、填完表单才被拒。拉不到时按「无已裁定售后」处理，
 // 后端那层校验仍是最终权威。
 const afterSaleApproved = ref(false)
+const otherAfterSaleEligible = ref(false)
 // 售后处理中弹窗（老板侧）：查看案情 / 撤回售后
 const showAfterSaleStatusModal = ref(false)
 
 // 售后申请：已完成或已取消单可发起（路由见 router/index.js afterSaleApply）。
 // 已取消但从未被接单的订单不在此处额外拦截：是否能申请由后端判定并以
 // 400 提示为准，避免前端规则与后端分成/责任口径不一致。
+function returnToOrderList() {
+  const back = window.history.state?.back
+  if (typeof back === 'string' && back.startsWith('/') && !back.startsWith('//')
+      && ['orders', 'boss-orders', 'hall'].includes(router.resolve(back).name)) {
+    router.back()
+    return
+  }
+  router.push({ name: authStore.isBoss ? 'boss-orders' : 'orders' })
+}
+
 function goToAfterSaleApply(orderId) {
   router.push({ name: 'afterSaleApply', params: { id: orderId } })
 }
@@ -1463,11 +1474,13 @@ function goToAfterSaleApply(orderId) {
 async function refreshAfterSaleGate(orderId = order.value?.id) {
   // 非老板、非已完成/已取消没有售后入口；PENDING 与 APPROVED 互斥，进行中时无需再拉
   const status = order.value?.status
+  otherAfterSaleEligible.value = false
   if (!isOwner.value || orderId == null || (status !== 'COMPLETED' && status !== 'CANCELLED')) {
     afterSaleApproved.value = false
     return
   }
-  if (order.value?.after_sale_pending) {
+  const multiple = Number(order.value?.max_claims) > 1 || status === 'CANCELLED'
+  if (order.value?.after_sale_pending && !multiple) {
     afterSaleApproved.value = false
     return
   }
@@ -1475,7 +1488,20 @@ async function refreshAfterSaleGate(orderId = order.value?.id) {
   // 期间换单/换号：丢弃不属于当前订单的结果
   if (String(order.value?.id) !== String(orderId)) return
   if (!result.success) return
-  afterSaleApproved.value = (result.data || []).some((item) => item.status === 'APPROVED')
+  const cases = result.data || []
+  if (multiple) {
+    const claims = Number(ordersStore.claimsOrderId) === Number(orderId)
+      ? { success: true, data: ordersStore.claims } : await ordersStore.fetchClaims(orderId)
+    if (String(order.value?.id) !== String(orderId) || !claims.success) return
+    const active = (claims.data || []).filter((c) => c.status === 'SETTLED' || status === 'CANCELLED')
+    const resolved = new Set(cases.filter((item) => item.status === 'APPROVED' || item.status === 'PENDING').map((item) => item.booster_id))
+    otherAfterSaleEligible.value = active.some((c) => !resolved.has(c.booster_id))
+    if (active.length) {
+      afterSaleApproved.value = !order.value.after_sale_pending && !otherAfterSaleEligible.value
+      return
+    }
+  }
+  afterSaleApproved.value = !order.value.after_sale_pending && cases.some((item) => item.status === 'APPROVED')
 }
 
 // 撤回成功：售后由 PENDING 转 CLOSED，需同时刷新订单标记与「已裁定」判据
@@ -1668,7 +1694,7 @@ onUnmounted(() => {
         class="fixed inset-x-0 z-30 border-t border-line-1 bg-surface p-3 xl:hidden"
         style="bottom: calc(56px + env(safe-area-inset-bottom))"
       >
-        <button type="button" class="btn-secondary w-full py-3" @click="router.push({ name: 'orders' })">
+        <button type="button" class="btn-secondary w-full py-3" @click="returnToOrderList">
           返回列表
         </button>
       </div>
@@ -2134,7 +2160,7 @@ onUnmounted(() => {
               class="od-ops__chip btn-secondary w-full py-3"
               disabled
             >
-              {{ getClaimSettlementMeta(myClaim, now.value).label }}
+              {{ getClaimSettlementMeta(myClaim, now).label }}
             </button>
 
             <button
@@ -2219,6 +2245,8 @@ onUnmounted(() => {
               {{ afterSaleApproved ? '售后已处理' : (order.after_sale_pending ? '售后处理中' : '售后') }}
             </button>
 
+            <button v-if="isOwner && order.after_sale_pending && otherAfterSaleEligible" type="button" class="od-ops__chip btn-secondary" @click="goToAfterSaleApply(order.id)">为其他打手申请售后</button>
+
             <!-- 重建 / 续单：老板要求所有订单都可操作（不限状态，打手交全部单/
                  进行中单争议无回应时先派再谈），带原单进创建页预填 -->
             <button
@@ -2276,7 +2304,7 @@ onUnmounted(() => {
               </button>
             </template>
 
-            <button class="od-ops__back btn-secondary w-full py-3" @click="router.push({ name: 'orders' })">返回列表</button>
+            <button class="od-ops__back btn-secondary w-full py-3" @click="returnToOrderList">返回列表</button>
           </div>
         </aside>
       </div>
@@ -2339,7 +2367,7 @@ onUnmounted(() => {
       <div class="empty-state__icon" aria-hidden="true">⏳</div>
       <h2 class="empty-state__title">该单已被接走或已下架</h2>
       <p class="empty-state__copy">这条订单刚刚被其他打手接走或已停止接单，看看大厅里的其他订单吧。</p>
-      <button type="button" class="btn-secondary mt-4 !px-5 !py-2.5" @click="router.push({ name: 'orders' })">
+      <button type="button" class="btn-secondary mt-4 !px-5 !py-2.5" @click="returnToOrderList">
         返回大厅
       </button>
     </section>

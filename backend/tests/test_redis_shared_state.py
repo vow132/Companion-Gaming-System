@@ -224,9 +224,11 @@ async def test_cache_invalidation_reaches_other_workers(shared_redis):
         await worker_b.stop()
 
 
-async def test_websocket_per_user_connection_cap(monkeypatch):
+async def test_in_memory_connection_cap_evicts_oldest_socket(monkeypatch):
     from app.services.connection_manager import ConnectionManager
 
+    # Exercise standalone policy even when the suite configures shared Redis.
+    monkeypatch.setattr(redis_client, "get_redis", lambda: None)
     monkeypatch.setattr(settings, "WS_MAX_CONNECTIONS_PER_USER", 2)
     manager = ConnectionManager()
     sockets = [_FakeSocket() for _ in range(3)]
