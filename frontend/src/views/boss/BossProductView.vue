@@ -116,7 +116,7 @@ onMounted(async () => {
 
             <div class="mt-4 flex flex-wrap gap-1.5">
               <span v-for="tag in product.tags" :key="tag" class="bx-tag">{{ tag }}</span>
-              <span v-if="product.daily_limit" class="bx-tag bx-tag-quiet">每日限购 {{ product.daily_limit }} 次</span>
+              <span v-if="product.daily_limit" class="bx-tag bx-tag-quiet">每日限购 {{ product.daily_limit }} 件</span>
             </div>
 
             <h1 class="mt-4 text-[22px] font-semibold leading-snug md:text-[28px]">{{ product.title }}</h1>
@@ -156,7 +156,7 @@ onMounted(async () => {
             <div class="mt-8 hidden gap-3 md:flex">
               <router-link :to="{ name: 'boss-boosters', query: {} }" class="bx-btn bx-btn-ghost">看看达人</router-link>
               <button type="button" class="bx-btn bx-btn-primary flex-1" :disabled="limitReached" @click="book">
-                {{ limitReached ? '今日已达限购次数' : '立即预约' }}
+                {{ limitReached ? '今日已达限购数量' : '立即预约' }}
               </button>
             </div>
           </div>

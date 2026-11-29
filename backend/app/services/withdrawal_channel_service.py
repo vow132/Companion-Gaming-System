@@ -16,9 +16,9 @@
 """
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.singleton_rows import get_or_create_singleton
 from app.models.withdrawal_channel_settings import WithdrawalChannelSetting
 
 __all__ = [
@@ -43,20 +43,9 @@ async def get_or_create_withdrawal_channel_settings(
     db: AsyncSession,
 ) -> WithdrawalChannelSetting:
     """读取提现渠道开关（单行，id=1）；缺失时按默认「全部开放」创建。"""
-    result = await db.execute(
-        select(WithdrawalChannelSetting).where(WithdrawalChannelSetting.id == 1)
+    return await get_or_create_singleton(
+        db, WithdrawalChannelSetting, {"alipay_enabled": True, "wechat_enabled": True}
     )
-    setting = result.scalar_one_or_none()
-    if setting is None:
-        setting = WithdrawalChannelSetting(
-            id=1,
-            alipay_enabled=True,
-            wechat_enabled=True,
-        )
-        db.add(setting)
-        await db.flush()
-        await db.refresh(setting)
-    return setting
 
 
 async def ensure_channel_enabled(db: AsyncSession, channel: str) -> None:

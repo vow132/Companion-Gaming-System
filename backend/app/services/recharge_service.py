@@ -24,6 +24,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.singleton_rows import get_or_create_singleton
 from app.core.config import settings as app_settings
 from app.models.notification import NotificationType
 from app.models.payment_gateway import PaymentGateway
@@ -58,19 +59,11 @@ def _pages(total: int, page_size: int) -> int:
 
 async def get_or_create_payment_setting(db: AsyncSession) -> PaymentSetting:
     """读取易支付配置，缺失时创建默认行（未配置凭据 → 充值不可用）。"""
-    result = await db.execute(select(PaymentSetting).where(PaymentSetting.id == 1))
-    setting = result.scalar_one_or_none()
-    if setting is None:
-        setting = PaymentSetting(
-            id=1,
-            min_amount=Decimal("0.01"),
-            alipay_enabled=True,
-            wxpay_enabled=True,
-        )
-        db.add(setting)
-        await db.flush()
-        await db.refresh(setting)
-    return setting
+    return await get_or_create_singleton(
+        db,
+        PaymentSetting,
+        {"min_amount": Decimal("0.01"), "alipay_enabled": True, "wxpay_enabled": True},
+    )
 
 
 def enabled_pay_methods(gateway: PaymentGateway | None) -> list[dict[str, str]]:

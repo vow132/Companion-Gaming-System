@@ -461,3 +461,93 @@ async def test_integrity_and_data_errors_are_not_reported_as_503():
         request, DataError("INSERT", {}, Exception("Data too long"))
     )
     assert bad.status_code == 400
+
+
+async def test_daily_limit_counts_units_not_orders(
+    client: AsyncClient, admin_user: dict, registered_user: dict
+):
+    product = await _create_product(client, admin_user, daily_limit=3)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    sku = _sku(product, "普通打手")
+
+    async def buy(quantity: int):
+        return await client.post(
+            f"/products/{product['id']}/order",
+            json={"sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
+            headers=auth_header(registered_user),
+        )
+
+    assert (await buy(2)).status_code == 201
+    over = await buy(2)
+    assert over.status_code == 400
+    assert "还可购买 1 件" in over.json()["detail"]
+    assert (await buy(1)).status_code == 201
+    detail = (
+        await client.get(f"/products/{product['id']}", headers=auth_header(registered_user))
+    ).json()
+    assert detail["today_ordered"] == 3
+
+
+async def test_daily_limit_holds_under_concurrent_orders(
+    client: AsyncClient, admin_user: dict, registered_user: dict
+):
+    import asyncio
+
+    product = await _create_product(client, admin_user, daily_limit=1)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    sku = _sku(product, "普通打手")
+    responses = await asyncio.gather(
+        *(
+            client.post(
+                f"/products/{product['id']}/order",
+                json={"sku_id": sku["id"], "boss_contact": "wx_boss"},
+                headers=auth_header(registered_user),
+            )
+            for _ in range(3)
+        )
+    )
+    assert sorted(r.status_code for r in responses) == [201, 400, 400], [r.text for r in responses]
+
+
+async def test_hourly_service_order_requires_min_one_hour(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+):
+    from app.models.booster_service import BoosterService
+    from app.models.game import Game, GameCategory, GamePlatform
+
+    game = Game(name="时长校验游戏", category=GameCategory.MOBA, platform=GamePlatform.PC, service_template={})
+    db_session.add(game)
+    await db_session.commit()
+    service = BoosterService(
+        booster_id=booster_user["user"]["id"],
+        game_id=game.id,
+        title="按小时陪玩",
+        service_type="陪玩",
+        price_per_hour=Decimal("40.00"),
+        is_available=True,
+        order_count=0,
+    )
+    db_session.add(service)
+    await db_session.commit()
+    await _fund(client, admin_user, registered_user["user"]["id"])
+
+    for hours in ("0.01", "0.5", "1.2"):
+        resp = await client.post(
+            f"/services/{service.id}/order",
+            json={"estimated_hours": hours},
+            headers=auth_header(registered_user),
+        )
+        assert resp.status_code == 400, (hours, resp.text)
+        assert "至少 1 小时" in resp.json()["detail"]
+
+    ok = await client.post(
+        f"/services/{service.id}/order",
+        json={"estimated_hours": "1.5"},
+        headers=auth_header(registered_user),
+    )
+    assert ok.status_code == 201, ok.text
+    assert Decimal(ok.json()["price"]) == Decimal("60.00")

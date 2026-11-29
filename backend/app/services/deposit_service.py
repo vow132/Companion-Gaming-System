@@ -17,6 +17,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.singleton_rows import get_or_create_singleton
 from app.core.product_time import product_day_bounds
 from app.models.deposit import (
     DEFAULT_DEPOSIT_RETURN_COOLDOWN_DAYS,
@@ -49,21 +50,17 @@ def _as_utc(value: datetime) -> datetime:
 
 async def get_or_create_deposit_setting(db: AsyncSession) -> DepositSetting:
     """读取保证金总开关（单行），缺失时以「关闭 + 默认冷却天数」创建。"""
-    result = await db.execute(select(DepositSetting).where(DepositSetting.id == 1))
-    setting = result.scalar_one_or_none()
-    if setting is None:
-        setting = DepositSetting(
-            id=1,
-            enabled=False,
-            return_cooldown_days=DEFAULT_DEPOSIT_RETURN_COOLDOWN_DAYS,
-            default_compensation=Decimal("20.00"),
-            settlement_mode=SETTLEMENT_MODE_AFTER_DELIVERY,
-            global_booster_quota=5,
-        )
-        db.add(setting)
-        await db.flush()
-        await db.refresh(setting)
-    return setting
+    return await get_or_create_singleton(
+        db,
+        DepositSetting,
+        {
+            "enabled": False,
+            "return_cooldown_days": DEFAULT_DEPOSIT_RETURN_COOLDOWN_DAYS,
+            "default_compensation": Decimal("20.00"),
+            "settlement_mode": SETTLEMENT_MODE_AFTER_DELIVERY,
+            "global_booster_quota": 5,
+        },
+    )
 
 
 async def is_deposit_enabled(db: AsyncSession) -> bool:
@@ -76,6 +73,15 @@ async def ensure_default_tiers(db: AsyncSession) -> None:
     """阶梯表为空时写入默认阶梯（新建库 / 测试库自动补齐）。"""
     existing = await db.execute(select(func.count(DepositTier.id)))
     if int(existing.scalar() or 0) > 0:
+        return
+    # 并发首次访问时两个请求都会看到空表：先锁住保证金设置行串行化，
+    # 再用锁定读复查一次，避免写入两套重复阶梯。
+    setting = await get_or_create_deposit_setting(db)
+    await db.execute(
+        select(DepositSetting.id).where(DepositSetting.id == setting.id).with_for_update()
+    )
+    again = await db.execute(select(DepositTier.id).limit(1).with_for_update())
+    if again.scalar_one_or_none() is not None:
         return
     for row in DEFAULT_DEPOSIT_TIERS:
         db.add(DepositTier(**row, enabled=True))

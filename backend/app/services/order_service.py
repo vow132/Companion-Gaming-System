@@ -121,6 +121,11 @@ def _ensure_utc(value: datetime | None) -> datetime | None:
     return value
 
 
+# 服务卡按小时下单的时长规则（与前端 min=1 step=0.5 一致）
+SERVICE_ORDER_MIN_HOURS = Decimal("1")
+SERVICE_ORDER_HOUR_STEP = Decimal("0.5")
+
+
 def build_hall_visibility_scope(user: User):
     """构建大厅/订单列表共用的可见范围条件；管理员返回 None 表示不加过滤。
 
@@ -646,7 +651,24 @@ class OrderService:
                 if service.price_unit == "ORDER"
                 else (payload.estimated_hours or Decimal("1"))
             )
+            # 服务卡单直接锁定给打手、打手无法拒绝：时长必须是 ≥1 小时、
+            # 0.5 小时为步长（与前端输入框一致），否则老板填 0.01 小时就能
+            # 用 1% 的价格把打手锁进订单。
+            if service.price_unit != "ORDER" and (
+                estimated_hours < SERVICE_ORDER_MIN_HOURS
+                or (estimated_hours / SERVICE_ORDER_HOUR_STEP)
+                != (estimated_hours / SERVICE_ORDER_HOUR_STEP).to_integral_value()
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="预估时长至少 1 小时，且按 0.5 小时递增",
+                )
             price = (service.price_per_hour * estimated_hours).quantize(Decimal("0.01"))
+        if _to_decimal(price) <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="订单金额必须大于 0",
+            )
 
         buyer_wallet = None
         if not is_admin_buyer:

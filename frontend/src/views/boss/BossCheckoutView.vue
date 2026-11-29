@@ -34,6 +34,12 @@ const form = reactive({
 })
 
 const sku = computed(() => product.value?.skus.find((item) => item.id === form.sku_id) || null)
+// 每日限购按件数计：数量上限 = min(99, 今日剩余可购件数)
+const maxQuantity = computed(() => {
+  const p = product.value
+  if (!p?.daily_limit) return 99
+  return Math.max(1, Math.min(99, p.daily_limit - Number(p.today_ordered || 0)))
+})
 const total = computed(() => (sku.value ? Number(sku.value.price) * form.quantity : 0))
 const balance = computed(() => Number(wallet.value?.available_balance ?? 0))
 const shortfall = computed(() => Math.max(0, total.value - balance.value))
@@ -124,7 +130,7 @@ onMounted(async () => {
             <div class="stepper">
               <button type="button" :disabled="form.quantity <= 1" aria-label="减少" @click="form.quantity -= 1">−</button>
               <span class="bx-num w-8 text-center">{{ form.quantity }}</span>
-              <button type="button" :disabled="form.quantity >= 99" aria-label="增加" @click="form.quantity += 1">+</button>
+              <button type="button" :disabled="form.quantity >= maxQuantity" aria-label="增加" @click="form.quantity += 1">+</button>
             </div>
           </div>
         </section>
