@@ -16,11 +16,8 @@ concurrency:
 env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
-  # 后端测试 / 迁移共用的连接信息（与下方 MySQL 服务容器一致，仅 CI 使用）
-  DB_URL: mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting
-  SECRET_KEY: ci-test-secret-key
-  DEEPSEEK_API_KEY: ci-placeholder
-  MYSQL_ROOT_PASSWORD: rootpassword
+# 注意：后端单测用的 DB_URL / SECRET_KEY 等只放在对应 job 里。若放在全局，
+# compose 会让 shell 环境变量覆盖 .env，整套服务 e2e 就会拿到测试用的短密钥。
 
 jobs:
   # ── 后端静态检查 + 迁移可回滚 ─────────────────────────────────────────
@@ -42,6 +39,11 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
+    env:
+      DB_URL: mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting
+      SECRET_KEY: ci-test-secret-key
+      DEEPSEEK_API_KEY: ci-placeholder
+      MYSQL_ROOT_PASSWORD: rootpassword
     defaults:
       run:
         working-directory: backend
@@ -109,6 +111,10 @@ jobs:
     env:
       TEST_REDIS_URL: redis://127.0.0.1:6379/15
       TEST_SHARED_STATE: ${{ matrix.state }}
+      DB_URL: mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting
+      SECRET_KEY: ci-test-secret-key
+      DEEPSEEK_API_KEY: ci-placeholder
+      MYSQL_ROOT_PASSWORD: rootpassword
     defaults:
       run:
         working-directory: backend
