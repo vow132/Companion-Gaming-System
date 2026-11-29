@@ -139,9 +139,15 @@ class UserService:
         admin = await self.get_user_by_email(settings.DEFAULT_ADMIN_EMAIL)
         if admin is not None:
             if admin.role != UserRole.ADMIN:
-                admin.role = UserRole.ADMIN
-                await self._db.flush()
-                await self._db.refresh(admin)
+                # 不再自动提权：注册不验证邮箱，DEFAULT_ADMIN_EMAIL 又有公开
+                # 默认值。若首次部署没配 DEFAULT_ADMIN_PASSWORD（引导被跳过），
+                # 任何人抢注这个邮箱，下次重启就会被提成管理员。
+                logger.error(
+                    "Account %s matches DEFAULT_ADMIN_EMAIL but is not an admin; "
+                    "refusing to auto-promote it. Promote it manually if intended.",
+                    admin.id,
+                )
+                return None
             return admin
 
         password = settings.DEFAULT_ADMIN_PASSWORD

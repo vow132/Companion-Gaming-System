@@ -378,3 +378,86 @@ async def test_admin_can_upload_product_image(
     resp = await client.post("/admin/products/upload-image", files=files, headers=auth_header(admin_user))
     assert resp.status_code == 200, resp.text
     assert resp.json()["url"].startswith("/uploads/products/")
+
+
+# ── 2026-11-29 全面检查补充的回归用例 ─────────────────────────────────────
+
+
+async def test_booster_list_puts_ace_before_normal(
+    client: AsyncClient, db_session: AsyncSession, booster_user: dict, registered_user: dict
+):
+    """等级排序按业务高低（ACE 在前），不能按字符串 DESC（"NORMAL" > "ACE"）。"""
+    from app.models.user import UserRole
+
+    ace = await db_session.get(User, registered_user["user"]["id"])
+    ace.role = UserRole.BOOSTER
+    ace.booster_level = "ACE"
+    normal = await db_session.get(User, booster_user["user"]["id"])
+    normal.booster_level = "NORMAL"
+    await db_session.commit()
+
+    items = (await client.get("/boosters")).json()["items"]
+    ids = [card["id"] for card in items]
+    assert ids.index(ace.id) < ids.index(normal.id)
+
+
+async def test_product_sold_count_adds_quantity_atomically(
+    client: AsyncClient, admin_user: dict, registered_user: dict
+):
+    product = await _create_product(client, admin_user)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    sku = _sku(product, "普通打手")
+    for quantity in (2, 3):
+        resp = await client.post(
+            f"/products/{product['id']}/order",
+            json={"sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
+            headers=auth_header(registered_user),
+        )
+        assert resp.status_code == 201, resp.text
+    detail = (await client.get(f"/products/{product['id']}")).json()
+    assert detail["sold_count"] == 5
+
+
+async def test_default_admin_email_is_not_auto_promoted(
+    db_session: AsyncSession, monkeypatch
+):
+    """抢注 DEFAULT_ADMIN_EMAIL 的普通账号，重启引导时不能被提成管理员。"""
+    from app.core.config import settings
+    from app.models.user import UserRole
+    from app.services.user_service import get_user_service
+
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_EMAIL", "squatter@example.com")
+    db_session.add(
+        User(
+            email="squatter@example.com",
+            username="Squatter",
+            hashed_password="x",
+            role=UserRole.USER,
+            is_active=True,
+        )
+    )
+    await db_session.commit()
+
+    assert await get_user_service(db_session).ensure_default_admin() is None
+    user = (
+        await db_session.execute(select(User).where(User.email == "squatter@example.com"))
+    ).scalar_one()
+    assert user.role == UserRole.USER
+
+
+async def test_integrity_and_data_errors_are_not_reported_as_503():
+    """IntegrityError/DataError 是 DBAPIError 子类，不能落进「数据库不可用」503。"""
+    from sqlalchemy.exc import DataError, IntegrityError
+    from starlette.requests import Request
+
+    from app.main import app
+
+    request = Request({"type": "http", "method": "POST", "path": "/x", "headers": []})
+    conflict = await app.exception_handlers[IntegrityError](
+        request, IntegrityError("INSERT", {}, Exception("Duplicate entry"))
+    )
+    assert conflict.status_code == 409
+    bad = await app.exception_handlers[DataError](
+        request, DataError("INSERT", {}, Exception("Data too long"))
+    )
+    assert bad.status_code == 400

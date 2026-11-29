@@ -17,7 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
+from sqlalchemy.exc import (
+    DataError,
+    DBAPIError,
+    IntegrityError,
+    SQLAlchemyError,
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 
 from app.api.router import api_router
 from app.core.config import settings
@@ -414,8 +420,33 @@ async def _database_unavailable_handler(request: Request, exc: Exception) -> JSO
     )
 
 
+async def _integrity_error_handler(request: Request, exc: IntegrityError) -> JSONResponse:
+    """唯一键/外键冲突是业务并发冲突（重复提交、两请求抢同一唯一键），不是库挂了。
+
+    IntegrityError 是 DBAPIError 的子类，之前会落进下面的 503 处理器，前端看到
+    「数据库暂不可用 + Retry-After」并自动重试，既误导排障又会重复冲撞。
+    """
+    logger.info("Integrity conflict for %s %s: %s", request.method, request.url.path, exc.orig)
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": "数据冲突，请刷新后重试"},
+    )
+
+
+async def _data_error_handler(request: Request, exc: DataError) -> JSONResponse:
+    """字段超长/数值越界等输入问题：400，而不是 503。"""
+    logger.info("Data error for %s %s: %s", request.method, request.url.path, exc.orig)
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={"detail": "提交的数据格式或长度不符合要求"},
+    )
+
+
 app.add_exception_handler(SQLAlchemyTimeoutError, _database_unavailable_handler)
 app.add_exception_handler(DBAPIError, _database_unavailable_handler)
+# Starlette 按 MRO 选最具体的处理器，子类处理器优先于 DBAPIError。
+app.add_exception_handler(IntegrityError, _integrity_error_handler)
+app.add_exception_handler(DataError, _data_error_handler)
 
 
 # Include API router

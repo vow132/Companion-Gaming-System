@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.product_time import product_day_bounds
@@ -19,6 +19,7 @@ from app.core.security import escape_like
 from app.models.booster_service import BoosterService
 from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.product import (
+    BOOSTER_LEVEL_RANK,
     BoosterLevel,
     BoosterProduct,
     Product,
@@ -427,9 +428,15 @@ class ProductService:
                 },
             },
         )
-        # 「已售」按下单计（与参考站一致）；取消的订单不回退，避免数字跳动
-        product.sold_count = (product.sold_count or 0) + payload.quantity
-        await self._db.flush()
+        # 「已售」按下单计（与参考站一致）；取消的订单不回退，避免数字跳动。
+        # 用 SQL 原子自增：读-改-写在并发下单时会互相覆盖丢计数。
+        await self._db.execute(
+            update(Product)
+            .where(Product.id == product.id)
+            .values(sold_count=func.coalesce(Product.sold_count, 0) + payload.quantity)
+            .execution_options(synchronize_session=False)
+        )
+        await self._db.refresh(product, attribute_names=["sold_count"])
         return order
 
     # ── 达人 ─────────────────────────────────────────────────────────────
@@ -578,11 +585,16 @@ class ProductService:
             *[(User.work_status == key, value) for key, value in _WORK_STATUS_ORDER.items()],
             else_=9,
         )
+        # 等级按业务高低排序（王牌在前）；直接按字符串 DESC 会让 "NORMAL" > "ACE"。
+        level_rank = case(
+            *[(User.booster_level == key, value) for key, value in BOOSTER_LEVEL_RANK.items()],
+            else_=0,
+        )
         users = (
             await self._db.execute(
                 select(User)
                 .where(*filters)
-                .order_by(status_rank, User.booster_level.desc(), User.id)
+                .order_by(status_rank, level_rank.desc(), User.id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
