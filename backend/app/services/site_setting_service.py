@@ -8,6 +8,7 @@ import time
 
 from sqlalchemy import select
 
+from app.db.singleton_rows import get_or_create_singleton
 from app.core.config import settings
 from app.core.title_rules import normalize_rules
 from app.models.site_setting import SiteSetting
@@ -30,23 +31,17 @@ async def ensure_site_settings(db) -> SiteSetting:
     启动时写入初始行；之后管理员在后台改值，重启不会被 env 重新覆盖。
     表未迁移时抛出 SQLAlchemyError，由调用方（启动 lifespan）捕获并 warning。
     """
-    result = await db.execute(select(SiteSetting).where(SiteSetting.id == 1))
-    setting = result.scalar_one_or_none()
-    if setting is not None:
-        return setting
-
-    setting = SiteSetting(
-        id=1,
-        site_name="游戏服务平台",
-        registration_default_can_publish=settings.REGISTRATION_DEFAULT_CAN_PUBLISH,
-        registration_default_can_accept=settings.REGISTRATION_DEFAULT_CAN_ACCEPT,
-        publish_permission_apply_enabled=settings.PUBLISH_PERMISSION_APPLY_ENABLED,
-        publish_permission_required=settings.PUBLISH_PERMISSION_REQUIRED,
+    return await get_or_create_singleton(
+        db,
+        SiteSetting,
+        {
+            "site_name": "游戏服务平台",
+            "registration_default_can_publish": settings.REGISTRATION_DEFAULT_CAN_PUBLISH,
+            "registration_default_can_accept": settings.REGISTRATION_DEFAULT_CAN_ACCEPT,
+            "publish_permission_apply_enabled": settings.PUBLISH_PERMISSION_APPLY_ENABLED,
+            "publish_permission_required": settings.PUBLISH_PERMISSION_REQUIRED,
+        },
     )
-    db.add(setting)
-    await db.flush()
-    await db.refresh(setting)
-    return setting
 
 
 async def get_or_create_site_setting(db) -> SiteSetting:

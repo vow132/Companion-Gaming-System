@@ -1,33 +1,34 @@
 # Game Boosting Platform - Backend Dependencies
-# Python 3.10+
+# Python 3.12+
 
 # Web Framework
-fastapi==0.109.2
-uvicorn[standard]==0.27.1
-python-multipart==0.0.9
+fastapi==0.115.12
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
 
 # Database
-sqlalchemy[asyncio]==2.0.25
+sqlalchemy[asyncio]==2.0.40
 aiomysql==0.2.0
-alembic==1.13.1
+alembic==1.15.2
 
 # Configuration & Validation
-pydantic==2.6.1
-pydantic-settings==2.1.0
-python-dotenv==1.0.1
+pydantic==2.10.6
+pydantic-settings==2.8.1
+python-dotenv==1.1.0
 
 # Authentication & Security
-python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
-bcrypt==4.1.2
+PyJWT==2.10.1
+cryptography==44.0.2
+
+bcrypt==4.2.1
 
 # AI Integration (OpenAI-compatible SDK for DeepSeek)
-openai==1.12.0
-httpx==0.27.0
+openai==1.82.0
+httpx==0.28.1
 
 # Utilities
-email-validator==2.1.0.post1
-python-dateutil==2.8.2
+email-validator==2.2.0
+python-dateutil==2.9.0.post0
 captcha==0.7.1
 Pillow==11.3.0
 
@@ -39,3 +40,9 @@ xlwt==1.3.0
 cos-python-sdk-v5==1.9.45
 
 pywebpush==2.0.3
+
+# Shared state across workers/replicas (captcha, rate limit, presence, WS fanout)
+redis==5.2.1
+
+# Metrics (/metrics, multiprocess-aware)
+prometheus-client==0.21.1

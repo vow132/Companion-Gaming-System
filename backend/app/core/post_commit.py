@@ -16,6 +16,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# 事件循环只对 Task 持弱引用：不保存强引用的后台任务可能在执行中途被 GC
+# 回收（asyncio 文档明确警告），表现为偶发「通知/推送凭空消失」。
+_background_tasks: set["asyncio.Task[Any]"] = set()
+
 _registry: contextvars.ContextVar[list[Callable[[], Coroutine[Any, Any, None]]] | None] = (
     contextvars.ContextVar("post_commit_hooks", default=None)
 )
@@ -55,6 +59,8 @@ async def drain_registry() -> None:
     loop = asyncio.get_running_loop()
     for factory in pending:
         task = loop.create_task(factory())
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
         task.add_done_callback(_log_task_failure)
 
 

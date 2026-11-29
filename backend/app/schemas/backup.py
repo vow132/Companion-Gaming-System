@@ -79,3 +79,10 @@ class BackupRunRequestResponse(BaseModel):
 
     requested: bool
     running: bool
+
+
+class BackupDownloadLinkResponse(BaseModel):
+    """浏览器直接下载备份用的一次性短链接。"""
+
+    url: str
+    expires_at: datetime

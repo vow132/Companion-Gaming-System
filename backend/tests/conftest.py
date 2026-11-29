@@ -181,6 +181,118 @@ def _reset_rate_limit_state():
     captcha_service._rate.clear()
 
 
+# ---------------------------------------------------------------------------
+# TEST_SHARED_STATE=redis：整套用例在「配置了 Redis」的模式下运行（多 worker
+# 生产形态）。接口走真实的 Redis 实现；下面的适配层只负责把验证码在 Redis
+# 与进程内字典之间镜像，让既有用例读取 captcha_service._store 等内部状态的
+# 写法继续成立，并在用例之间清空测试用的 Redis 库。
+# ---------------------------------------------------------------------------
+SHARED_STATE_REDIS = os.environ.get("TEST_SHARED_STATE") == "redis"
+TEST_REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+
+
+@pytest.fixture(autouse=True)
+async def _shared_state_mode(monkeypatch):
+    if not SHARED_STATE_REDIS:
+        yield
+        return
+    import redis as sync_redis
+
+    from app.core import redis_client
+    from app.core.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "REDIS_URL", TEST_REDIS_URL)
+    monkeypatch.setattr(app_settings, "REDIS_KEY_PREFIX", "suite:")
+    redis_client.set_redis_for_tests(None)
+    mirror = sync_redis.Redis.from_url(TEST_REDIS_URL, decode_responses=True)
+    mirror.flushdb()
+
+    original_create = captcha_service.create
+    original_acreate = captcha_service.acreate
+    original_averify = captcha_service.averify
+
+    def _entry_key(captcha_id):
+        return redis_client.key("captcha", captcha_id)
+
+    def create_and_mirror(scene="register", *, subject=None, user_id=None):
+        captcha_id, png = original_create(scene, subject=subject, user_id=user_id)
+        code, _expire = captcha_service._store[captcha_id]
+        entry = {"code": code, "scene": captcha_service._scenes[captcha_id]}
+        if subject is not None:
+            entry["subject"] = str(subject)
+        if user_id is not None:
+            entry["user"] = str(int(user_id))
+        mirror.hset(_entry_key(captcha_id), mapping=entry)
+        mirror.expire(_entry_key(captcha_id), 300)
+        if entry["scene"] == "accept" and subject is not None and user_id is not None:
+            bind_key = redis_client.key("captcha_bind", str(subject), int(user_id))
+            previous = mirror.set(bind_key, captcha_id, ex=300, get=True)
+            if previous and previous != captcha_id:
+                mirror.delete(_entry_key(previous))
+        return captcha_id, png
+
+    async def acreate_and_mirror(scene="register", *, subject=None, user_id=None):
+        captcha_id, png = await original_acreate(scene, subject=subject, user_id=user_id)
+        entry = mirror.hgetall(_entry_key(captcha_id))
+        if subject is not None and user_id is not None:
+            previous = captcha_service._bindings.pop((str(subject), int(user_id)), None)
+            if previous:
+                for table in (captcha_service._store, captcha_service._scenes,
+                              captcha_service._subjects, captcha_service._users):
+                    table.pop(previous, None)
+            captcha_service._bindings[(str(subject), int(user_id))] = captcha_id
+        captcha_service._store[captcha_id] = (entry["code"], 10**12)
+        captcha_service._scenes[captcha_id] = entry["scene"]
+        if "subject" in entry:
+            captcha_service._subjects[captcha_id] = entry["subject"]
+        if "user" in entry:
+            captcha_service._users[captcha_id] = int(entry["user"])
+        return captcha_id, png
+
+    async def averify_and_mirror(captcha_id, code, scene="register", *, subject=None, user_id=None):
+        result = await original_averify(captcha_id, code, scene, subject=subject, user_id=user_id)
+        if captcha_id:
+            for table in (captcha_service._store, captcha_service._scenes,
+                          captcha_service._subjects, captcha_service._users):
+                table.pop(captcha_id, None)
+            for binding, bound in list(captcha_service._bindings.items()):
+                if bound == captcha_id:
+                    captcha_service._bindings.pop(binding, None)
+        return result
+
+    monkeypatch.setattr(captcha_service, "create", create_and_mirror)
+    monkeypatch.setattr(captcha_service, "acreate", acreate_and_mirror)
+    monkeypatch.setattr(captcha_service, "averify", averify_and_mirror)
+    yield
+    await redis_client.close_redis()
+    mirror.flushdb()
+    mirror.close()
+
+
+@pytest.fixture
+def in_process_state(monkeypatch):
+    """进程内实现的单元测试：即便在 Redis 模式下运行也强制走内存实现。"""
+    from app.core.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "REDIS_URL", "")
+
+
+@pytest.fixture(autouse=True)
+def _disable_aggregate_cache(monkeypatch):
+    """排行榜等聚合缓存会让用例之间互相看到旧结果：测试中关闭。"""
+    from app.core import ttl_cache
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "AGGREGATE_CACHE_SECONDS", 0)
+    # TEST_HALL_DIGEST_SNAPSHOT=1：大厅摘要走共享快照实现（极短 TTL，等价于
+    # 每次重新取快照），用同一批用例验证它与 SQL 实现同口径。
+    import os
+
+    snapshot = os.environ.get("TEST_HALL_DIGEST_SNAPSHOT") == "1"
+    monkeypatch.setattr(settings, "HALL_DIGEST_CACHE_SECONDS", 1e-6 if snapshot else 0)
+    ttl_cache.clear()
+
+
 @pytest.fixture(autouse=True)
 def _reset_active_user_registry():
     """活跃通知轮询登记表是进程内状态，按用例清空。
@@ -404,3 +516,56 @@ async def promote_to_booster(user_id: int) -> None:
 def auth_header(user_data: dict) -> dict:
     """Build Authorization header from login/register response."""
     return {"Authorization": f"Bearer {user_data['access_token']}"}
+
+
+# ---------------------------------------------------------------------------
+# 新单通知断言工具（2026-11-29 公开单改为「一单一行广播」后）
+# ---------------------------------------------------------------------------
+
+
+def record_ws_notifications(monkeypatch) -> list[dict]:
+    """记录所有经 WebSocket 推送的通知：[{"user_id", "payload"}]。
+
+    指定单走 send_notification（逐人），公开单广播走 send_to_users（按卡片
+    变体分组一次发多人），两条路径都拆成逐人记录，便于断言。
+    """
+    from app.services.connection_manager import connection_manager as manager
+
+    recorded: list[dict] = []
+
+    async def _send_notification(user_id: int, notification: dict) -> None:
+        recorded.append({"user_id": user_id, "payload": notification})
+
+    async def _send_to_users(user_ids, data: dict) -> None:
+        if data.get("event") != "notification":
+            return
+        for uid in user_ids:
+            recorded.append({"user_id": uid, "payload": data["data"]})
+
+    monkeypatch.setattr(manager, "send_notification", _send_notification)
+    monkeypatch.setattr(manager, "send_to_users", _send_to_users)
+    return recorded
+
+
+async def visible_new_order_notification(session, user, order_id: int):
+    """该用户通知中心里这张订单的「新订单发布」通知（个人行或广播），没有则 None。"""
+    from app.services.notification_service import get_notification_service
+
+    viewer = await session.get(type(user), user.id)
+    await session.refresh(viewer)
+    items, _total, _unread = await get_notification_service(session).list_for_user(
+        viewer.id, page=1, page_size=100, viewer=viewer
+    )
+    for item in items:
+        if item.ref_id == order_id and item.title == "新订单发布":
+            return item
+    return None
+
+
+async def new_order_viewers(session, users, order_id: int) -> set[int]:
+    """给定用户里，能在通知中心看到这张订单新单通知的 user_id 集合。"""
+    result = set()
+    for user in users:
+        if await visible_new_order_notification(session, user, order_id) is not None:
+            result.add(user.id)
+    return result

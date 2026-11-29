@@ -61,7 +61,7 @@ async def list_designation_candidates(
         )
 
     # 仅关键词搜索限流：每用户每分钟 20 次，防脚本枚举全站用户。
-    if not captcha_service.check_rate_limit(
+    if not await captcha_service.acheck_rate_limit(
         f"{DESIGNATION_SEARCH_RATE_KEY_PREFIX}:user:{current_user.id}",
         DESIGNATION_SEARCH_RATE_LIMIT_PER_MINUTE,
     ):

@@ -378,3 +378,234 @@ async def test_admin_can_upload_product_image(
     resp = await client.post("/admin/products/upload-image", files=files, headers=auth_header(admin_user))
     assert resp.status_code == 200, resp.text
     assert resp.json()["url"].startswith("/uploads/products/")
+
+
+# ── 2026-11-29 全面检查补充的回归用例 ─────────────────────────────────────
+
+
+async def test_booster_list_puts_ace_before_normal(
+    client: AsyncClient, db_session: AsyncSession, booster_user: dict, registered_user: dict
+):
+    """等级排序按业务高低（ACE 在前），不能按字符串 DESC（"NORMAL" > "ACE"）。"""
+    from app.models.user import UserRole
+
+    ace = await db_session.get(User, registered_user["user"]["id"])
+    ace.role = UserRole.BOOSTER
+    ace.booster_level = "ACE"
+    normal = await db_session.get(User, booster_user["user"]["id"])
+    normal.booster_level = "NORMAL"
+    await db_session.commit()
+
+    items = (await client.get("/boosters")).json()["items"]
+    ids = [card["id"] for card in items]
+    assert ids.index(ace.id) < ids.index(normal.id)
+
+
+async def test_product_sold_count_adds_quantity_atomically(
+    client: AsyncClient, admin_user: dict, registered_user: dict
+):
+    product = await _create_product(client, admin_user)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    sku = _sku(product, "普通打手")
+    for quantity in (2, 3):
+        resp = await client.post(
+            f"/products/{product['id']}/order",
+            json={"sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
+            headers=auth_header(registered_user),
+        )
+        assert resp.status_code == 201, resp.text
+    detail = (await client.get(f"/products/{product['id']}")).json()
+    assert detail["sold_count"] == 5
+
+
+async def test_default_admin_email_is_not_auto_promoted(
+    db_session: AsyncSession, monkeypatch
+):
+    """抢注 DEFAULT_ADMIN_EMAIL 的普通账号，重启引导时不能被提成管理员。"""
+    from app.core.config import settings
+    from app.models.user import UserRole
+    from app.services.user_service import get_user_service
+
+    monkeypatch.setattr(settings, "DEFAULT_ADMIN_EMAIL", "squatter@example.com")
+    db_session.add(
+        User(
+            email="squatter@example.com",
+            username="Squatter",
+            hashed_password="x",
+            role=UserRole.USER,
+            is_active=True,
+        )
+    )
+    await db_session.commit()
+
+    assert await get_user_service(db_session).ensure_default_admin() is None
+    user = (
+        await db_session.execute(select(User).where(User.email == "squatter@example.com"))
+    ).scalar_one()
+    assert user.role == UserRole.USER
+
+
+async def test_integrity_and_data_errors_are_not_reported_as_503():
+    """IntegrityError/DataError 是 DBAPIError 子类，不能落进「数据库不可用」503。"""
+    from sqlalchemy.exc import DataError, IntegrityError
+    from starlette.requests import Request
+
+    from app.main import app
+
+    request = Request({"type": "http", "method": "POST", "path": "/x", "headers": []})
+    conflict = await app.exception_handlers[IntegrityError](
+        request, IntegrityError("INSERT", {}, Exception("Duplicate entry"))
+    )
+    assert conflict.status_code == 409
+    bad = await app.exception_handlers[DataError](
+        request, DataError("INSERT", {}, Exception("Data too long"))
+    )
+    assert bad.status_code == 400
+
+
+async def test_daily_limit_counts_units_not_orders(
+    client: AsyncClient, admin_user: dict, registered_user: dict
+):
+    product = await _create_product(client, admin_user, daily_limit=3)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    sku = _sku(product, "普通打手")
+
+    async def buy(quantity: int):
+        return await client.post(
+            f"/products/{product['id']}/order",
+            json={"sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
+            headers=auth_header(registered_user),
+        )
+
+    assert (await buy(2)).status_code == 201
+    over = await buy(2)
+    assert over.status_code == 400
+    assert "还可购买 1 件" in over.json()["detail"]
+    assert (await buy(1)).status_code == 201
+    detail = (
+        await client.get(f"/products/{product['id']}", headers=auth_header(registered_user))
+    ).json()
+    assert detail["today_ordered"] == 3
+
+
+async def test_daily_limit_holds_under_concurrent_orders(
+    client: AsyncClient, admin_user: dict, registered_user: dict
+):
+    import asyncio
+
+    product = await _create_product(client, admin_user, daily_limit=1)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    sku = _sku(product, "普通打手")
+    responses = await asyncio.gather(
+        *(
+            client.post(
+                f"/products/{product['id']}/order",
+                json={"sku_id": sku["id"], "boss_contact": "wx_boss"},
+                headers=auth_header(registered_user),
+            )
+            for _ in range(3)
+        )
+    )
+    assert sorted(r.status_code for r in responses) == [201, 400, 400], [r.text for r in responses]
+
+
+async def test_hourly_service_order_requires_min_one_hour(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+):
+    from app.models.booster_service import BoosterService
+    from app.models.game import Game, GameCategory, GamePlatform
+
+    game = Game(name="时长校验游戏", category=GameCategory.MOBA, platform=GamePlatform.PC, service_template={})
+    db_session.add(game)
+    await db_session.commit()
+    service = BoosterService(
+        booster_id=booster_user["user"]["id"],
+        game_id=game.id,
+        title="按小时陪玩",
+        service_type="陪玩",
+        price_per_hour=Decimal("40.00"),
+        is_available=True,
+        order_count=0,
+    )
+    db_session.add(service)
+    await db_session.commit()
+    await _fund(client, admin_user, registered_user["user"]["id"])
+
+    for hours in ("0.01", "0.5", "1.2"):
+        resp = await client.post(
+            f"/services/{service.id}/order",
+            json={"estimated_hours": hours},
+            headers=auth_header(registered_user),
+        )
+        assert resp.status_code == 400, (hours, resp.text)
+        assert "至少 1 小时" in resp.json()["detail"]
+
+    ok = await client.post(
+        f"/services/{service.id}/order",
+        json={"estimated_hours": "1.5"},
+        headers=auth_header(registered_user),
+    )
+    assert ok.status_code == 201, ok.text
+    assert Decimal(ok.json()["price"]) == Decimal("60.00")
+
+
+async def test_hall_digest_snapshot_matches_sql_path(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+    monkeypatch,
+):
+    """大厅摘要共享快照实现与 SQL 实现逐项一致（商品资格 / ACE / 指定单）。"""
+    from app.core import ttl_cache
+    from app.core.config import settings
+    from app.models.user import UserRole
+    from app.services.order_service import get_order_service
+
+    product = await _create_product(client, admin_user)
+    other = await _create_product(client, admin_user, title="另一个商品")
+    await _fund(client, admin_user, registered_user["user"]["id"], "1000.00")
+    await client.put(
+        "/boosters/me/products", json={"product_ids": [product["id"]]}, headers=auth_header(booster_user)
+    )
+    for prod, sku_name in ((product, "普通打手"), (product, "王牌打手"), (other, "普通打手")):
+        resp = await client.post(
+            f"/products/{prod['id']}/order",
+            json={"sku_id": _sku(prod, sku_name)["id"], "boss_contact": "wx"},
+            headers=auth_header(registered_user),
+        )
+        assert resp.status_code == 201, resp.text
+    extra = await client.post(
+        f"/products/{other['id']}/order",
+        json={"sku_id": _sku(other, "普通打手")["id"], "boss_contact": "wx"},
+        headers=auth_header(registered_user),
+    )
+    assert extra.status_code == 201
+
+    async def both(user: User) -> tuple:
+        service = get_order_service(db_session)
+        monkeypatch.setattr(settings, "HALL_DIGEST_CACHE_SECONDS", 0)
+        sql = await service.hall_digest(user)
+        monkeypatch.setattr(settings, "HALL_DIGEST_CACHE_SECONDS", 60)
+        ttl_cache.clear()
+        snap = await service.hall_digest(user)
+        return sql, snap
+
+    booster = await db_session.get(User, booster_user["user"]["id"])
+    admin = await db_session.get(User, admin_user["user"]["id"])
+    sql, snap = await both(booster)
+    assert sql == snap
+    assert sql[0] == 1  # 只有已勾选商品的普通规格单
+    booster.booster_level = "ACE"
+    await db_session.commit()
+    sql, snap = await both(booster)
+    assert sql == snap and sql[0] == 2
+    assert admin.role == UserRole.ADMIN
+    sql, snap = await both(admin)
+    assert sql == snap and sql[0] == 4
+    ttl_cache.clear()

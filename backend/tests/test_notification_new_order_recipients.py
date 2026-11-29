@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
+from tests.conftest import new_order_viewers
 from app.api.notification_utils import notify_boosters_new_order, notify_user
 from app.models.notification import Notification, NotificationType, UserPreference
 from app.models.order import Order
@@ -103,10 +104,10 @@ async def test_active_non_admin_with_can_accept_receives_new_order(
     # notify 走独立后台 session 并已 commit；先结束本会话的只读事务，
     # 否则 REPEATABLE READ 快照看不到新提交的行。
     await db_session.commit()
-    notified = await _notified_user_ids(db_session, order.id)
-    assert set(notified) == {explicit.id, defaulted.id}
-    assert len(notified) == 2
-    assert ineligible.id not in notified
+    notified = await new_order_viewers(
+        db_session, [publisher, explicit, defaulted, ineligible], order.id
+    )
+    assert notified == {explicit.id, defaulted.id}
 
 
 async def test_new_order_notifications_keep_other_exclusions(db_session, monkeypatch):
@@ -155,11 +156,12 @@ async def test_new_order_notifications_keep_other_exclusions(db_session, monkeyp
     assert count == 1
     # 同上：后台 session 已提交，先结束本会话只读事务再查询。
     await db_session.commit()
-    notified = await _notified_user_ids(db_session, order.id)
-    assert set(notified) == {eligible.id}
-    assert len(notified) == 1
-    for user in (inactive, admin, blacklisted, pref_off, excluded):
-        assert user.id not in notified
+    # exclude_user_id 只影响实时推送（生产中它就是发单人，发单人另有
+    # publisher_id 规则排除）；通知中心可见性按资格规则判定。
+    notified = await new_order_viewers(
+        db_session, [publisher, eligible, inactive, admin, blacklisted, pref_off], order.id
+    )
+    assert notified == {eligible.id}
 
 
 async def test_can_accept_false_user_still_gets_other_notification_types(db_session):

@@ -12,15 +12,22 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
+from sqlalchemy.exc import (
+    DataError,
+    DBAPIError,
+    IntegrityError,
+    SQLAlchemyError,
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 
 from app.api.router import api_router
 from app.core.config import settings
+from app.core.metrics import MetricsMiddleware, track_job
 from app.core.request_timing import RequestTimingMiddleware
 from app.db.session import async_session_factory, close_db, engine, init_db
 from app.middleware_uploads import UploadsStorageMiddleware
@@ -55,31 +62,28 @@ _db_backup_task: asyncio.Task | None = None
 async def _db_backup_loop() -> None:
     """定时检查数据库备份是否到期，到期则 dump 到 COS。
 
-    启动先清理上次进程遗留的 RUNNING 记录（单 worker 下启动时不可能还有
-    备份在跑，所有 RUNNING 都视为上次进程中断）；之后每 15 秒轮询一次。
-    单次失败只 log，等待下一轮；取消时立即退出。
+    多 worker / 多副本下用全局锁保证同一时刻只有一个进程在备份。遗留的
+    RUNNING 记录（上次持锁进程中断）在**持锁**时收尾：所有备份都在锁内执行，
+    拿到锁就意味着没有别的备份在跑。单次失败只 log，等待下一轮。
     """
+    from app.core.singleton import run_exclusive
     from app.services.db_backup_service import recover_stale_runs, run_if_due
 
-    try:
+    async def _locked_run() -> None:
         recovered = await recover_stale_runs()
         if recovered:
-            logger.warning(
-                "Recovered %s stale database backup run(s) on startup", recovered
-            )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.exception("Database backup stale-run recovery failed")
+            logger.warning("Recovered %s stale database backup run(s)", recovered)
+        await run_if_due()
 
     while True:
-        await asyncio.sleep(DB_BACKUP_POLL_SECONDS)
         try:
-            await run_if_due()
+            async with track_job("db_backup_tick"):
+                await run_exclusive("db_backup", _locked_run)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Database backup scheduler run failed")
+        await asyncio.sleep(DB_BACKUP_POLL_SECONDS)
 
 
 async def _payout_scan_loop() -> None:
@@ -87,14 +91,16 @@ async def _payout_scan_loop() -> None:
 
     逐条 try/except：单次扫描失败只 log，等待下一轮；取消时立即退出。
     """
-    from app.services.payout_scheduler import scan_due_payouts
+    from app.core.singleton import run_exclusive
+    from app.services.payout_scheduler import scan_due_payouts_batched
 
     while True:
         await asyncio.sleep(PAYOUT_SCAN_INTERVAL_SECONDS)
         try:
-            async with async_session_factory() as session:
-                settled_ids = await scan_due_payouts(session)
-                await session.commit()
+            async with track_job("payout_scan"):
+                _ran, settled_ids = await run_exclusive(
+                    "payout_scan", scan_due_payouts_batched
+                )
             if settled_ids:
                 logger.info(
                     "Payout delay scheduler settled %s claims", len(settled_ids)
@@ -111,17 +117,39 @@ async def _notification_cleanup_loop() -> None:
     分批删除 + 每批独立提交，避免一次清理长时间持锁；单批失败只记日志，
     等下一轮重试。
     """
-    from app.services.notification_cleanup import cleanup_expired_notifications
+    from app.core.singleton import run_exclusive
+    from app.services.notification_cleanup import (
+        cleanup_expired_notifications,
+        cleanup_old_notifications,
+        cleanup_stale_user_sessions,
+    )
+
+    async def _cleanup() -> None:
+        async with async_session_factory() as session:
+            await cleanup_expired_notifications(
+                session,
+                retention_days=settings.NOTIFICATION_RETENTION_DAYS,
+                batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
+            )
+        async with async_session_factory() as session:
+            await cleanup_old_notifications(
+                session,
+                read_retention_days=settings.NOTIFICATION_READ_RETENTION_DAYS,
+                max_retention_days=settings.NOTIFICATION_MAX_RETENTION_DAYS,
+                batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
+            )
+        async with async_session_factory() as session:
+            await cleanup_stale_user_sessions(
+                session,
+                retention_days=settings.USER_SESSION_RETENTION_DAYS,
+                batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
+            )
 
     while True:
         await asyncio.sleep(settings.NOTIFICATION_CLEANUP_INTERVAL_SECONDS)
         try:
-            async with async_session_factory() as session:
-                await cleanup_expired_notifications(
-                    session,
-                    retention_days=settings.NOTIFICATION_RETENTION_DAYS,
-                    batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
-                )
+            async with track_job("notification_cleanup"):
+                await run_exclusive("notification_cleanup", _cleanup)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -135,14 +163,21 @@ async def _recharge_sync_loop() -> None:
     ``sync_pending_recharges`` 内部按金额核对后调用 ``complete_recharge``
     完成，本身就幂等，因此这里每轮全量扫一遍是安全的。
     """
+    from app.core.singleton import run_exclusive
     from app.services.recharge_query_service import sync_pending_recharges
+
+    async def _sync() -> dict:
+        async with async_session_factory() as session:
+            result = await sync_pending_recharges(session)
+            await session.commit()
+            return result
 
     while True:
         await asyncio.sleep(RECHARGE_SYNC_INTERVAL_SECONDS)
         try:
-            async with async_session_factory() as session:
-                summary = await sync_pending_recharges(session)
-                await session.commit()
+            async with track_job("recharge_sync"):
+                _ran, summary = await run_exclusive("recharge_sync", _sync)
+            summary = summary or {}
             if summary.get("paid"):
                 logger.info(
                     "Recharge sync recovered %s of %s pending orders: %s",
@@ -156,6 +191,101 @@ async def _recharge_sync_loop() -> None:
             logger.exception("Recharge sync scan failed")
 
 
+_PLACEHOLDER_SECRET_KEYS = {
+    "",
+    "your_super_secret_key_change_in_production",
+    "change_me_random_secret_key",
+    "change-me",
+    "changeme",
+    "secret",
+}
+
+
+def _is_placeholder(value: str | None) -> bool:
+    text = (value or "").strip()
+    return text in _PLACEHOLDER_SECRET_KEYS or text.lower().startswith("change_me")
+
+
+def _check_deployment_config() -> None:
+    """启动前拦截会导致严重故障/漏洞的部署配置（DEBUG 开发模式除外）。"""
+    if settings.DEBUG:
+        if settings.WEB_CONCURRENCY > 1 and not (settings.REDIS_URL or "").strip():
+            raise RuntimeError("WEB_CONCURRENCY>1 需要配置 REDIS_URL")
+        return
+    from cryptography.fernet import Fernet
+    from sqlalchemy.engine import make_url
+
+    db_password = make_url(settings.DB_URL).password
+    if _is_placeholder(db_password):
+        raise RuntimeError("数据库密码仍是占位值，拒绝启动。请运行 ./scripts/init-env.sh 生成 .env。")
+    keys = [k.strip() for k in (settings.DATA_ENCRYPTION_KEYS or "").split(",") if k.strip()]
+    if not keys:
+        raise RuntimeError(
+            "未配置 DATA_ENCRYPTION_KEYS（敏感字段加密密钥），拒绝启动。"
+            "请运行 ./scripts/init-env.sh 生成 .env。"
+        )
+    for key in keys:
+        try:
+            Fernet(key.encode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("DATA_ENCRYPTION_KEYS 中有无效的 Fernet 密钥") from exc
+    if _is_placeholder(settings.SECRET_KEY):
+        # 用公开的默认密钥签名令牌 = 任何人都能伪造管理员令牌。
+        raise RuntimeError(
+            "SECRET_KEY 仍是占位默认值，拒绝启动。请在 .env 中设置一个随机长密钥"
+            "（例如 python -c \"import secrets;print(secrets.token_urlsafe(48))\"）。"
+        )
+    if len(settings.SECRET_KEY) < 32:
+        raise RuntimeError("SECRET_KEY 少于 32 个字符，强度不足，拒绝启动。")
+    if settings.WEB_CONCURRENCY > 1 and not (settings.REDIS_URL or "").strip():
+        raise RuntimeError(
+            "WEB_CONCURRENCY>1 需要配置 REDIS_URL：验证码、限流、在线状态和 "
+            "WebSocket 推送必须跨进程共享，否则会随机出现验证码错误、推送丢失。"
+        )
+
+
+_restore_verify_task: asyncio.Task | None = None
+
+
+async def _restore_verify_loop() -> None:
+    """定期备份恢复演练：失败计入 background_job_runs_total{result="error"} 并触发告警。"""
+    import os
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.core.singleton import run_exclusive
+
+    interval_hours = settings.BACKUP_RESTORE_VERIFY_INTERVAL_HOURS
+    if interval_hours <= 0 or not os.environ.get("MYSQL_ROOT_PASSWORD"):
+        return
+
+    async def _verify() -> None:
+        from scripts.verify_backup_restore import _download_latest, verify
+
+        with tempfile.TemporaryDirectory() as workdir:
+            dump = _Path(workdir) / "latest.sql.gz"
+            try:
+                label = await _download_latest(dump)
+            except RuntimeError as exc:
+                # 还没有任何成功备份 / COS 未配置：不算演练失败
+                logger.info("Backup restore drill skipped: %s", exc)
+                return
+            problems = await verify(dump)
+        if problems:
+            raise RuntimeError(f"备份恢复演练失败 {label}: {problems}")
+        logger.info("Backup restore drill passed: %s", label)
+
+    while True:
+        await asyncio.sleep(interval_hours * 3600)
+        try:
+            async with track_job("backup_restore_verify"):
+                await run_exclusive("backup_restore_verify", _verify)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Backup restore drill failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
@@ -166,6 +296,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     global _db_backup_task
     # Startup
     logger.info("Starting Game Boosting Platform API...")
+    _check_deployment_config()
     try:
         await init_db()
         upload_dir = Path(settings.UPLOAD_DIR)
@@ -190,6 +321,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"Failed to connect to database: {e}")
         raise
 
+    # WebSocket 跨进程扇出与在线心跳（仅配置 REDIS_URL 时启动）
+    from app.services.connection_manager import get_connection_manager
+
+    await get_connection_manager().start()
+
     # 到账时效自动结算后台任务
     _payout_scan_task = asyncio.create_task(_payout_scan_loop())
     logger.info("Payout delay scheduler started (interval=%ss)", PAYOUT_SCAN_INTERVAL_SECONDS)
@@ -207,6 +343,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info(
         "Recharge sync started (interval=%ss)", RECHARGE_SYNC_INTERVAL_SECONDS
     )
+
+    # 备份恢复演练（默认每周一次）
+    global _restore_verify_task
+    _restore_verify_task = asyncio.create_task(_restore_verify_loop())
 
     # 数据库容灾备份调度后台任务
     _db_backup_task = asyncio.create_task(_db_backup_loop())
@@ -250,6 +390,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         _db_backup_task = None
         logger.info("Database backup scheduler stopped")
+    if _restore_verify_task is not None:
+        _restore_verify_task.cancel()
+        try:
+            await _restore_verify_task
+        except asyncio.CancelledError:
+            pass
+    await get_connection_manager().stop()
+    from app.core.redis_client import close_redis
+
+    await close_redis()
     await close_db()
     logger.info("Database connection closed")
 
@@ -310,6 +460,8 @@ class UploadCacheControlMiddleware:
 
 app.add_middleware(UploadCacheControlMiddleware)
 app.add_middleware(RequestTimingMiddleware)
+# 最外层：按路由模板统计请求数与耗时
+app.add_middleware(MetricsMiddleware)
 
 # Serve uploaded files in development/runtime container.
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_PATH)), name="uploads")
@@ -414,8 +566,33 @@ async def _database_unavailable_handler(request: Request, exc: Exception) -> JSO
     )
 
 
+async def _integrity_error_handler(request: Request, exc: IntegrityError) -> JSONResponse:
+    """唯一键/外键冲突是业务并发冲突（重复提交、两请求抢同一唯一键），不是库挂了。
+
+    IntegrityError 是 DBAPIError 的子类，之前会落进下面的 503 处理器，前端看到
+    「数据库暂不可用 + Retry-After」并自动重试，既误导排障又会重复冲撞。
+    """
+    logger.info("Integrity conflict for %s %s: %s", request.method, request.url.path, exc.orig)
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": "数据冲突，请刷新后重试"},
+    )
+
+
+async def _data_error_handler(request: Request, exc: DataError) -> JSONResponse:
+    """字段超长/数值越界等输入问题：400，而不是 503。"""
+    logger.info("Data error for %s %s: %s", request.method, request.url.path, exc.orig)
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={"detail": "提交的数据格式或长度不符合要求"},
+    )
+
+
 app.add_exception_handler(SQLAlchemyTimeoutError, _database_unavailable_handler)
 app.add_exception_handler(DBAPIError, _database_unavailable_handler)
+# Starlette 按 MRO 选最具体的处理器，子类处理器优先于 DBAPIError。
+app.add_exception_handler(IntegrityError, _integrity_error_handler)
+app.add_exception_handler(DataError, _data_error_handler)
 
 
 # Include API router
@@ -450,6 +627,15 @@ async def health_check() -> dict:
         "version": "1.0.0",
         "database": "ok",
     }
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics_endpoint() -> Response:
+    """Prometheus 抓取入口。只在容器网络内可达（nginx 不转发 /metrics）。"""
+    from app.core.metrics import render
+
+    body, content_type = render()
+    return Response(content=body, media_type=content_type)
 
 
 # Root endpoint

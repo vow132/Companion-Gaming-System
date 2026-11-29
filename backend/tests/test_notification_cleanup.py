@@ -224,3 +224,36 @@ async def test_cleanup_disabled_when_retention_not_positive(
     assert deleted == 0
     remaining = (await db_session.execute(select(func.count(Notification.id)))).scalar()
     assert remaining == 1
+
+
+async def test_old_notifications_retention_policy(db_session, no_cleanup_sleep):
+    """普通通知：已读超过 90 天删除、任何通知超过 365 天删除，其余保留。"""
+    from app.services.notification_cleanup import cleanup_old_notifications
+
+    user = await _make_user(db_session)
+    cases = {
+        "read-old": (True, 120),     # 已读且超 90 天 → 删
+        "read-recent": (True, 30),   # 已读未超 → 留
+        "unread-old": (False, 120),  # 未读未超 365 → 留
+        "unread-ancient": (False, 400),  # 超 365 → 删
+    }
+    for title, (is_read, age) in cases.items():
+        notification = await _make_notification(
+            db_session,
+            user_id=user.id,
+            notification_type=NotificationType.ORDER_CONFIRMED,
+            link="/orders/1",
+            age_days=age,
+            title=title,
+        )
+        notification.is_read = is_read
+    await db_session.commit()
+
+    deleted = await cleanup_old_notifications(
+        db_session, read_retention_days=90, max_retention_days=365, batch_size=1
+    )
+    assert deleted == 2
+    remaining = set(
+        (await db_session.execute(select(Notification.title))).scalars().all()
+    )
+    assert remaining == {"read-recent", "unread-old"}

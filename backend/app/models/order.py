@@ -9,6 +9,7 @@ from enum import Enum as PyEnum
 from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy import (
+    Index,
     JSON,
     Boolean,
     CheckConstraint,
@@ -99,6 +100,10 @@ class Order(Base):
             "designated_booster_id IS NULL OR max_claims = 1",
             name="ck_orders_designated_single_slot",
         ),
+        # 商品每日限购计数（user_id + product_id + 当日时间范围）
+        Index("ix_orders_user_product_created", "user_id", "product_id", "created_at"),
+        # 大厅「可抢订单」过滤：status IN (...) AND claim_status = 'OPEN' AND is_archived = 0
+        Index("ix_orders_hall_open", "status", "claim_status", "is_archived"),
     )
 
     # Primary key

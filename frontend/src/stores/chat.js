@@ -437,7 +437,7 @@ export const useChatStore = defineStore('chat', () => {
     const authStore = useAuthStore()
     if (!shouldReconnect || !authStore.accessToken) return
 
-    const delay = getWebSocketReconnectDelay(reconnectAttempts)
+    const delay = getWebSocketReconnectDelay(reconnectAttempts, { random: Math.random })
     reconnectAttempts += 1
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null

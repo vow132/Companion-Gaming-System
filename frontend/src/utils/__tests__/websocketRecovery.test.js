@@ -66,6 +66,12 @@ describe('WebSocket reconnect backoff', () => {
     expect(WS_MAX_RECONNECT_DELAY_MS).toBe(30000)
   })
 
+  it('spreads reconnects across [base/2, base) when jitter is enabled', () => {
+    expect(getWebSocketReconnectDelay(2, { random: () => 0 })).toBe(2000)
+    expect(getWebSocketReconnectDelay(2, { random: () => 0.999 })).toBe(3998)
+    expect(getWebSocketReconnectDelay(9, { random: () => 0.5 })).toBe(22500)
+  })
+
   it('uses one short delay for a confirmed stale socket recovery', () => {
     expect(getWebSocketReconnectDelay(6, { immediate: true }))
       .toBe(WS_IMMEDIATE_RECONNECT_DELAY_MS)

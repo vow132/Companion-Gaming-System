@@ -281,9 +281,11 @@ async def test_run_backup_success_uploads_and_cleans_old_backup(
     saved: dict = {}
     deleted_keys: list[str] = []
 
-    async def _save_bytes(data, key, content_type, config, timeout_seconds=None):
+    async def _save_file(path, key, content_type, config, timeout_seconds=None):
+        from pathlib import Path
+
         saved.update(
-            data=data,
+            data=Path(path).read_bytes(),
             key=key,
             content_type=content_type,
             config=config,
@@ -298,7 +300,7 @@ async def test_run_backup_success_uploads_and_cleans_old_backup(
 
     monkeypatch.setattr(db_backup_service, "_load_cos_config", _load_cos_config)
     monkeypatch.setattr(db_backup_service, "dump_database_to_path", _fake_dump)
-    monkeypatch.setattr(storage_service, "save_bytes_for_config", _save_bytes)
+    monkeypatch.setattr(storage_service, "save_file_for_config", _save_file)
     monkeypatch.setattr(storage_service, "head_size_for_config", _head_size)
     monkeypatch.setattr(storage_service, "delete_for_config", _delete_for_config)
 

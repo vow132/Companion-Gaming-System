@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.product_time import PRODUCT_TIMEZONE, product_day_bounds, product_local_date
 
-from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus, PaymentStatus
+from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.user import User, UserRole
 from app.schemas.dashboard import (
     BoosterRankingResponse,

@@ -42,7 +42,12 @@ export function getWebSocketHealthAction({
   return 'connect'
 }
 
-export function getWebSocketReconnectDelay(attempt, { immediate = false } = {}) {
+// random 传入 Math.random 时启用「等比抖动」：延迟落在 [base/2, base) 区间。
+// 后端重启/发版时所有在线客户端同一时刻断线，不加抖动会在 1s、2s、4s…
+// 这些整点上同时重连、同时做 WS 认证查库，形成惊群把刚起来的进程再压垮。
+export function getWebSocketReconnectDelay(attempt, { immediate = false, random = null } = {}) {
   if (immediate) return WS_IMMEDIATE_RECONNECT_DELAY_MS
-  return Math.min(1000 * (2 ** Math.max(0, attempt)), WS_MAX_RECONNECT_DELAY_MS)
+  const base = Math.min(1000 * (2 ** Math.max(0, attempt)), WS_MAX_RECONNECT_DELAY_MS)
+  if (typeof random !== 'function') return base
+  return Math.round(base / 2 + random() * (base / 2))
 }

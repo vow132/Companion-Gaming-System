@@ -89,7 +89,7 @@ async def lookup_blacklist_user(
         )
 
     # 每用户独立桶，防枚举；不共享 IP 桶（同 NAT 下会误伤正常用户）
-    if not captcha_service.check_rate_limit(
+    if not await captcha_service.acheck_rate_limit(
         f"{LOOKUP_RATE_KEY_PREFIX}:user:{current_user.id}",
         LOOKUP_RATE_LIMIT_PER_MINUTE,
     ):

@@ -9,33 +9,32 @@ character-set-server = utf8mb4
 collation-server = utf8mb4_unicode_ci
 
 # InnoDB settings
+# 缓冲池大小由 compose 的 --innodb-buffer-pool-size 覆盖（MYSQL_INNODB_BUFFER_POOL_SIZE）
 innodb_buffer_pool_size = 256M
-innodb_log_file_size = 64M
-innodb_flush_log_at_trx_commit = 2
+# MySQL 8.4 用 innodb_redo_log_capacity 取代 innodb_log_file_size
+innodb_redo_log_capacity = 512M
+# 资金平台必须为 1：每次提交都刷盘。设为 2 时服务器掉电/系统崩溃会丢失
+# 约 1 秒内已提交的充值、结算、提现记录（支付回调已应答但账没记上）。
+innodb_flush_log_at_trx_commit = 1
 innodb_flush_method = O_DIRECT
 
 # Connection settings
-max_connections = 200
+max_connections = 500
 max_allowed_packet = 64M
 wait_timeout = 28800
 interactive_timeout = 28800
 
-# Query cache (disabled in MySQL 8.0, use for compatibility)
-# query_cache_type = 0
-# query_cache_size = 0
-
-# Slow query log
+# Slow query log（写在数据卷里，容器重建不丢）
 slow_query_log = 1
-slow_query_log_file = /var/log/mysql/slow.log
-long_query_time = 2
+slow_query_log_file = /var/lib/mysql/slow.log
+long_query_time = 1
 
-# Error log
-log_error = /var/log/mysql/error.log
+# 错误日志走 stderr，用 docker logs 查看
 
-# Binary log (for replication)
-# log_bin = mysql-bin
-# binlog_format = ROW
-# expire_logs_days = 7
+# Binary log：8.4 默认开启。配合每日全量备份可做时间点恢复（PITR），
+# 也是以后加只读副本的前提。保留 7 天，避免磁盘无限增长。
+binlog_expire_logs_seconds = 604800
+sync_binlog = 1
 
 [client]
 default-character-set = utf8mb4

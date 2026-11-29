@@ -64,7 +64,7 @@ async def resign_image_url(
     db: DatabaseSession,
 ) -> ResignResponse:
     """权限校验通过后重新签发图片 URL。"""
-    enforce_user_limit(
+    await enforce_user_limit(
         current_user.id,
         _RESIGN_RATE_SCOPE,
         _RESIGN_RATE[0],

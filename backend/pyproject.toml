@@ -1,5 +1,5 @@
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 line-length = 120
 src = ["app"]
 
@@ -26,6 +26,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# 订单服务按领域拆分的 mixin 共享 common 的整套导入（拆分前同一模块的语义）
+"app/services/orders/*.py" = ["F403", "F405"]
+"app/services/order_service.py" = ["F403", "F405"]
 "alembic/**" = ["E", "W", "I"]   # migrations are auto-generated
 "scripts/**" = ["T20"]            # CLI scripts use print
 

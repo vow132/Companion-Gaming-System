@@ -89,7 +89,6 @@ async def get_captcha(
     db: DatabaseSession,
     scene: str = "register",
 ) -> CaptchaResponse:
-    import anyio
     import base64
 
     scene = (scene or "register").strip().lower()
@@ -115,7 +114,7 @@ async def get_captcha(
 
     ip = client_ip_from_request(request)
     register_limit = captcha_service.rate_limit_for(scene)
-    if not captcha_service.check_rate_limit(
+    if not await captcha_service.acheck_rate_limit(
         captcha_service.scene_rate_key(scene, ip), register_limit
     ):
         raise HTTPException(
@@ -127,9 +126,7 @@ async def get_captcha(
             },
         )
     # PIL 图片生成放线程池，避免注册页高频刷新时阻塞事件循环
-    captcha_id, png_bytes = await anyio.to_thread.run_sync(
-        captcha_service.create, scene
-    )
+    captcha_id, png_bytes = await captcha_service.acreate(scene)
     b64 = base64.b64encode(png_bytes).decode("ascii")
     return CaptchaResponse(
         captcha_id=captcha_id,
@@ -162,7 +159,7 @@ async def register(
     # 注册验证码是否开启由后台控制；关闭时不校验、请求可不带验证码字段
     setting = await get_or_create_site_setting(db)
     if setting.registration_captcha_enabled:
-        if not captcha_service.verify(
+        if not await captcha_service.averify(
             user_data.captcha_id, user_data.captcha_code, "register"
         ):
             raise HTTPException(

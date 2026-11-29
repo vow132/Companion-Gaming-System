@@ -33,12 +33,15 @@ class Settings(BaseSettings):
     DB_POOL_RECYCLE: int = 1200
     DB_CONNECT_TIMEOUT: int = 5
     DB_HEALTH_TIMEOUT: int = 3
+    # 可选只读副本：配置后看板、发单分析、排行榜等重聚合查询走副本，
+    # 主库只承担交易写入。留空 = 全部走主库（无额外连接开销）。
+    DB_READ_URL: str = ""
     # mysqldump 可执行文件路径。生产镜像通过 apt 安装 default-mysql-client，
     # 命令就在 PATH 里；本地开发可指向具体的 mysqldump.exe 绝对路径。
     MYSQLDUMP_BIN: str = "mysqldump"
 
     # DeepSeek API Configuration
-    DEEPSEEK_API_KEY: str
+    DEEPSEEK_API_KEY: str = ""
 
     # Security Configuration
     SECRET_KEY: str
@@ -84,6 +87,11 @@ class Settings(BaseSettings):
     NOTIFICATION_RETENTION_DAYS: int = 2
     NOTIFICATION_CLEANUP_BATCH_SIZE: int = 2000
     NOTIFICATION_CLEANUP_INTERVAL_SECONDS: int = 6 * 3600
+    # 公开新单广播在通知中心里算「未读」的时长（分钟），超过即视为已读
+    NEW_ORDER_BROADCAST_UNREAD_MINUTES: int = 60
+    # 普通通知保留：已读 90 天、最长 365 天（0 = 不按该规则清理）
+    NOTIFICATION_READ_RETENTION_DAYS: int = 90
+    NOTIFICATION_MAX_RETENTION_DAYS: int = 365
 
     # Wallet: platform commission rate charged on order settlement.
     # Booster income = order_price * (1 - COMMISSION_RATE), rounded to cents.
@@ -108,6 +116,33 @@ class Settings(BaseSettings):
     PUSH_VAPID_PRIVATE_KEY: str = ""
     PUSH_VAPID_SUBJECT: str = "mailto:admin@example.com"
     PUSH_ENABLED: bool = False
+
+    # 共享状态（多 worker / 多副本必需）：验证码、限流、在线用户、WS 跨进程
+    # 扇出。留空 = 进程内内存实现，只适用于单 worker 单副本部署。
+    REDIS_URL: str = ""
+    REDIS_KEY_PREFIX: str = "gbp:"
+    # uvicorn worker 数（docker-entrypoint 读取同名环境变量）。>1 时必须配
+    # REDIS_URL，否则启动直接失败，避免跨进程状态静默错乱。
+    WEB_CONCURRENCY: int = 1
+
+    # 敏感字段（订单游戏账号密码等）加密密钥，逗号分隔、第一个用于加密，
+    # 其余只用于解密（轮换期）。每个值是 Fernet key（urlsafe base64 32 字节）。
+    # 留空时回退为由 SECRET_KEY 派生的旧密钥，保证历史数据可解。
+    DATA_ENCRYPTION_KEYS: str = ""
+
+    # 单用户同时打开的 WebSocket 上限（多标签/多端），超出时关闭最早的连接。
+    WS_MAX_CONNECTIONS_PER_USER: int = 8
+
+    # 备份恢复演练间隔（小时，0 = 关闭）：定期把最近一次备份恢复到临时库校验
+    BACKUP_RESTORE_VERIFY_INTERVAL_HOURS: int = 168
+
+    # 排行榜等全站聚合结果的进程内缓存秒数（0 = 不缓存，测试使用）
+    AGGREGATE_CACHE_SECONDS: int = 30
+    # 大厅摘要（每个在线打手 10 秒轮询一次）共享的「可抢订单」快照缓存秒数
+    HALL_DIGEST_CACHE_SECONDS: float = 2.0
+
+    # 登录会话保留：已撤销/已过期超过该天数的会话行由清理任务删除。
+    USER_SESSION_RETENTION_DAYS: int = 30
 
     @property
     def cors_origins(self) -> list[str]:

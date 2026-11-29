@@ -24,7 +24,7 @@ def _raise_rate_limited(retry_after: int, code: str) -> None:
     )
 
 
-def enforce_user_limit(
+async def enforce_user_limit(
     user_id: int,
     scope: str,
     limit: int,
@@ -35,14 +35,14 @@ def enforce_user_limit(
     """按用户+场景限流；``RATE_LIMIT_ENABLED=false`` 时整体跳过。"""
     if not settings.RATE_LIMIT_ENABLED:
         return
-    allowed, retry_after = rate_limit_service.check(
+    allowed, retry_after = await rate_limit_service.acheck(
         f"{scope}:user:{user_id}", limit, window_seconds
     )
     if not allowed:
         _raise_rate_limited(retry_after, code)
 
 
-def enforce_key_limit(
+async def enforce_key_limit(
     key: str,
     limit: int,
     window_seconds: float,
@@ -52,6 +52,6 @@ def enforce_key_limit(
     """按任意键限流（例如同一用户对同一订单的接单尝试）。"""
     if not settings.RATE_LIMIT_ENABLED:
         return
-    allowed, retry_after = rate_limit_service.check(key, limit, window_seconds)
+    allowed, retry_after = await rate_limit_service.acheck(key, limit, window_seconds)
     if not allowed:
         _raise_rate_limited(retry_after, code)

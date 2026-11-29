@@ -167,6 +167,9 @@ class User(Base):
     booster_level: Mapped[str] = mapped_column(
         String(20), default="NORMAL", server_default="NORMAL", nullable=False
     )
+    # 新单广播「全部已读」游标：ID 不大于它的公开新单广播视为已读
+    #（用自增 ID 而不是时间：同一秒内新发的广播不会被误标已读）
+    broadcast_read_cursor: Mapped[int | None] = mapped_column(nullable=True)
     # work_status: AVAILABLE 可接单 / BUSY 忙碌 / RESTING 休息，由打手自己切换
     work_status: Mapped[str] = mapped_column(
         String(20), default="AVAILABLE", server_default="AVAILABLE", nullable=False, index=True

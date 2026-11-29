@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  # 所有分支的推送都跑检查（开发分支在合并前就能看到结果）；镜像只在 main 发布
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -14,7 +15,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.12"
-  NODE_VERSION: "20"
+  NODE_VERSION: "22"
   # 后端测试 / 迁移共用的连接信息（与下方 MySQL 服务容器一致，仅 CI 使用）
   DB_URL: mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting
   SECRET_KEY: ci-test-secret-key
@@ -28,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: rootpassword
           MYSQL_DATABASE: game_boosting
@@ -53,12 +54,16 @@ jobs:
           cache-dependency-path: backend/requirements*.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
-      # 只拦截会直接导致运行时错误的问题：语法错误、未定义名称等。
-      # 全量 ruff 规则目前仍有大量历史风格问题，不作为阻断条件。
-      - name: Lint (critical errors)
-        run: python -m ruff check app scripts --select E9,F63,F7,F82
+      # pyflakes 全集（未定义名称、未使用导入/变量、重复定义等）+ 语法错误。
+      # 风格类规则仍不作为阻断条件。
+      - name: Lint (pyflakes)
+        run: python -m ruff check app scripts --select E9,F
       - name: Migrations upgrade to head
         run: python -m alembic upgrade head
+      # 迁移建出来的库必须覆盖模型声明的全部表与索引（测试库按模型建表，
+      # 两者漂移时测试发现不了生产缺索引）
+      - name: Migrated schema covers model indexes
+        run: python -m scripts.check_schema_indexes
       - name: Latest migration is reversible
         run: |
           python -m alembic downgrade -1
@@ -68,15 +73,17 @@ jobs:
 
   # ── 后端测试：按文件轮转分成 4 片并行，每片独立 MySQL ─────────────────
   backend-tests:
-    name: Backend tests (shard ${{ matrix.shard }}/4)
+    name: Backend tests (${{ matrix.state }}, shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
+        # memory = 单进程内存实现；redis = 多 worker 生产形态（共享状态走 Redis）
+        state: [memory, redis]
     services:
       mysql:
-        image: mysql:8.0
+        image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: rootpassword
           MYSQL_DATABASE: game_boosting
@@ -89,6 +96,19 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
+      # tests/test_redis_shared_state.py 用它验证多 worker 共享状态路径
+      redis:
+        image: redis:7.2-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      TEST_REDIS_URL: redis://127.0.0.1:6379/15
+      TEST_SHARED_STATE: ${{ matrix.state }}
     defaults:
       run:
         working-directory: backend
@@ -110,6 +130,54 @@ jobs:
       # conftest 用 root + MYSQL_ROOT_PASSWORD 自动建 game_boosting_test 库并 create_all
       - name: Run tests
         run: python -m pytest ${{ steps.shard.outputs.files }} -q -p no:cacheprovider
+      # 大厅摘要共享快照实现与 SQL 实现必须同口径：用同一批用例再跑一遍
+      - name: Hall digest snapshot path
+        if: matrix.shard == 1 && matrix.state == 'memory'
+        env:
+          TEST_HALL_DIGEST_SNAPSHOT: "1"
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_hall_digest.py tests/test_hall_public_scope.py
+          tests/test_hall_sort_mode.py tests/test_designated_order_core.py
+          tests/test_boss_catalog.py tests/test_anti_automation_rate_limits.py
+
+  # ── 后端生产镜像冒烟：真实镜像 + MySQL 8.4 跑迁移、备份、恢复演练 ──────
+  backend-image:
+    name: Backend image (migrate + backup + restore)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: rootpassword
+          MYSQL_DATABASE: game_boosting
+          MYSQL_USER: boosting_user
+          MYSQL_PASSWORD: boosting_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production image
+        run: docker build --target production -t gbp-backend:ci ./backend
+      - name: Runs as non-root
+        run: test "$(docker run --rm gbp-backend:ci id -u)" != "0"
+      - name: Migrate, dump with the app's backup code, verify restore
+        run: |
+          docker run --rm --network host \
+            -e DB_URL=mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting \
+            -e SECRET_KEY=ci-test-secret-key-0123456789abcdef \
+            -e DEEPSEEK_API_KEY=ci-placeholder \
+            -e MYSQL_ROOT_PASSWORD=rootpassword \
+            gbp-backend:ci sh -ec '
+              alembic upgrade head
+              python -c "from app.services.db_backup_service import dump_database_to_path; dump_database_to_path(\"/tmp/backup.sql.gz\", include_notifications=False)"
+              python -m scripts.verify_backup_restore --file /tmp/backup.sql.gz
+            '
 
   # ── 前端：构建 + 单元测试 ─────────────────────────────────────────────
   frontend:
@@ -136,7 +204,7 @@ jobs:
   publish-images:
     name: Publish Docker images
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [backend-checks, backend-tests, frontend]
+    needs: [backend-checks, backend-tests, backend-image, frontend]
     runs-on: ubuntu-latest
     permissions:
       contents: read

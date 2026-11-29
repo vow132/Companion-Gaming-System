@@ -21,15 +21,20 @@
 指定订单、只能由指定账号提交；跨单/跨账号复用一律校验失败。接单接口还会
 额外施加 1 次/秒突发 + 20 次/分钟的通用限流（见 ``app/api/rate_limit.py``）。
 
-注意：存储是**单进程内存**。当前部署是单 uvicorn 进程，没问题；将来加
-worker / 多副本时必须换成 Redis，否则会出现"随机提示验证码错误"。
+存储：配置 ``REDIS_URL`` 时验证码与限流计数存 Redis（``acreate`` /
+``averify`` / ``acheck_rate_limit``），多 worker / 多副本共享；未配置时回退
+为进程内内存（同步函数 ``create`` / ``verify`` / ``check_rate_limit``，单
+worker 部署与测试使用）。
 """
 
 import secrets
 import time
 import uuid
 
+import anyio
 from captcha.image import ImageCaptcha
+
+from app.core import redis_client
 
 # 去掉易混淆字符 0o1il
 _CHARSET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -213,3 +218,108 @@ def scene_rate_key(scene: str, ip: str | None) -> str:
 
 def user_rate_key(scene: str, user_id: int) -> str:
     return f"{_normalize_scene(scene)}:user:{user_id}"
+
+
+# =============================================================================
+# 共享存储（Redis）版本：调用方统一用这三个 async 函数
+# =============================================================================
+
+# KEYS[1]=计数键；ARGV[1]=窗口秒数。固定窗口：首次计数时设置过期时间。
+_FIXED_WINDOW_LUA = """
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return c
+"""
+
+
+def _render_png(code: str) -> bytes:
+    return _image_captcha.generate(code).getvalue()
+
+
+async def acreate(
+    scene: str = "register",
+    *,
+    subject: str | int | None = None,
+    user_id: int | None = None,
+) -> tuple[str, bytes]:
+    """生成验证码；图片渲染放线程池。语义与 ``create`` 完全一致。"""
+    client = redis_client.get_redis()
+    if client is None:
+        return await anyio.to_thread.run_sync(
+            lambda: create(scene, subject=subject, user_id=user_id)
+        )
+    scene = _normalize_scene(scene)
+    code = "".join(secrets.choice(_CHARSET) for _ in range(4))
+    captcha_id = uuid.uuid4().hex
+    entry = {"code": code, "scene": scene}
+    if subject is not None:
+        entry["subject"] = str(subject)
+    if user_id is not None:
+        entry["user"] = str(int(user_id))
+    entry_key = redis_client.key("captcha", captcha_id)
+    async with client.pipeline(transaction=True) as pipe:
+        pipe.hset(entry_key, mapping=entry)
+        pipe.expire(entry_key, _TTL_SECONDS)
+        await pipe.execute()
+    if scene == "accept" and subject is not None and user_id is not None:
+        # 同一用户同一订单只保留最新一张码：替换绑定并删除上一张。
+        bind_key = redis_client.key("captcha_bind", str(subject), int(user_id))
+        previous = await client.set(bind_key, captcha_id, ex=_TTL_SECONDS, get=True)
+        if previous and previous != captcha_id:
+            await client.delete(redis_client.key("captcha", previous))
+    png_bytes = await anyio.to_thread.run_sync(_render_png, code)
+    return captcha_id, png_bytes
+
+
+async def averify(
+    captcha_id: str | None,
+    code: str | None,
+    scene: str = "register",
+    *,
+    subject: str | int | None = None,
+    user_id: int | None = None,
+) -> bool:
+    """一次性校验；语义与 ``verify`` 完全一致。"""
+    client = redis_client.get_redis()
+    if client is None:
+        return verify(captcha_id, code, scene, subject=subject, user_id=user_id)
+    scene = _normalize_scene(scene)
+    if not captcha_id or not code:
+        return False
+    entry_key = redis_client.key("captcha", captcha_id)
+    # HGETALL + DEL 放同一事务：并发两次提交只有一次能拿到内容（一次性消费）。
+    async with client.pipeline(transaction=True) as pipe:
+        pipe.hgetall(entry_key)
+        pipe.delete(entry_key)
+        entry, _ = await pipe.execute()
+    if not entry:
+        return False
+    stored_subject = entry.get("subject")
+    stored_user = int(entry["user"]) if entry.get("user") else None
+    if entry.get("scene") == "accept" and stored_subject is not None and stored_user is not None:
+        bind_key = redis_client.key("captcha_bind", stored_subject, stored_user)
+        if await client.get(bind_key) == captcha_id:
+            await client.delete(bind_key)
+    if entry.get("scene") != scene:
+        return False
+    if stored_subject is not None or subject is not None:
+        if stored_subject is None or subject is None or stored_subject != str(subject):
+            return False
+    if stored_user is not None or user_id is not None:
+        if stored_user is None or user_id is None or stored_user != int(user_id):
+            return False
+    return str(entry.get("code", "")).lower() == code.strip().lower()
+
+
+async def acheck_rate_limit(key: str, limit: int = _RATE_LIMIT) -> bool:
+    """固定 60 秒窗口限流；语义与 ``check_rate_limit`` 一致。"""
+    client = redis_client.get_redis()
+    if client is None:
+        return check_rate_limit(key, limit)
+    try:
+        count = await client.eval(
+            _FIXED_WINDOW_LUA, 1, redis_client.key("captcha_rl", key), _RATE_WINDOW
+        )
+    except Exception:  # noqa: BLE001 - 限流故障不能挡住业务
+        return check_rate_limit(key, limit)
+    return int(count) <= int(limit)

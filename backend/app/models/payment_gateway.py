@@ -15,6 +15,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
 from app.models.base import Base
+from app.models.types import EncryptedString
 
 if TYPE_CHECKING:
     from app.models.recharge import RechargeOrder
@@ -50,7 +51,8 @@ class PaymentGateway(Base):
     merchant_id: Mapped[str] = mapped_column(String(64), nullable=False)
 
     # 商户密钥。仅服务端使用，任何用户侧接口都不下发。
-    secret_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 落库加密（EncryptedString），读出为明文。
+    secret_key: Mapped[str] = mapped_column(EncryptedString(512), nullable=False)
 
     # 订单查询地址；留空时：需要补 .php 的网关默认推导 {基地址}/api.php，
     # 不需要的网关视为不支持查询（不臆造路径）。

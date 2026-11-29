@@ -13,6 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
 from app.models.base import Base
+from app.models.types import EncryptedString
 
 if TYPE_CHECKING:
     from app.models.user import User
@@ -43,7 +44,8 @@ class PaymentSetting(Base):
     epay_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # 易支付商户密钥。仅服务端使用，任何用户侧接口都不下发。
-    epay_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 落库加密（EncryptedString），读出为明文。
+    epay_key: Mapped[str | None] = mapped_column(EncryptedString(512), nullable=True)
 
     # 启用的支付方式（勾选即启用）
     alipay_enabled: Mapped[bool] = mapped_column(

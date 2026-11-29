@@ -45,6 +45,8 @@ class Notification(Base):
     # (user_id, created_at)，让 ORDER BY 走有序前缀而不是 filesort 全量历史。
     __table_args__ = (
         Index("ix_notifications_user_created", "user_id", "created_at"),
+        Index("ix_notifications_type_created", "type", "created_at"),
+        Index("ix_notifications_created_at", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(

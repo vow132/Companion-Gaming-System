@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.rate_limit import enforce_user_limit
 from app.core.security import token_session_version, verify_token
-from app.db.session import async_session_factory
+from app.db import session as db_session_module
 from app.models.chat import Conversation, ConversationParticipant, Message
 from app.models.user import User, UserRole
 from app.schemas.chat import (
@@ -274,7 +274,7 @@ async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
     if not sid:
         return None
 
-    async with async_session_factory() as session:
+    async with db_session_module.async_session_factory() as session:
         result = await session.execute(
             select(User).where(
                 User.id == user_id,
@@ -298,7 +298,7 @@ async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
 
 async def _check_conversation_access(user_id: int, conversation_id: int) -> bool:
     """校验用户是否为会话参与者。"""
-    async with async_session_factory() as session:
+    async with db_session_module.async_session_factory() as session:
         result = await session.execute(
             select(ConversationParticipant.id).where(
                 ConversationParticipant.conversation_id == conversation_id,
@@ -306,6 +306,10 @@ async def _check_conversation_access(user_id: int, conversation_id: int) -> bool
             )
         )
         return result.scalar_one_or_none() is not None
+
+
+_TYPING_MIN_INTERVAL_SECONDS = 2.0
+_TYPING_ACCESS_CACHE_SECONDS = 60.0
 
 
 @router.websocket("/ws")
@@ -367,7 +371,12 @@ async def chat_websocket(websocket: WebSocket) -> None:
     # ── Phase 2: normal message loop ──
     connection_manager = get_connection_manager()
     await connection_manager.connect(current_user.id, websocket, session_id)
+    from app.core.metrics import WS_CONNECTIONS
+
+    WS_CONNECTIONS.inc()
     connected_at = time.monotonic()
+    allowed_conversations: dict[int, float] = {}
+    typing_sent_at: dict[int, float] = {}
     close_code: int | None = None
     disconnect_kind = "client_disconnect"
 
@@ -443,15 +452,26 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 )
                 continue
 
-            has_access = await _check_conversation_access(
-                user_id=current_user.id,
-                conversation_id=conversation_id,
-            )
-            if not has_access:
-                await websocket.send_json(
-                    _build_ws_event("error", {"message": "无权访问该会话"})
-                )
+            # 正在输入是按键级事件：同一会话 2 秒内只转发一次，且会话权限
+            # 在本连接内缓存，避免每次按键都查两次数据库（权限 + 参与者）。
+            now_typing = time.monotonic()
+            if now_typing - typing_sent_at.get(conversation_id, 0.0) < _TYPING_MIN_INTERVAL_SECONDS:
                 continue
+            # 权限缓存 60 秒：被移出会话的用户最多 60 秒后不能再发输入提示
+            if allowed_conversations.get(conversation_id, 0.0) <= now_typing:
+                has_access = await _check_conversation_access(
+                    user_id=current_user.id,
+                    conversation_id=conversation_id,
+                )
+                if not has_access:
+                    await websocket.send_json(
+                        _build_ws_event("error", {"message": "无权访问该会话"})
+                    )
+                    continue
+                if len(allowed_conversations) >= 200:
+                    allowed_conversations.clear()
+                allowed_conversations[conversation_id] = now_typing + _TYPING_ACCESS_CACHE_SECONDS
+            typing_sent_at[conversation_id] = now_typing
 
             await connection_manager.send_to_conversation(
                 conversation_id=conversation_id,
@@ -465,6 +485,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
                 exclude_user_id=current_user.id,
             )
     finally:
+        WS_CONNECTIONS.dec()
         await connection_manager.disconnect(current_user.id, websocket)
         # 生命周期日志不含 token、消息内容或私人聊天数据；方便将来区分
         # 正常离开、服务端心跳超时、以及半开连接在 pong 写入时断开的场景。
@@ -534,7 +555,7 @@ async def create_or_get_conversation(
 ) -> ConversationResponse:
     # 宽限流只防脚本洪水；新建 ORDER 会话的严格桶在 service 中已有会话
     # 查询之后才计数，打开历史会话不会消耗额度。
-    enforce_user_limit(
+    await enforce_user_limit(
         current_user.id,
         "chat_conversation_create",
         _CHAT_CONVERSATION_CREATE_RATE[0],

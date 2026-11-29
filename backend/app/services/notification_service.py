@@ -5,11 +5,15 @@ Also manages user preference records.
 """
 
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notification import Notification, NotificationType, UserPreference
+
+if TYPE_CHECKING:  # pragma: no cover
+    from app.models.user import User
 
 
 class NotificationService:
@@ -56,8 +60,70 @@ class NotificationService:
         page: int = 1,
         page_size: int = 20,
         unread_only: bool = False,
+        viewer: "User | None" = None,
+    ) -> tuple[list, int, int]:
+        """Return (items, total, unread_count) for the user.
+
+        传入 ``viewer`` 时并入该用户可见的公开新单广播（虚拟通知，负数 ID），
+        两路各取前 page*page_size 条按时间归并后分页。
+        """
+        ctx = await self._broadcast_viewer(viewer)
+        if ctx is not None:
+            return await self._list_with_broadcasts(
+                user_id, ctx, page=page, page_size=page_size, unread_only=unread_only
+            )
+        return await self._list_personal(
+            user_id, page=page, page_size=page_size, unread_only=unread_only
+        )
+
+    async def _broadcast_viewer(self, viewer):
+        if viewer is None:
+            return None
+        from app.services import order_broadcast_service
+
+        return await order_broadcast_service.load_viewer(self.db, viewer)
+
+    async def _list_with_broadcasts(self, user_id, ctx, *, page, page_size, unread_only):
+        from app.services import order_broadcast_service
+
+        window = page * page_size
+        personal_items, personal_total, personal_unread = await self._list_personal(
+            user_id, page=1, page_size=window, unread_only=unread_only
+        )
+        broadcasts = await order_broadcast_service.list_visible(
+            self.db, ctx, limit=window, unread_only=unread_only
+        )
+        broadcast_total = await order_broadcast_service.count_visible(
+            self.db, ctx, unread_only=unread_only
+        )
+        broadcast_unread = (
+            broadcast_total
+            if unread_only
+            else await order_broadcast_service.count_visible(self.db, ctx, unread_only=True)
+        )
+
+        def _key(item):
+            created = item.created_at
+            if created is not None and created.tzinfo is not None:
+                created = created.astimezone(timezone.utc).replace(tzinfo=None)
+            return (created or datetime.min, item.id)
+
+        merged = sorted([*personal_items, *broadcasts], key=_key, reverse=True)
+        start = (page - 1) * page_size
+        return (
+            merged[start:start + page_size],
+            personal_total + broadcast_total,
+            personal_unread + broadcast_unread,
+        )
+
+    async def _list_personal(
+        self,
+        user_id: int,
+        *,
+        page: int,
+        page_size: int,
+        unread_only: bool,
     ) -> tuple[list[Notification], int, int]:
-        """Return (items, total, unread_count) for the user."""
         base = select(Notification).where(Notification.user_id == user_id)
         if unread_only:
             base = base.where(Notification.is_read.is_(False))
@@ -88,7 +154,7 @@ class NotificationService:
 
         return items, total, unread_count
 
-    async def get_unread_count(self, user_id: int) -> int:
+    async def get_unread_count(self, user_id: int, *, viewer: "User | None" = None) -> int:
         """Quick unread count for badge display."""
         result = await self.db.execute(
             select(func.count()).where(
@@ -96,10 +162,25 @@ class NotificationService:
                 Notification.is_read.is_(False),
             )
         )
-        return result.scalar_one()
+        count = result.scalar_one()
+        ctx = await self._broadcast_viewer(viewer)
+        if ctx is not None:
+            from app.services import order_broadcast_service
 
-    async def mark_read(self, notification_id: int, user_id: int) -> Notification | None:
-        """Mark a single notification as read."""
+            count += await order_broadcast_service.count_visible(self.db, ctx, unread_only=True)
+        return count
+
+    async def mark_read(
+        self, notification_id: int, user_id: int, *, viewer: "User | None" = None
+    ):
+        """Mark a single notification as read (negative IDs are new-order broadcasts)."""
+        from app.services import order_broadcast_service
+
+        if order_broadcast_service.is_virtual_id(notification_id):
+            ctx = await self._broadcast_viewer(viewer)
+            if ctx is None:
+                return None
+            return await order_broadcast_service.mark_read(self.db, ctx, notification_id)
         result = await self.db.execute(
             select(Notification).where(
                 Notification.id == notification_id,
@@ -113,8 +194,14 @@ class NotificationService:
             await self.db.flush()
         return notification
 
-    async def mark_all_read(self, user_id: int) -> int:
+    async def mark_all_read(self, user_id: int, *, viewer: "User | None" = None) -> int:
         """Mark all unread notifications as read. Returns count updated."""
+        broadcast_count = 0
+        ctx = await self._broadcast_viewer(viewer)
+        if ctx is not None:
+            from app.services import order_broadcast_service
+
+            broadcast_count = await order_broadcast_service.mark_all_read(self.db, ctx)
         now = datetime.utcnow()
         result = await self.db.execute(
             update(Notification)
@@ -125,7 +212,7 @@ class NotificationService:
             .values(is_read=True, read_at=now)
         )
         await self.db.flush()
-        return result.rowcount
+        return result.rowcount + broadcast_count
 
     # ------------------------------------------------------------------
     # User preferences

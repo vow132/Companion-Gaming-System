@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from app.api.deps import CurrentUser, DatabaseSession, get_current_admin
+from app.api.deps import CurrentUser, ReadDatabaseSession, get_current_admin
 from app.models.user import User
 from app.services.order_analytics_service import (
     get_order_analytics,
@@ -91,7 +91,7 @@ class OrderAnalyticsDetailsResponse(BaseModel):
 
 @router.get("", response_model=OrderAnalyticsResponse, summary="发单数据汇总")
 async def read_order_analytics(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
     period: Period = Query(default="today", description="统计周期：today、7d、30d"),
 ) -> OrderAnalyticsResponse:
@@ -104,7 +104,7 @@ async def read_order_analytics(
     summary="发单数据订单明细",
 )
 async def read_order_analytics_details(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
     period: Period = Query(default="today"),
     date_filter: date = Query(alias="date", description="北京时间自然日 YYYY-MM-DD"),
@@ -128,7 +128,7 @@ async def read_order_analytics_details(
 
 @publisher_router.get("", response_model=MyOrderAnalyticsResponse, summary="我的发单数据")
 async def read_my_order_analytics(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_user: CurrentUser,
     period: Period = Query(default="today", description="统计周期：today、7d、30d"),
 ) -> MyOrderAnalyticsResponse:
@@ -143,7 +143,7 @@ async def read_my_order_analytics(
     summary="我的发单数据订单明细",
 )
 async def read_my_order_analytics_details(
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
     current_user: CurrentUser,
     period: Period = Query(default="today"),
     date_filter: date = Query(alias="date", description="北京时间自然日 YYYY-MM-DD"),

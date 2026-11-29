@@ -1,11 +1,10 @@
 # =============================================================================
 # Backend Dockerfile - Game Boosting Platform
-# Base: python:3.10-slim
+# Base: python:3.12-slim (Debian)
 # =============================================================================
 
-FROM python:3.10-slim AS builder
+FROM python:3.12-slim AS builder
 
-# Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -13,53 +12,52 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Copy requirements and install dependencies
+# 依赖装到独立前缀，生产阶段整体拷到 /usr/local：非 root 用户也能读到
+#（原先装在 /root/.local，只有 root 能用，容器因此一直以 root 运行）。
 COPY requirements.txt .
-RUN pip install --user -r requirements.txt
+RUN pip install --prefix=/install -r requirements.txt
 
 
 # =============================================================================
 # Production Stage
 # =============================================================================
+FROM python:3.12-slim AS production
 
-FROM python:3.10-slim AS production
-
-# Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app \
-    PATH="/root/.local/bin:$PATH"
+    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
 
 WORKDIR /app
 
-# Copy installed packages from builder
-COPY --from=builder /root/.local /root/.local
-
-# 数据库容灾备份需要 mysqldump；gzip 也显式安装，避免依赖基础镜像的偶然预装。
-# 放在 COPY 代码之前，代码改动不会让这一层缓存失效、重复下载 apt 包。
-# Debian 的 default-mysql-client 装的是 MariaDB 客户端；显式补一个
-# mysqldump 命令名，避免基础镜像/包版本差异导致备份时找不到命令。
+# 数据库备份与恢复演练需要 mysqldump / mysql 客户端。Debian 的
+# default-mysql-client 是 MariaDB 客户端（支持 MySQL 8.4 的
+# caching_sha2_password）；补上 mysqldump / mysql 命令名。
+# 放在 COPY 代码之前，代码改动不会让这一层缓存失效。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends default-mysql-client gzip \
     && ln -sf /usr/bin/mariadb-dump /usr/bin/mysqldump \
+    && ln -sf /usr/bin/mariadb /usr/bin/mysql \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy application code
-COPY . .
+COPY --from=builder /install /usr/local
 
-# Fix line endings (Windows CRLF → LF) and ensure executable
-RUN sed -i 's/\r$//' /app/docker-entrypoint.sh && chmod +x /app/docker-entrypoint.sh
+RUN groupadd -r appgroup && useradd -r -g appgroup -d /app appuser
 
-# Create non-root user for security
-RUN groupadd -r appgroup && useradd -r -g appgroup appuser \
-    && chown -R appuser:appgroup /app
+COPY --chown=appuser:appgroup . .
 
-# Expose port
+# Windows CRLF → LF；上传目录预先建好并归属 appuser（命名卷首次挂载会继承
+# 镜像内目录的属主）。
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
+    && chmod +x /app/docker-entrypoint.sh \
+    && mkdir -p /app/uploads \
+    && chown appuser:appgroup /app/uploads
+
+USER appuser
+
 EXPOSE 8000
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"
 
-# Run migrations, then start the application
 CMD ["/app/docker-entrypoint.sh"]

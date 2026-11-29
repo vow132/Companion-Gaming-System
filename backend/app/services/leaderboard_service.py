@@ -13,6 +13,7 @@ from typing import Literal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import ttl_cache
 from app.core.product_time import PRODUCT_TIMEZONE, product_local_date
 from app.models.order import (
     ClaimLifecycleStatus,
@@ -81,16 +82,20 @@ class LeaderboardService:
         if start_utc is not None:
             query = query.where(OrderClaim.created_at >= start_utc)
 
-        rows = (await self.db.execute(query)).all()
+        async def _compute() -> list:
+            rows = (await self.db.execute(query)).all()
+            return sorted(
+                rows,
+                key=lambda row: (
+                    -float(row.amount or 0),
+                    row.first_claim_at or datetime.min,
+                    row.user_id,
+                ),
+            )
 
-        ranked = sorted(
-            rows,
-            key=lambda row: (
-                -float(row.amount or 0),
-                row.first_claim_at or datetime.min,
-                row.user_id,
-            ),
-        )
+        # 全站排名对所有人相同，只有「我的名次」因人而异：聚合结果短时缓存，
+        # 不再每个请求都对订单/名额全表做 GROUP BY。
+        ranked = await ttl_cache.get_or_compute(f"booster_leaderboard:{period}", _compute)
 
         items = [
             LeaderboardEntry(

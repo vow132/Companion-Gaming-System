@@ -31,6 +31,11 @@ class _RecordingManager:
     async def send_notification(self, user_id: int, notification: dict) -> None:
         self.sent.append({"user_id": user_id, "payload": notification})
 
+    async def send_to_users(self, user_ids, data: dict) -> None:
+        if data.get("event") == "notification":
+            for uid in user_ids:
+                self.sent.append({"user_id": uid, "payload": data["data"]})
+
 
 async def _create_order(client, publisher: dict, **overrides) -> dict:
     body = {
@@ -108,7 +113,7 @@ async def test_public_order_with_no_online_boosters_writes_no_rows(
 async def test_public_order_writes_only_online_booster(
     client, db_session, admin_user, booster_user, registered_user, monkeypatch
 ):
-    """在线只有 booster：只写 1 行，离线普通用户不落库。"""
+    """在线只有 booster：只推送给它；公开单不逐人写通知行（只有一行广播）。"""
     hooks = _capture_hooks(monkeypatch)
     manager = _make_manager(monkeypatch)
     booster_id = booster_user["user"]["id"]
@@ -117,12 +122,10 @@ async def test_public_order_writes_only_online_booster(
     order = await _create_order(client, admin_user)
     await _run_hooks(hooks)
 
-    rows = await _notifications(db_session, order["id"])
-    assert len(rows) == 1
-    assert rows[0].user_id == booster_id
-    assert rows[0].title == "新订单发布"
-    assert rows[0].link == f"/orders/{order['id']}"
-    assert registered_user["user"]["id"] != rows[0].user_id
+    assert await _notifications(db_session, order["id"]) == []
+    payload = manager.sent[0]["payload"]
+    assert payload["title"] == "新订单发布"
+    assert payload["link"] == f"/orders/{order['id']}"
 
     assert len(manager.sent) == 1
     assert manager.sent[0]["user_id"] == booster_id

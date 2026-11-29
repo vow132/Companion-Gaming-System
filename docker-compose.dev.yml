@@ -21,6 +21,7 @@ services:
       target: production
     environment:
       DEBUG: "true"
+      WEB_CONCURRENCY: "1"
     volumes:
       # Mount source code for hot reload
       - ./backend/app:/app/app:ro
@@ -40,7 +41,7 @@ services:
   # Frontend - Development with Vite dev server
   # ===========================================================================
   frontend-dev:
-    image: node:20-alpine
+    image: node:22-alpine
     container_name: game-boosting-frontend-dev
     working_dir: /app
     volumes:

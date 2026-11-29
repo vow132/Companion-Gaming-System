@@ -316,7 +316,7 @@ def test_legacy_token_without_ver_treated_as_zero():
     现有用户的 token_version 默认也是 0，所以上线这个改动**不会**把任何
     已登录用户踢下线——这一条是部署安全的关键前提。
     """
-    from jose import jwt
+    import jwt
 
     from app.core.config import settings
 

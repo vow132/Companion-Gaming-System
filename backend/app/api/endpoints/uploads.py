@@ -158,7 +158,7 @@ async def presign_upload(
             status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的直传用途"
         )
     content_type = _normalize_content_type(payload.content_type)
-    name = _validate_name(payload.filename)
+    _validate_name(payload.filename)
     order_service = get_order_service(db)
 
     if payload.scope == _SCOPE_ORDER_ATTACHMENT:

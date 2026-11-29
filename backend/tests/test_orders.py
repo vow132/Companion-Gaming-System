@@ -10,7 +10,7 @@ from app.main import app
 from app.models.notification import Notification, NotificationType
 from app.models.user import User
 from app.services.connection_manager import connection_manager
-from tests.conftest import auth_header
+from tests.conftest import new_order_viewers, record_ws_notifications, auth_header
 
 
 def _set_online_users(monkeypatch, *user_ids: int) -> None:
@@ -41,6 +41,23 @@ async def _wait_for_notification_rows(
         await db_session.rollback()
         await asyncio.sleep(0.02)
     return rows
+
+
+async def _wait_for_broadcast(db_session, order_id: int):
+    """公开单的新单广播由后台任务写入：轮询到提交后返回该行。"""
+    from app.models.order_broadcast import OrderBroadcast
+
+    for _ in range(100):
+        row = (
+            await db_session.execute(
+                select(OrderBroadcast).where(OrderBroadcast.order_id == order_id)
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            return row
+        await db_session.rollback()
+        await asyncio.sleep(0.02)
+    return None
 
 
 async def _create_order(client: AsyncClient, user_data: dict) -> dict:
@@ -709,20 +726,22 @@ async def test_admin_create_order_notifies_active_non_admin_users(
     assert resp.status_code == 201
     order = resp.json()
 
-    rows = await _wait_for_notification_rows(db_session, order["id"], 1)
-    recipient_ids = {row.user_id for row in rows}
+    broadcast = await _wait_for_broadcast(db_session, order["id"])
+    assert broadcast is not None
+    assert broadcast.title == "新订单发布"
+    assert broadcast.link == f"/orders/{order['id']}"
+    users = [
+        await db_session.get(User, uid)
+        for uid in (booster_id, opt_out_id, inactive_id, registered_user["user"]["id"])
+    ]
+    admin = await db_session.get(User, admin_user["user"]["id"])
+    viewer_ids = await new_order_viewers(db_session, [*users, admin], order["id"])
     # 老板端拆分（2026-11-29）：registered_user 是老板，不收新单通知；
-    # opt_out 是打手但关闭了该类通知，同样不收
-    assert recipient_ids == {booster_id}
-    assert registered_user["user"]["id"] not in recipient_ids
-    assert opt_out_id not in recipient_ids
-    assert inactive_id not in recipient_ids
-    assert all(row.created_at is not None for row in rows)
-    assert all(row.title == "新订单发布" for row in rows)
-    assert all(row.link == f"/orders/{order['id']}" for row in rows)
+    # opt_out 是打手但关闭了该类通知，同样不收；发布者自己不收
+    assert viewer_ids == {booster_id}
 
 
-async def test_create_order_notifications_chunk_large_insert_batches(
+async def test_public_order_broadcast_is_one_row_for_many_recipients(
     client: AsyncClient,
     admin_user: dict,
     booster_user: dict,
@@ -730,7 +749,9 @@ async def test_create_order_notifications_chunk_large_insert_batches(
     db_session,
     monkeypatch,
 ):
+    """502 个在线打手：只写 1 行广播、0 行逐人通知，实时推送仍覆盖每个人。"""
     from app.api import notification_utils
+    from app.models.order_broadcast import OrderBroadcast
     from app.models.user import User, UserRole
 
     db_session.add_all([
@@ -744,11 +765,11 @@ async def test_create_order_notifications_chunk_large_insert_batches(
     ])
     await db_session.commit()
 
-    # 公开单只写在线用户：把除管理员外的候选全部置为在线
     online_result = await db_session.execute(
         select(User.id).where(User.role != UserRole.ADMIN)
     )
     _set_online_users(monkeypatch, *online_result.scalars().all())
+    pushed = record_ws_notifications(monkeypatch)
 
     executed_inserts = []
     original_execute = notification_utils.AsyncSession.execute
@@ -771,17 +792,25 @@ async def test_create_order_notifications_chunk_large_insert_batches(
         headers=auth_header(admin_user),
     )
     assert resp.status_code == 201, resp.text
+    order_id = resp.json()["id"]
 
-    # 501 个批量打手 + booster_user = 502 人（>500，仍需分两批写入）；
-    # registered_user 是老板（2026-11-29 拆分），不收新单通知
-    rows = await _wait_for_notification_rows(db_session, resp.json()["id"], 502)
-    assert len(executed_inserts) == 2
-    assert all(statement.table.name == "notifications" for statement in executed_inserts)
-
-    notified_ids = {row.user_id for row in rows}
-    assert booster_user["user"]["id"] in notified_ids
-    assert registered_user["user"]["id"] not in notified_ids
-    assert len(notified_ids) == 502
+    assert await _wait_for_broadcast(db_session, order_id) is not None
+    for _ in range(100):
+        if len(pushed) >= 502:
+            break
+        await asyncio.sleep(0.02)
+    assert executed_inserts == []
+    broadcasts = (
+        await db_session.execute(
+            select(OrderBroadcast).where(OrderBroadcast.order_id == order_id)
+        )
+    ).scalars().all()
+    assert len(broadcasts) == 1
+    # 501 个批量打手 + booster_user = 502 人；registered_user 是老板，不推送
+    pushed_ids = {item["user_id"] for item in pushed}
+    assert len(pushed_ids) == 502
+    assert booster_user["user"]["id"] in pushed_ids
+    assert registered_user["user"]["id"] not in pushed_ids
 
 
 async def test_accept_quota_counts_claim_lifecycle_and_releases_slots(

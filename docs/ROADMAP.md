@@ -327,3 +327,82 @@
 - 订单详情、消息中心、钱包仍是旧的页面结构（已随 token 换色），是第二阶段的重点。
 - 本地后端不要用 `--reload` 启动。在这台 Windows 机器上，WatchFiles 只检测到过一次变更，改了代码以后服务器还在跑旧代码。现在的启动方式是不带 reload，改完后端代码要手动重启。
 - `components/auth/AnimatedCharacters.vue` 已不再使用，可以删除。
+
+### 2026-11-29（全面检查与修复）
+
+分支 `claude/wizardly-thompson-luk573`，共 5 个提交。
+
+**Bug / 安全**
+- 启动时不再把「邮箱等于 `DEFAULT_ADMIN_EMAIL` 的普通账号」自动提为管理员（注册不验邮箱，可被抢注提权）。
+- `SECRET_KEY` 仍是占位默认值时拒绝启动（DEBUG 除外）；少于 32 字符记错误日志。
+- 敏感字段加密改用独立、可轮换的 `DATA_ENCRYPTION_KEYS`（MultiFernet）；旧的 SECRET_KEY 派生密钥永远留在解密链末尾，老数据照常可解。轮换后执行 `python -m scripts.reencrypt_sensitive_fields`。
+- 支付商户密钥（`payment_gateways.secret_key`、`payment_settings.epay_key`）改为落库加密（迁移 083 自动加密存量）。
+- `IntegrityError` / `DataError` 不再被当成「数据库不可用」返回 503，改为 409 / 400。
+- 商品已售数原子自增；达人列表王牌在前；新单通知文案不再写「管理员发布」；提交后的后台推送任务保留强引用。
+- 服务卡按小时下单：至少 1 小时、0.5 小时步长、金额 > 0。
+- 商品每日限购按**件数**计，并发安全（锁买家钱包行 + 锁定读计数）；结算页数量上限 = 今日剩余件数。
+- 单行配置表（站点 / 保证金 / 支付 / 服务费 / 提现渠道 / 提现规则）并发首次创建不再撞主键；默认保证金档位不会被写两份。
+
+**多进程 / 扩容**
+- 新增可选 Redis（`REDIS_URL`）：验证码、两种限流、活跃用户登记表、WS 跨进程扇出与在线集合。未配置时回退进程内实现（测试默认走这条）。
+- 定时任务（自动结算、充值补单、通知/会话清理、数据库备份）用 MySQL `GET_LOCK` 保证全局单实例。
+- `docker-entrypoint.sh` 读 `WEB_CONCURRENCY` 启动多 worker；`WEB_CONCURRENCY>1` 且没有 `REDIS_URL` 时拒绝启动。compose 新增 redis 服务，默认 2 个 worker，连接池按 worker 计（25+15），MySQL `max_connections` 500、缓冲池可用 `MYSQL_INNODB_BUFFER_POOL_SIZE` 调。
+- `innodb_flush_log_at_trx_commit` 改为 1（资金数据掉电不丢）。
+- 自动结算按 500 条分页扫描；新单通知收件人查询 / 偏好 / 钱包按 1000 个一批；单用户 WS 连接数上限；正在输入事件节流并缓存会话权限。
+- 大厅摘要改为全站共享 2 秒「可抢订单」快照 + 按人内存过滤（与 SQL 实现同口径，CI 用 `TEST_HALL_DIGEST_SNAPSHOT=1` 再跑一遍相关用例）。
+- 排行榜 / 客户点单榜聚合结果缓存 30 秒（`AGGREGATE_CACHE_SECONDS`）。
+- 数据库备份改为分片流式上传、下载流式返回，不再整份读进内存。
+- 过期 / 撤销超过 30 天的登录会话定期清理。迁移 082 补清理与限购用的索引。
+
+**依赖**
+- python-jose → PyJWT，passlib → bcrypt（哈希格式不变），FastAPI 0.115 / Starlette、python-multipart 0.0.20、uvicorn 0.34、SQLAlchemy 2.0.40、Pydantic 2.10、pytest 8；镜像 Python 3.12、Node 22、nginx 1.27。
+
+（上线清单与遗留项已由下一节「第二轮」取代。）
+
+
+### 2026-11-29（第二轮：全面完善，尚未正式部署，按最优方案直接决策）
+
+**部署与安全（破坏性默认值，趁未部署一次到位）**
+- MySQL 升级到 8.4 LTS（compose 与 CI），去掉 `mysql_native_password`；custom.cnf 适配 8.4，开启 binlog 保留 7 天（可做时间点恢复）。
+- `scripts/init-env.sh` 一键生成 `.env`（随机数据库密码、SECRET_KEY、DATA_ENCRYPTION_KEYS、管理员密码，按宿主机内存/CPU 设置缓冲池与 worker 数）；compose 不再有任何默认密码，缺失即拒绝启动。后端在非 DEBUG 下拒绝占位值、过短的 SECRET_KEY、缺失或无效的加密密钥。
+- 后端镜像改为非 root 运行。
+- 修复：迁移 082 与 051 重复建索引，导致全新库 `alembic upgrade head` 失败；任何 service 模块单独导入（脚本/后台任务）会循环导入失败；聊天推送等处在导入时绑定了会话工厂，测试替换无效（CI 里会连到空的生产库）。
+
+**新单通知重构**
+- 公开新单只写一行 `order_broadcasts`（迁移 085），通知中心按观看者动态筛选（打手、可接单、未被发单人拉黑、商品资格、王牌规格、通知偏好），以负数 ID 的虚拟通知并入列表；单条已读稀疏存储，「全部已读」用自增 ID 游标。
+- 新单提醒 60 分钟内算未读，之后自动视为已读（离线打手回来不会被几百条旧提醒淹没，与旧版「只给在线的人写行」体验一致）。
+- 实时推送按卡片变体分组发送，Redis 模式下一张新单只发布几条消息。
+- 指定派单仍是一行个人通知。
+
+**数据保留（决策）**
+- 普通通知：已读保留 90 天，最长 365 天（迁移 084 加 created_at 索引）。
+- 聊天消息：长期保留，作为售后与纠纷证据，不做自动清理。
+
+**运维**
+- `/metrics`（Prometheus，多进程汇总，nginx 不转发）：按路由模板的请求数与延迟、连接池占用、WebSocket 连接数、后台任务成败与耗时、新单推送人次。`docker compose --profile monitoring up -d prometheus` 启用，内置 6 条告警规则（`docker/monitoring/alerts.yml`）。
+- 可选只读副本 `DB_READ_URL`：看板、发单分析、排行榜走副本；不配置时零额外开销。
+- 备份恢复演练：`make verify-backup`（`scripts/verify_backup_restore.py`）把最近一次备份恢复到临时库并校验结构版本、表集合和资金表行数；CI 用真实镜像跑「迁移 → 备份 → 恢复校验」。
+- 管理员下载备份改为 60 秒一次性签名链接，浏览器原生流式下载。
+- 密钥轮换已端到端验证：`python -m scripts.reencrypt_sensitive_fields`。
+
+**测试与 CI**
+- CI 对所有分支推送运行；lint 门禁扩大到 pyflakes 全集。
+- 整套后端用例另以 Redis 模式运行（`TEST_SHARED_STATE=redis`，CI 矩阵 memory × redis）。
+- 后端测试矩阵、镜像冒烟、前端构建测试全部通过后才发布镜像。
+
+**压测（本机 4 核：2 个 worker + MySQL 8.4 + Redis，2000 名打手、300 张可抢单，wrk 100 并发）**
+| 场景 | 吞吐 | P99 |
+|---|---|---|
+| 大厅摘要，逐请求 SQL | 360 req/s | 446 ms |
+| 大厅摘要，2 秒共享快照 | 511 req/s（+42%） | 347 ms |
+| 轮询混合（摘要 + 未读数），快照关 / 开 | 463 / 541 req/s | 380 / 347 ms |
+
+压测时两个 worker 都在 ~91% CPU，MySQL 约 55%：瓶颈已转到 Python 进程，加 worker / 副本即可线性扩容（这正是 Redis 共享状态解决的问题）。脚本见 `scripts/loadtest/`。
+
+**代码结构**
+- `order_service.py`（4900 行）机械拆分为 `app/services/orders/` 下 7 个按领域的 mixin（发单、查询、接单、名额、结算、取消、管理操作），方法体逐字未改（79 个方法源码比对一致），`order_service.py` 保留为对外入口，原有导入全部有效。
+
+**仍需人工完成**
+- 生产服务器上运行 `./scripts/init-env.sh`、妥善备份 `.env`（丢失 DATA_ENCRYPTION_KEYS 将无法解密历史敏感数据）。
+- 配置告警推送渠道（Alertmanager 的邮件 / 企业微信 / 钉钉接收人，属于账号信息，无法代填）。
+- 恢复演练已内置为每周自动执行（`BACKUP_RESTORE_VERIFY_INTERVAL_HOURS`，失败会触发 BackgroundJobErrors 告警）；需要时也可手动 `make verify-backup`。

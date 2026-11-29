@@ -169,6 +169,7 @@ def _clear_rate_buckets():
     captcha_service._rate.clear()
 
 
+@pytest.mark.usefixtures("in_process_state")
 async def test_accept_captcha_ignores_client_ip(
     client, booster_user, admin_user, db_session
 ):

@@ -61,17 +61,16 @@ describe('database backup ui contracts', () => {
     compileSfc(storageSettingsSource, 'AdminStorageSettings.vue')
   })
 
-  it('uses the admin-only backup endpoints and downloads gzip blobs', () => {
+  it('uses the admin-only backup endpoints and streams downloads via a one-time link', () => {
     expect(storeSource).toContain("api.get('/admin/backup/settings')")
     expect(storeSource).toContain("api.put('/admin/backup/settings'")
     expect(storeSource).toContain("api.post('/admin/backup/run')")
     expect(storeSource).toContain("api.get('/admin/backup/runs'")
     expect(storeSource).toContain('params: { page: nextPage, page_size: pageSize.value }')
-    expect(storeSource).toContain('`/admin/backup/runs/${run.id}/download`')
-    expect(storeSource).toContain("responseType: 'blob'")
-    expect(storeSource).toContain('parseContentDispositionFilename')
-    expect(storeSource).toContain('downloadBlobFile')
-    expect(storeSource).toContain("type: 'application/gzip'")
+    expect(storeSource).toContain('`/admin/backup/runs/${run.id}/download-link`')
+    // 大文件不能读成 Blob 放进内存：交给浏览器原生下载
+    expect(storeSource).not.toContain("responseType: 'blob'")
+    expect(storeSource).toContain('startBrowserDownload(url)')
   })
 
   it('keeps the settings defaults and only submits the five editable fields', () => {

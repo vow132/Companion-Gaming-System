@@ -11,14 +11,16 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import ttl_cache
 from app.core.product_time import product_day_bounds
 from app.core.security import escape_like
 from app.models.booster_service import BoosterService
 from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.product import (
+    BOOSTER_LEVEL_RANK,
     BoosterLevel,
     BoosterProduct,
     Product,
@@ -52,6 +54,7 @@ from app.schemas.product import (
 from app.services.html_sanitizer import sanitize_announcement_html
 from app.services.leaderboard_service import _period_start_utc
 from app.services.order_service import get_order_service
+from app.services.wallet_service import get_wallet_service
 
 ProductSort = Literal["default", "sales", "price_asc", "price_desc", "newest"]
 
@@ -235,21 +238,30 @@ class ProductService:
         return product
 
     async def _today_ordered(self, user_id: int, product_id: int) -> int:
+        """今天（北京时间自然日）已购买的**件数**（按 quantity 累加，取消单不计）。"""
         start, end = product_day_bounds(datetime.now(timezone.utc))
-        return int(
-            (
-                await self._db.execute(
-                    select(func.count(Order.id)).where(
-                        Order.user_id == user_id,
-                        Order.product_id == product_id,
-                        Order.status != OrderStatus.CANCELLED,
-                        Order.created_at >= start,
-                        Order.created_at < end,
-                    )
+        snapshots = (
+            await self._db.execute(
+                select(Order.sku_snapshot).where(
+                    Order.user_id == user_id,
+                    Order.product_id == product_id,
+                    Order.status != OrderStatus.CANCELLED,
+                    Order.created_at >= start,
+                    Order.created_at < end,
                 )
-            ).scalar()
-            or 0
-        )
+                # 锁定读（FOR SHARE）读最新已提交数据：REPEATABLE READ 下普通
+                # 读用的是事务早先建立的快照，排队拿到钱包锁之后仍看不到
+                # 前一个请求刚提交的订单，限购就会被并发绕过。
+                .with_for_update(read=True)
+            )
+        ).scalars().all()
+        total = 0
+        for snapshot in snapshots:
+            try:
+                total += max(1, int((snapshot or {}).get("quantity") or 1))
+            except (TypeError, ValueError, AttributeError):
+                total += 1
+        return total
 
     async def product_detail(
         self, product: Product, viewer: User | None, *, include_inactive_skus: bool = False
@@ -353,11 +365,20 @@ class ProductService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="规格不存在或已下架")
 
         if product.daily_limit is not None:
+            # 先锁买家钱包行：同一老板的并发下单在这里排队，避免两个请求都
+            # 读到「今天还没买」而同时通过限购（托管扣款本来也要锁这一行）。
+            wallet_service = get_wallet_service(self._db)
+            wallet = await wallet_service.get_or_create_wallet(user.id)
+            await wallet_service._lock_wallet(wallet.id)
             ordered = await self._today_ordered(user.id, product.id)
-            if ordered >= product.daily_limit:
+            if ordered + payload.quantity > product.daily_limit:
+                remaining = max(0, product.daily_limit - ordered)
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"该商品每日限购 {product.daily_limit} 次，今天已达上限",
+                    detail=(
+                        f"该商品每日限购 {product.daily_limit} 件，"
+                        f"今天还可购买 {remaining} 件"
+                    ),
                 )
 
         # 指定达人：必须勾选了该商品、等级满足规格（角色/停用/拉黑等由 create_order 校验）
@@ -427,9 +448,15 @@ class ProductService:
                 },
             },
         )
-        # 「已售」按下单计（与参考站一致）；取消的订单不回退，避免数字跳动
-        product.sold_count = (product.sold_count or 0) + payload.quantity
-        await self._db.flush()
+        # 「已售」按下单计（与参考站一致）；取消的订单不回退，避免数字跳动。
+        # 用 SQL 原子自增：读-改-写在并发下单时会互相覆盖丢计数。
+        await self._db.execute(
+            update(Product)
+            .where(Product.id == product.id)
+            .values(sold_count=func.coalesce(Product.sold_count, 0) + payload.quantity)
+            .execution_options(synchronize_session=False)
+        )
+        await self._db.refresh(product, attribute_names=["sold_count"])
         return order
 
     # ── 达人 ─────────────────────────────────────────────────────────────
@@ -578,11 +605,16 @@ class ProductService:
             *[(User.work_status == key, value) for key, value in _WORK_STATUS_ORDER.items()],
             else_=9,
         )
+        # 等级按业务高低排序（王牌在前）；直接按字符串 DESC 会让 "NORMAL" > "ACE"。
+        level_rank = case(
+            *[(User.booster_level == key, value) for key, value in BOOSTER_LEVEL_RANK.items()],
+            else_=0,
+        )
         users = (
             await self._db.execute(
                 select(User)
                 .where(*filters)
-                .order_by(status_rank, User.booster_level.desc(), User.id)
+                .order_by(status_rank, level_rank.desc(), User.id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
@@ -668,7 +700,19 @@ class ProductService:
     # ── 客户点单榜 ───────────────────────────────────────────────────────
 
     async def customer_rank(self, period: Literal["day", "week", "all"] = "week") -> CustomerRankResponse:
-        """按老板下单消费额排名（取消的订单不计），昵称脱敏。"""
+        """按老板下单消费额排名（取消的订单不计），昵称脱敏。
+
+        公开接口、无需登录：结果短时缓存，避免被反复请求时每次都对全部订单
+        做聚合（period=all 是全表扫描）。
+        """
+        cached = await ttl_cache.get_or_compute(
+            f"customer_rank:{period}", lambda: self._compute_customer_rank(period)
+        )
+        return cached.model_copy(deep=True)
+
+    async def _compute_customer_rank(
+        self, period: Literal["day", "week", "all"]
+    ) -> CustomerRankResponse:
         start = _period_start_utc(period, datetime.now(timezone.utc))
         filters = [
             Order.status != OrderStatus.CANCELLED,

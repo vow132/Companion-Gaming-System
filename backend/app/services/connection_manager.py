@@ -5,16 +5,35 @@ Handles WebSocket connection lifecycle and message broadcasting.
 
 import asyncio
 import contextlib
+import json
+import logging
+import time
+import uuid
 
 from fastapi import WebSocket
 from sqlalchemy import select
 
-from app.db.session import async_session_factory
+from app.core import redis_client
+from app.core.config import settings
+from app.db import session as db_session_module
 from app.models.chat import ConversationParticipant
+
+logger = logging.getLogger(__name__)
+
+# 跨进程扇出：每个 worker 订阅同一频道，只投递给本进程持有的套接字。
+_PRESENCE_TTL_SECONDS = 60
+_PRESENCE_HEARTBEAT_SECONDS = 15
 
 # 单个慢客户端的发送超时：到点弃单关连接，绝不拖累其他接收者，
 # 也不会把发起请求的事务拖在原地等一个卡死的套接字。
 _SEND_TIMEOUT_SECONDS = 5.0
+
+
+def _apply_cache_invalidation(name: str) -> None:
+    if name == "hall_sort":
+        from app.services.site_setting_service import invalidate_hall_sort_cache
+
+        invalidate_hall_sort_cache()
 
 
 class ConnectionManager:
@@ -28,6 +47,160 @@ class ConnectionManager:
         # user_id -> [(sid, websocket), ...]
         self.connections: dict[int, list[tuple[str, WebSocket]]] = {}
         self._lock = asyncio.Lock()
+        self._worker_id = uuid.uuid4().hex
+        self._tasks: list[asyncio.Task] = []
+        self._pubsub_client = None
+
+    # ── 跨进程（Redis）支持 ───────────────────────────────────────────
+
+    def _channel(self) -> str:
+        return redis_client.key("ws", "events")
+
+    def _presence_key(self, worker_id: str | None = None) -> str:
+        return redis_client.key("ws", "online", worker_id or self._worker_id)
+
+    def _workers_key(self) -> str:
+        return redis_client.key("ws", "workers")
+
+    async def start(self) -> None:
+        """配置了 Redis 时启动订阅与在线心跳；未配置时什么都不做。"""
+        if redis_client.get_redis() is None or self._tasks:
+            return
+        self._tasks = [
+            asyncio.create_task(self._subscribe_loop()),
+            asyncio.create_task(self._presence_loop()),
+        ]
+
+    async def stop(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self._tasks = []
+        client = redis_client.get_redis()
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.delete(self._presence_key())
+                await client.zrem(self._workers_key(), self._worker_id)
+        if self._pubsub_client is not None:
+            with contextlib.suppress(Exception):
+                await self._pubsub_client.aclose()
+            self._pubsub_client = None
+
+    async def _publish(self, message: dict) -> bool:
+        """发布到其他 worker；返回是否已交给 Redis（失败时调用方只做本地投递）。"""
+        client = redis_client.get_redis()
+        if client is None:
+            return False
+        try:
+            await client.publish(
+                self._channel(),
+                json.dumps({**message, "origin": self._worker_id}, ensure_ascii=False, default=str),
+            )
+            return True
+        except Exception:  # noqa: BLE001
+            logger.warning("WebSocket fanout publish failed", exc_info=True)
+            return False
+
+    async def _subscribe_loop(self) -> None:
+        from redis.asyncio import Redis
+
+        backoff = 1.0
+        while True:
+            try:
+                # 订阅连接要长时间阻塞读，不能复用带 socket_timeout 的共享客户端。
+                self._pubsub_client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+                pubsub = self._pubsub_client.pubsub(ignore_subscribe_messages=True)
+                await pubsub.subscribe(self._channel())
+                backoff = 1.0
+                async for message in pubsub.listen():
+                    if message.get("type") != "message":
+                        continue
+                    try:
+                        payload = json.loads(message["data"])
+                    except (TypeError, ValueError):
+                        continue
+                    if payload.get("origin") == self._worker_id:
+                        continue
+                    await self._apply_remote(payload)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.warning("WebSocket fanout subscriber error; retrying", exc_info=True)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
+
+    async def _apply_remote(self, payload: dict) -> None:
+        op = payload.get("op")
+        try:
+            if op == "users":
+                await self._local_send_to_users(
+                    [int(uid) for uid in payload.get("user_ids", [])], payload["data"]
+                )
+            elif op == "broadcast":
+                await self._local_broadcast(payload["data"])
+            elif op == "close_user":
+                await self._local_close_user(
+                    int(payload["user_id"]), int(payload["code"]), str(payload["reason"])
+                )
+            elif op == "invalidate":
+                _apply_cache_invalidation(str(payload.get("name") or ""))
+            elif op == "close_session":
+                await self._local_close_session(
+                    int(payload["user_id"]),
+                    str(payload["sid"]),
+                    int(payload["code"]),
+                    str(payload["reason"]),
+                )
+        except Exception:  # noqa: BLE001
+            logger.warning("Failed to apply remote WebSocket op %s", op, exc_info=True)
+
+    async def publish_cache_invalidation(self, name: str) -> None:
+        """通知其他 worker 丢弃某个进程内缓存（本进程由调用方自行失效）。"""
+        await self._publish({"op": "invalidate", "name": name})
+
+    async def _presence_loop(self) -> None:
+        while True:
+            try:
+                await self._refresh_presence()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.warning("WebSocket presence heartbeat failed", exc_info=True)
+            await asyncio.sleep(_PRESENCE_HEARTBEAT_SECONDS)
+
+    async def _refresh_presence(self) -> None:
+        client = redis_client.get_redis()
+        if client is None:
+            return
+        async with self._lock:
+            user_ids = [str(uid) for uid in self.connections]
+        key = self._presence_key()
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.delete(key)
+            if user_ids:
+                pipe.sadd(key, *user_ids)
+            pipe.expire(key, _PRESENCE_TTL_SECONDS)
+            pipe.zadd(self._workers_key(), {self._worker_id: time.time()})
+            await pipe.execute()
+
+    async def _presence_add(self, user_id: int) -> None:
+        client = redis_client.get_redis()
+        if client is None:
+            return
+        with contextlib.suppress(Exception):
+            async with client.pipeline(transaction=False) as pipe:
+                pipe.sadd(self._presence_key(), str(user_id))
+                pipe.expire(self._presence_key(), _PRESENCE_TTL_SECONDS)
+                await pipe.execute()
+
+    async def _presence_remove(self, user_id: int) -> None:
+        client = redis_client.get_redis()
+        if client is None:
+            return
+        with contextlib.suppress(Exception):
+            await client.srem(self._presence_key(), str(user_id))
 
     async def connect(
         self, user_id: int, websocket: WebSocket, sid: str = ""
@@ -40,23 +213,40 @@ class ConnectionManager:
         ``sid`` 是设备会话 ID（``user_sessions.sid``），用于按设备精确关闭；
         默认空串只用于不关心设备维度的调用方（例如连接管理器的单元测试）。
         """
+        evicted: list[WebSocket] = []
         async with self._lock:
-            self.connections.setdefault(user_id, []).append((sid, websocket))
+            sockets = self.connections.setdefault(user_id, [])
+            first = not sockets
+            sockets.append((sid, websocket))
+            # 单用户连接数上限：超出时关闭最早的连接，防止脚本/异常客户端
+            # 无限开连接把进程内存和扇出成本拖垮。
+            limit = max(1, int(settings.WS_MAX_CONNECTIONS_PER_USER))
+            while len(sockets) > limit:
+                evicted.append(sockets.pop(0)[1])
+        for old in evicted:
+            with contextlib.suppress(Exception):
+                await old.close(code=4003, reason="too many connections")
+        if first:
+            await self._presence_add(user_id)
 
     async def disconnect(self, user_id: int, websocket: WebSocket | None = None) -> None:
         """移除一条连接；websocket 为 None 时移除该用户全部连接。"""
+        gone = False
         async with self._lock:
             if websocket is None:
-                self.connections.pop(user_id, None)
-                return
-            sockets = self.connections.get(user_id)
-            if not sockets:
-                return
-            remaining = [item for item in sockets if item[1] is not websocket]
-            if remaining:
-                self.connections[user_id] = remaining
+                gone = self.connections.pop(user_id, None) is not None
             else:
-                self.connections.pop(user_id, None)
+                sockets = self.connections.get(user_id)
+                if not sockets:
+                    return
+                remaining = [item for item in sockets if item[1] is not websocket]
+                if remaining:
+                    self.connections[user_id] = remaining
+                else:
+                    self.connections.pop(user_id, None)
+                    gone = True
+        if gone:
+            await self._presence_remove(user_id)
 
     async def _send_and_prune(self, user_id: int, websocket: WebSocket, data: dict) -> bool:
         """向单条连接发送；超时/失败即关闭并摘除该连接。"""
@@ -72,6 +262,18 @@ class ConnectionManager:
             return False
 
     async def close_user_connections(
+        self,
+        user_id: int,
+        code: int = 4001,
+        reason: str = "session invalidated",
+    ) -> int:
+        """关闭该用户在**所有** worker 上的连接；返回本进程关闭的连接数。"""
+        await self._publish(
+            {"op": "close_user", "user_id": user_id, "code": code, "reason": reason}
+        )
+        return await self._local_close_user(user_id, code, reason)
+
+    async def _local_close_user(
         self,
         user_id: int,
         code: int = 4001,
@@ -94,6 +296,7 @@ class ConnectionManager:
             sockets = [ws for _sid, ws in self.connections.pop(user_id, ())]
         if not sockets:
             return 0
+        await self._presence_remove(user_id)
         results = await asyncio.gather(
             *(
                 websocket.close(code=code, reason=reason)
@@ -112,6 +315,19 @@ class ConnectionManager:
         reason: str = "device limit",
     ) -> int:
         """只关闭某台设备的连接（同时在线设备超限 / 登出 / 改密码被踢）。"""
+        await self._publish(
+            {"op": "close_session", "user_id": user_id, "sid": sid, "code": code, "reason": reason}
+        )
+        return await self._local_close_session(user_id, sid, code, reason)
+
+    async def _local_close_session(
+        self,
+        user_id: int,
+        sid: str,
+        code: int = 4002,
+        reason: str = "device limit",
+    ) -> int:
+        gone = False
         async with self._lock:
             sockets = self.connections.get(user_id) or []
             targets = [ws for item_sid, ws in sockets if item_sid == sid]
@@ -121,8 +337,11 @@ class ConnectionManager:
                     self.connections[user_id] = remaining
                 else:
                     self.connections.pop(user_id, None)
+                    gone = True
         if not targets:
             return 0
+        if gone:
+            await self._presence_remove(user_id)
         results = await asyncio.gather(
             *(websocket.close(code=code, reason=reason) for websocket in targets),
             return_exceptions=True,
@@ -130,26 +349,58 @@ class ConnectionManager:
         return sum(1 for item in results if not isinstance(item, BaseException))
 
     async def send_to_user(self, user_id: int, data: dict) -> None:
-        """向用户的全部在线连接并发发送。"""
+        """向用户的全部在线连接（所有 worker）并发发送。"""
+        await self.send_to_users([user_id], data)
+
+    async def send_to_users(self, user_ids: list[int], data: dict) -> None:
+        """同一份数据发给多个用户：跨进程只发布一条消息。"""
+        if not user_ids:
+            return
+        await self._publish({"op": "users", "user_ids": list(user_ids), "data": data})
+        await self._local_send_to_users(user_ids, data)
+
+    async def _local_send_to_users(self, user_ids: list[int], data: dict) -> None:
         async with self._lock:
-            sockets = [ws for _sid, ws in self.connections.get(user_id, ())]
-        if not sockets:
+            socket_pairs = [
+                (uid, ws)
+                for uid in user_ids
+                for _sid, ws in list(self.connections.get(uid, ()))
+            ]
+        if not socket_pairs:
             return
         await asyncio.gather(
-            *(self._send_and_prune(user_id, ws, data) for ws in sockets)
+            *(self._send_and_prune(uid, ws, data) for uid, ws in socket_pairs)
         )
 
     async def online_user_ids(self) -> set[int]:
-        """当前在线用户 ID 的线程/协程安全快照。
+        """当前在线用户 ID 快照（配置 Redis 时为全部 worker 的并集）。
 
         调用方（新单通知卡片按档位分组）只拿到一份拷贝，不直接读
         ``connections``，避免在扇出过程中看到稍后被摘除的连接而产生悬挂引用。
         """
         async with self._lock:
-            return set(self.connections.keys())
+            local = set(self.connections.keys())
+        client = redis_client.get_redis()
+        if client is None:
+            return local
+        try:
+            workers = await client.zrangebyscore(
+                self._workers_key(), time.time() - _PRESENCE_TTL_SECONDS, "+inf"
+            )
+            keys = [self._presence_key(w) for w in workers if w != self._worker_id]
+            if keys:
+                members = await client.sunion(keys)
+                local |= {int(m) for m in members}
+        except Exception:  # noqa: BLE001 - 退回本进程在线集合
+            logger.warning("Redis online-user lookup failed", exc_info=True)
+        return local
 
     async def broadcast(self, data: dict) -> None:
         """Broadcast a small platform-wide event to every connected client."""
+        await self._publish({"op": "broadcast", "data": data})
+        await self._local_broadcast(data)
+
+    async def _local_broadcast(self, data: dict) -> None:
         async with self._lock:
             socket_pairs = [
                 (user_id, websocket)
@@ -173,7 +424,8 @@ class ConnectionManager:
         exclude_user_id: int | None = None,
     ) -> None:
         """向会话中的在线参与者并发广播消息。"""
-        async with async_session_factory() as session:
+        # 调用时再取工厂：测试/运维替换 app.db.session.async_session_factory 后立即生效
+        async with db_session_module.async_session_factory() as session:
             result = await session.execute(
                 select(ConversationParticipant.user_id).where(
                     ConversationParticipant.conversation_id == conversation_id
@@ -184,18 +436,7 @@ class ConnectionManager:
         targets = [uid for uid in participant_ids if uid != exclude_user_id]
         if not targets:
             return
-
-        async with self._lock:
-            socket_pairs = [
-                (uid, websocket)
-                for uid in targets
-                for _sid, websocket in list(self.connections.get(uid, ()))
-            ]
-        if not socket_pairs:
-            return
-        await asyncio.gather(
-            *(self._send_and_prune(uid, ws, data) for uid, ws in socket_pairs)
-        )
+        await self.send_to_users(targets, data)
 
     async def send_notification(self, user_id: int, notification: dict) -> None:
         """向用户推送实时通知事件。"""
