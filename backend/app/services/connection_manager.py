@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from app.core import redis_client
 from app.core.config import settings
-from app.db.session import async_session_factory
+from app.db import session as db_session_module
 from app.models.chat import ConversationParticipant
 
 logger = logging.getLogger(__name__)
@@ -424,7 +424,8 @@ class ConnectionManager:
         exclude_user_id: int | None = None,
     ) -> None:
         """向会话中的在线参与者并发广播消息。"""
-        async with async_session_factory() as session:
+        # 调用时再取工厂：测试/运维替换 app.db.session.async_session_factory 后立即生效
+        async with db_session_module.async_session_factory() as session:
             result = await session.execute(
                 select(ConversationParticipant.user_id).where(
                     ConversationParticipant.conversation_id == conversation_id

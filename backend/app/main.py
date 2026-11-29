@@ -244,6 +244,48 @@ def _check_deployment_config() -> None:
         )
 
 
+_restore_verify_task: asyncio.Task | None = None
+
+
+async def _restore_verify_loop() -> None:
+    """定期备份恢复演练：失败计入 background_job_runs_total{result="error"} 并触发告警。"""
+    import os
+    import tempfile
+    from pathlib import Path as _Path
+
+    from app.core.singleton import run_exclusive
+
+    interval_hours = settings.BACKUP_RESTORE_VERIFY_INTERVAL_HOURS
+    if interval_hours <= 0 or not os.environ.get("MYSQL_ROOT_PASSWORD"):
+        return
+
+    async def _verify() -> None:
+        from scripts.verify_backup_restore import _download_latest, verify
+
+        with tempfile.TemporaryDirectory() as workdir:
+            dump = _Path(workdir) / "latest.sql.gz"
+            try:
+                label = await _download_latest(dump)
+            except RuntimeError as exc:
+                # 还没有任何成功备份 / COS 未配置：不算演练失败
+                logger.info("Backup restore drill skipped: %s", exc)
+                return
+            problems = await verify(dump)
+        if problems:
+            raise RuntimeError(f"备份恢复演练失败 {label}: {problems}")
+        logger.info("Backup restore drill passed: %s", label)
+
+    while True:
+        await asyncio.sleep(interval_hours * 3600)
+        try:
+            async with track_job("backup_restore_verify"):
+                await run_exclusive("backup_restore_verify", _verify)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Backup restore drill failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
@@ -302,6 +344,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "Recharge sync started (interval=%ss)", RECHARGE_SYNC_INTERVAL_SECONDS
     )
 
+    # 备份恢复演练（默认每周一次）
+    global _restore_verify_task
+    _restore_verify_task = asyncio.create_task(_restore_verify_loop())
+
     # 数据库容灾备份调度后台任务
     _db_backup_task = asyncio.create_task(_db_backup_loop())
     logger.info(
@@ -344,6 +390,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         _db_backup_task = None
         logger.info("Database backup scheduler stopped")
+    if _restore_verify_task is not None:
+        _restore_verify_task.cancel()
+        try:
+            await _restore_verify_task
+        except asyncio.CancelledError:
+            pass
     await get_connection_manager().stop()
     from app.core.redis_client import close_redis
 

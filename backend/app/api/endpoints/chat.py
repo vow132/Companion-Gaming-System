@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.rate_limit import enforce_user_limit
 from app.core.security import token_session_version, verify_token
-from app.db.session import async_session_factory
+from app.db import session as db_session_module
 from app.models.chat import Conversation, ConversationParticipant, Message
 from app.models.user import User, UserRole
 from app.schemas.chat import (
@@ -274,7 +274,7 @@ async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
     if not sid:
         return None
 
-    async with async_session_factory() as session:
+    async with db_session_module.async_session_factory() as session:
         result = await session.execute(
             select(User).where(
                 User.id == user_id,
@@ -298,7 +298,7 @@ async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
 
 async def _check_conversation_access(user_id: int, conversation_id: int) -> bool:
     """校验用户是否为会话参与者。"""
-    async with async_session_factory() as session:
+    async with db_session_module.async_session_factory() as session:
         result = await session.execute(
             select(ConversationParticipant.id).where(
                 ConversationParticipant.conversation_id == conversation_id,

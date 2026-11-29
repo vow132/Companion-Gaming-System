@@ -133,6 +133,9 @@ class Settings(BaseSettings):
     # 单用户同时打开的 WebSocket 上限（多标签/多端），超出时关闭最早的连接。
     WS_MAX_CONNECTIONS_PER_USER: int = 8
 
+    # 备份恢复演练间隔（小时，0 = 关闭）：定期把最近一次备份恢复到临时库校验
+    BACKUP_RESTORE_VERIFY_INTERVAL_HOURS: int = 168
+
     # 排行榜等全站聚合结果的进程内缓存秒数（0 = 不缓存，测试使用）
     AGGREGATE_CACHE_SECONDS: int = 30
     # 大厅摘要（每个在线打手 10 秒轮询一次）共享的「可抢订单」快照缓存秒数

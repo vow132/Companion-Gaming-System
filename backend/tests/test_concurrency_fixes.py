@@ -18,9 +18,10 @@ from sqlalchemy import select
 from app.api.order_events import broadcast_order_state_changed
 from app.core.post_commit import drain_registry, start_registry, stop_registry
 from app.models.notification import Notification
+from app.models.order_broadcast import OrderBroadcast
 from app.models.order import OrderStatus
 from app.services.connection_manager import connection_manager
-from tests.conftest import auth_header
+from tests.conftest import auth_header, record_ws_notifications
 
 MONKEY_TIMEOUT = 0.05
 
@@ -163,13 +164,8 @@ async def test_order_state_event_runs_after_commit(monkeypatch):
 
 
 async def _record_ws_sends(monkeypatch) -> list[dict]:
-    recorded: list[dict] = []
-
-    async def _record(user_id: int, notification: dict) -> None:
-        recorded.append({"user_id": user_id, **notification})
-
-    monkeypatch.setattr(connection_manager, "send_notification", _record)
-    return recorded
+    """逐人记录 WS 通知推送（公开单广播经 send_to_users，指定单经 send_notification）。"""
+    return record_ws_notifications(monkeypatch)
 
 
 async def test_publish_broadcasts_only_after_commit(
@@ -204,14 +200,21 @@ async def test_publish_broadcasts_only_after_commit(
     assert len(recorded) == 1
     assert recorded[0]["user_id"] == booster_user["user"]["id"]
 
-    # 结束测试会话可能残留的只读事务，确保看到后台任务新提交的行
+    # 结束测试会话可能残留的只读事务，确保看到后台任务新提交的行。
+    # 公开单只写一行广播，不逐人写通知行。
     await db_session.rollback()
+    broadcasts = (
+        await db_session.execute(
+            select(OrderBroadcast).where(OrderBroadcast.order_id == resp.json()["id"])
+        )
+    ).scalars().all()
+    assert len(broadcasts) == 1
     rows = (
         await db_session.execute(
             select(Notification).where(Notification.ref_id == resp.json()["id"])
         )
     ).scalars().all()
-    assert len(rows) == 1
+    assert rows == []
 
 
 async def test_failed_publish_does_not_broadcast(

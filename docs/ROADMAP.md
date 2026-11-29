@@ -357,14 +357,52 @@
 **依赖**
 - python-jose → PyJWT，passlib → bcrypt（哈希格式不变），FastAPI 0.115 / Starlette、python-multipart 0.0.20、uvicorn 0.34、SQLAlchemy 2.0.40、Pydantic 2.10、pytest 8；镜像 Python 3.12、Node 22、nginx 1.27。
 
-**上线前必做**
-1. 确认生产 `.env` 的 `SECRET_KEY` 不是占位值，否则新版本拒绝启动。
-2. 建议设置 `DATA_ENCRYPTION_KEYS`（生成方法见 `.env.example`），重启后执行一次 `python -m scripts.reencrypt_sensitive_fields`。
-3. 拉起新的 redis 服务（compose 已包含）；按 CPU 核数设置 `WEB_CONCURRENCY`，并核对 `WEB_CONCURRENCY × (DB_POOL_SIZE + DB_MAX_OVERFLOW) < MYSQL_MAX_CONNECTIONS`。
-4. 迁移 082/083 会在启动时自动执行；083 会加密支付密钥，回滚用 `alembic downgrade 082_scale_indexes`。
+（上线清单与遗留项已由下一节「第二轮」取代。）
 
-**未做 / 需要决策**
-- MySQL 8.0 已停止官方支持，升级到 8.4 LTS 需要先去掉 compose 里的 `--default-authentication-plugin=mysql_native_password`，且数据目录升级不可逆，请在有备份的维护窗口手动做。
-- 聊天消息、非广播类通知没有保留期限，长期会持续增长，需要业务上定保留策略后再加清理。
-- 新单通知仍是「每个在线打手一行」，Redis 模式下每条推送会经过所有 worker；在线打手达到数万时应改为「广播一条 + 每人已读游标」。
-- `order_service.py` 约 4900 行，建议后续按领域拆分。
+
+### 2026-11-29（第二轮：全面完善，尚未正式部署，按最优方案直接决策）
+
+**部署与安全（破坏性默认值，趁未部署一次到位）**
+- MySQL 升级到 8.4 LTS（compose 与 CI），去掉 `mysql_native_password`；custom.cnf 适配 8.4，开启 binlog 保留 7 天（可做时间点恢复）。
+- `scripts/init-env.sh` 一键生成 `.env`（随机数据库密码、SECRET_KEY、DATA_ENCRYPTION_KEYS、管理员密码，按宿主机内存/CPU 设置缓冲池与 worker 数）；compose 不再有任何默认密码，缺失即拒绝启动。后端在非 DEBUG 下拒绝占位值、过短的 SECRET_KEY、缺失或无效的加密密钥。
+- 后端镜像改为非 root 运行。
+- 修复：迁移 082 与 051 重复建索引，导致全新库 `alembic upgrade head` 失败；任何 service 模块单独导入（脚本/后台任务）会循环导入失败；聊天推送等处在导入时绑定了会话工厂，测试替换无效（CI 里会连到空的生产库）。
+
+**新单通知重构**
+- 公开新单只写一行 `order_broadcasts`（迁移 085），通知中心按观看者动态筛选（打手、可接单、未被发单人拉黑、商品资格、王牌规格、通知偏好），以负数 ID 的虚拟通知并入列表；单条已读稀疏存储，「全部已读」用自增 ID 游标。
+- 新单提醒 60 分钟内算未读，之后自动视为已读（离线打手回来不会被几百条旧提醒淹没，与旧版「只给在线的人写行」体验一致）。
+- 实时推送按卡片变体分组发送，Redis 模式下一张新单只发布几条消息。
+- 指定派单仍是一行个人通知。
+
+**数据保留（决策）**
+- 普通通知：已读保留 90 天，最长 365 天（迁移 084 加 created_at 索引）。
+- 聊天消息：长期保留，作为售后与纠纷证据，不做自动清理。
+
+**运维**
+- `/metrics`（Prometheus，多进程汇总，nginx 不转发）：按路由模板的请求数与延迟、连接池占用、WebSocket 连接数、后台任务成败与耗时、新单推送人次。`docker compose --profile monitoring up -d prometheus` 启用，内置 6 条告警规则（`docker/monitoring/alerts.yml`）。
+- 可选只读副本 `DB_READ_URL`：看板、发单分析、排行榜走副本；不配置时零额外开销。
+- 备份恢复演练：`make verify-backup`（`scripts/verify_backup_restore.py`）把最近一次备份恢复到临时库并校验结构版本、表集合和资金表行数；CI 用真实镜像跑「迁移 → 备份 → 恢复校验」。
+- 管理员下载备份改为 60 秒一次性签名链接，浏览器原生流式下载。
+- 密钥轮换已端到端验证：`python -m scripts.reencrypt_sensitive_fields`。
+
+**测试与 CI**
+- CI 对所有分支推送运行；lint 门禁扩大到 pyflakes 全集。
+- 整套后端用例另以 Redis 模式运行（`TEST_SHARED_STATE=redis`，CI 矩阵 memory × redis）。
+- 后端测试矩阵、镜像冒烟、前端构建测试全部通过后才发布镜像。
+
+**压测（本机 4 核：2 个 worker + MySQL 8.4 + Redis，2000 名打手、300 张可抢单，wrk 100 并发）**
+| 场景 | 吞吐 | P99 |
+|---|---|---|
+| 大厅摘要，逐请求 SQL | 360 req/s | 446 ms |
+| 大厅摘要，2 秒共享快照 | 511 req/s（+42%） | 347 ms |
+| 轮询混合（摘要 + 未读数），快照关 / 开 | 463 / 541 req/s | 380 / 347 ms |
+
+压测时两个 worker 都在 ~91% CPU，MySQL 约 55%：瓶颈已转到 Python 进程，加 worker / 副本即可线性扩容（这正是 Redis 共享状态解决的问题）。脚本见 `scripts/loadtest/`。
+
+**代码结构**
+- `order_service.py`（4900 行）机械拆分为 `app/services/orders/` 下 7 个按领域的 mixin（发单、查询、接单、名额、结算、取消、管理操作），方法体逐字未改（79 个方法源码比对一致），`order_service.py` 保留为对外入口，原有导入全部有效。
+
+**仍需人工完成**
+- 生产服务器上运行 `./scripts/init-env.sh`、妥善备份 `.env`（丢失 DATA_ENCRYPTION_KEYS 将无法解密历史敏感数据）。
+- 配置告警推送渠道（Alertmanager 的邮件 / 企业微信 / 钉钉接收人，属于账号信息，无法代填）。
+- 恢复演练已内置为每周自动执行（`BACKUP_RESTORE_VERIFY_INTERVAL_HOURS`，失败会触发 BackgroundJobErrors 告警）；需要时也可手动 `make verify-backup`。
