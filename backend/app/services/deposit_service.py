@@ -276,7 +276,6 @@ def resolve_unsettled_settlement_due(
     ``order`` 缺省为 None 时按"订单未设置时效"处理，调用方应尽量传入。
     """
     existing_mode = claim.settlement_mode_snapshot
-    existing_hours = claim.settle_hours_snapshot
 
     if existing_mode in _SNAPSHOT_SETTLEMENT_MODES:
         # 已有快照：只允许"不延长"。先按当前档位/订单重算一个候选，

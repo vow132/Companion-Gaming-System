@@ -36,7 +36,7 @@ from app.core.request_timing import (
     measure_stage,
 )
 from app.models.notification import NotificationType
-from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
+from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderStatus
 from app.models.order_cancel_request import OrderCancelRequestStatus
 from app.models.user import User, UserRole
 from app.schemas.order import (
@@ -135,8 +135,8 @@ def _legacy_accept_captcha_order_id(request: Request) -> int | None:
     try:
         ref = urlsplit(referer)
         current = urlsplit(str(request.url))
-        ref_port = ref.port or (443 if ref.scheme == "https" else 80)
-        current_port = current.port or (443 if current.scheme == "https" else 80)
+        # 访问 .port 会校验端口格式，非法端口抛 ValueError
+        _ = (ref.port, current.port)
     except ValueError:
         return None
 

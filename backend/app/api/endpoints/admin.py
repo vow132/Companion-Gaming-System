@@ -16,7 +16,6 @@ from app.models.game import Game, GameCategory, GamePlatform
 from app.models.notification import NotificationType
 from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.user import BoosterApplicationStatus, User
-from app.models.wallet import Wallet
 from app.models.withdrawal import WithdrawalChannel, WithdrawalStatus
 from app.schemas.admin import (
     AdminOrderAssignRequest,
@@ -41,7 +40,6 @@ from app.schemas.wallet import (
     AdminWithdrawalListResponse,
     AdminWithdrawalResponse,
     WalletResponse,
-    WithdrawalListResponse,
     WithdrawalResponse,
 )
 from app.services.dashboard_service import get_dashboard_service

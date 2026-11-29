@@ -7,7 +7,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 
 # 前端保存其他字段时，用这个哨兵告诉后端「密钥不要改」。
 # 直接回传响应里的掩码字符串同样会被识别为保持原值（见 is_keep_sentinel）。

@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  # 所有分支的推送都跑检查（开发分支在合并前就能看到结果）；镜像只在 main 发布
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -53,10 +54,10 @@ jobs:
           cache-dependency-path: backend/requirements*.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
-      # 只拦截会直接导致运行时错误的问题：语法错误、未定义名称等。
-      # 全量 ruff 规则目前仍有大量历史风格问题，不作为阻断条件。
-      - name: Lint (critical errors)
-        run: python -m ruff check app scripts --select E9,F63,F7,F82
+      # pyflakes 全集（未定义名称、未使用导入/变量、重复定义等）+ 语法错误。
+      # 风格类规则仍不作为阻断条件。
+      - name: Lint (pyflakes)
+        run: python -m ruff check app scripts --select E9,F
       - name: Migrations upgrade to head
         run: python -m alembic upgrade head
       - name: Latest migration is reversible

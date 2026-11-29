@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, UploadFile, status
+from fastapi import APIRouter, Depends, File, UploadFile
 
 from app.api.deps import DatabaseSession, get_current_admin
 from app.api.endpoints.site import get_or_create_site_setting

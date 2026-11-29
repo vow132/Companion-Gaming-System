@@ -37,10 +37,8 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 
 from app.models.chat import ConversationParticipant, Message
 from app.models.order import Order, OrderClaim
-from app.models.order_after_sale import OrderAfterSale
 from app.models.signed_url_cache import SignedUrlCache
 from app.models.user import User, UserRole
-from app.models.withdrawal import WithdrawalRequest
 
 logger = logging.getLogger(__name__)
 
