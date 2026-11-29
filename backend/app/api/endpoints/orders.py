@@ -35,11 +35,12 @@ from app.core.request_timing import (
     measure_stage,
 )
 from app.models.notification import NotificationType
-from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderStatus
+from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
 from app.models.order_cancel_request import OrderCancelRequestStatus
 from app.models.user import User, UserRole
 from app.schemas.order import (
     AIAnalysisResponse,
+    ClaimReviewPreview,
     CreateOrderCancelRequest,
     DecideOrderCancelRequest,
     OrderCancelRequestItem,
@@ -71,7 +72,6 @@ from app.services.blacklist_service import (
     ACCEPT_BLOCKED_DETAIL,
     blacklisted_publisher_ids,
 )
-from app.services.credit_service import get_credit_service
 from app.services.order_attachments import lock_order_for_attachment, remove_unreferenced_attachment
 from app.services.file_service import save_image_bytes, validate_image_upload
 from app.services.order_service import (
@@ -1165,8 +1165,10 @@ async def get_order(
     response.accept_captcha_required = bool(setting.accept_captcha_enabled)
     detail = OrderDetailResponse(**response.model_dump())
     if current_user.id == order.user_id and order.status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED):
-        from app.services.after_sale_service import after_sale_max_amount
-        detail.after_sale_max_amount = await after_sale_max_amount(db, order)
+        from app.services.after_sale_service import after_sale_limits
+        limits = await after_sale_limits(db, order)
+        detail.after_sale_max_amount_by_booster = limits
+        detail.after_sale_max_amount = max(limits.values(), default=Decimal("0.00"))
     if (current_user.role == UserRole.BOOSTER and response.my_claim is not None
             and response.my_claim.status in (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
             and order.status in (OrderStatus.LOCKED, OrderStatus.DELIVERED, OrderStatus.PENDING)):
@@ -1221,6 +1223,25 @@ async def list_order_claims(
     return await sign_urls_in_payload(db, response, current_user)
 
 
+@router.get("/{order_id}/claims/{claim_id}/review-preview", response_model=ClaimReviewPreview)
+async def review_claim_preview(order_id: int, claim_id: int, current_user: CurrentUser, db: DatabaseSession):
+    from app.services.commission_service import booster_fee_rate
+    from app.services.wallet_service import calculate_order_income
+
+    order = await db.get(Order, order_id)
+    if order is None or (order.user_id != current_user.id and current_user.role != UserRole.ADMIN):
+        raise HTTPException(404, "订单不存在")
+    claim = await db.scalar(select(OrderClaim).where(OrderClaim.id == claim_id, OrderClaim.order_id == order_id))
+    if claim is None:
+        raise HTTPException(404, "名额不存在")
+    if claim.status != ClaimLifecycleStatus.DELIVERED or claim.approved_at is not None:
+        raise HTTPException(409, "该名额已不在待审核状态")
+    rate = await booster_fee_rate(db, order, claim.booster_id)
+    net = calculate_order_income(order, fee_rate=rate)
+    delay = (claim.settle_hours_snapshot or 0) if claim.settlement_mode_snapshot == "AFTER_APPROVAL" else 0
+    return ClaimReviewPreview(net_amount=net, fee_amount=order.price - net, delay_hours=max(0, delay))
+
+
 @router.put(
     "/{order_id}/claims/{claim_id}/review",
     response_model=OrderClaimItem,
@@ -1273,8 +1294,6 @@ async def review_order_claim(
         )
     else:
         settled = claim.get("status") == ClaimLifecycleStatus.SETTLED
-        if settled:
-            await get_credit_service(db).recalculate(claim["booster_id"])
         await notify_user(
             db, user_id=claim["booster_id"], type=NotificationType.ORDER_CONFIRMED,
             title="订单交付已通过", content="款项已结算" if settled else "已进入结算倒计时",
@@ -1517,8 +1536,6 @@ async def confirm_order(
 
     # Recalculate booster credit after order completion
     if order.booster_id:
-        credit_service = get_credit_service(db)
-        await credit_service.recalculate(order.booster_id)
         await notify_user(
             db,
             user_id=order.booster_id,
@@ -1809,6 +1826,24 @@ async def request_cancel_order(
         status_code=status.HTTP_409_CONFLICT,
         detail="取消流程已升级为双方同意/拒绝，请刷新页面后重新发起",
     )
+
+
+@router.post("/{order_id}/claims/{claim_id}/dispute", response_model=OrderClaimItem)
+async def open_claim_dispute(order_id: int, claim_id: int, current_user: CurrentUser,
+                             db: DatabaseSession, reason: str = Query(default="", max_length=500)):
+    service = get_order_service(db)
+    order, claim = await service.claim_dispute(order_id, claim_id, current_user, reason=reason)
+    await send_order_system_message(db, order.id, "该名额已申请平台介入", {
+        "event": "claim_disputed", "claim_id": claim.id, "reason": reason,
+    })
+    admins = await db.scalars(select(User.id).where(User.role == UserRole.ADMIN, User.is_active.is_(True)))
+    for recipient in set(admins.all()) | {order.user_id, claim.booster_id}:
+        if recipient != current_user.id:
+            await notify_user(db, user_id=recipient, type=NotificationType.ORDER_DISPUTED,
+                title="接单名额待平台介入", content=f"订单 #{order.id} 的名额 #{claim.id} 已申请平台介入",
+                link=f"/admin/dispatch/{order.id}" if recipient not in (order.user_id, claim.booster_id) else f"/orders/{order.id}",
+                ref_id=order.id)
+    return OrderClaimItem.model_validate(await service._claim_view_with_user(claim, order))
 
 
 @router.put(

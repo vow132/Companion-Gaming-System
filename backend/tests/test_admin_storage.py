@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,13 @@ from app.models.storage_migration import (
 )
 from app.services import storage_service, storage_migration
 from tests.conftest import _session_factory, auth_header
+
+@pytest.fixture(autouse=True)
+def block_real_cos(monkeypatch):
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("存储接口测试需要内存 COS 替身")
+    monkeypatch.setattr(storage_service, "_cos_client", unexpected)
+
 
 ADMIN_SETTINGS = "/admin/storage/settings"
 ADMIN_TEST = "/admin/storage/test"
@@ -124,9 +132,12 @@ async def test_get_settings_reports_not_configured_when_columns_are_null(
 
 
 async def test_put_with_keep_sentinel_preserves_encrypted_secret(
-    client: AsyncClient, admin_user: dict, db_session
+    client: AsyncClient, admin_user: dict, db_session, monkeypatch
 ):
     """``__KEEP__`` 不动已存密文：库里仍是密文，不是明文。"""
+    async def check_inventory(_old, _new):
+        return None
+    monkeypatch.setattr(storage_service, "verify_media_bucket_copy", check_inventory)
     original_cipher_id = encrypt_text(SECRET_ID)
     original_cipher_key = encrypt_text(SECRET_KEY)
     await _seed_setting(
@@ -388,6 +399,8 @@ async def test_cleanup_deletes_only_rows_verified_in_cos(
     missing = "orders/gone-from-cos.jpg"
     (tmp_path / existing).write_bytes(b"present")
     (tmp_path / missing).write_bytes(b"missing")
+    stale = "orders/stale.jpg"
+    (tmp_path / stale).write_bytes(b"source")
 
     await _seed_setting(
         db_session,
@@ -400,6 +413,7 @@ async def test_cleanup_deletes_only_rows_verified_in_cos(
     db_session.add_all(
         [
             StorageMigration(rel_path="orders/previous.jpg", status=STATUS_PURGED, size_bytes=7, attempts=1),
+            StorageMigration(rel_path=stale, status=STATUS_DONE, size_bytes=6, attempts=1),
             StorageMigration(
                 rel_path=existing,
                 status=STATUS_DONE,
@@ -420,17 +434,16 @@ async def test_cleanup_deletes_only_rows_verified_in_cos(
     exists_calls: list[str] = []
     delete_calls: list[str] = []
 
-    async def _exists(key, _db):
+    async def _content_digest(key, _config):
         exists_calls.append(key)
-        # 模拟 COS 侧对象已被外部删除：只允许删除仍存在的那个
-        return key == existing
+        return {existing: hashlib.sha256(b"present").hexdigest(), stale: hashlib.sha256(b"older!").hexdigest()}.get(key)
 
     async def _delete_local(key):
         # 替身按真实 delete_local 的行为删除本地文件（否则「已删除」断言无意义）
         delete_calls.append(key)
         (tmp_path / key).unlink(missing_ok=True)
 
-    monkeypatch.setattr(storage_service, "exists_for_config", _exists)
+    monkeypatch.setattr(storage_service, "content_sha256", _content_digest)
     monkeypatch.setattr(storage_service, "delete_local", _delete_local)
 
     response = await client.post(ADMIN_CLEANUP, headers=auth_header(admin_user))
@@ -445,14 +458,15 @@ async def test_cleanup_deletes_only_rows_verified_in_cos(
     assert delete_calls == [existing]
     # missing 的本地副本必须保留（COS 里已不存在）
     assert (tmp_path / missing).is_file()
+    assert (tmp_path / stale).read_bytes() == b"source"
     assert not (tmp_path / existing).is_file()
 
     status = await client.get(ADMIN_CLEANUP_STATUS, headers=auth_header(admin_user))
     body = status.json()
     assert body["running"] is False
     assert body["deleted"] == 1
-    assert body["failed"] == 1
-    assert body["remaining"] == 1
+    assert body["failed"] == 2
+    assert body["remaining"] == 2
 
 
 async def test_cleanup_is_refused_when_no_local_files_remain(
@@ -503,12 +517,12 @@ async def test_run_migration_marks_done_and_resumes_only_failed(
         if key == failing:
             raise RuntimeError("模拟上传失败：网络中断")
 
-    async def _exists(_key, _config):
-        return True
+    async def _digest(_key, _config):
+        return hashlib.sha256(b"x" * 10).hexdigest()
 
     monkeypatch.setattr(storage_service, "get_storage_config", _get_config)
     monkeypatch.setattr(storage_service, "save_bytes_for_config", _save)
-    monkeypatch.setattr(storage_service, "exists_for_config", _exists)
+    monkeypatch.setattr(storage_service, "content_sha256", _digest)
 
     await asyncio.wait_for(
         storage_migration.run_migration(_session_factory), timeout=30
@@ -628,7 +642,7 @@ async def test_migration_still_writes_cos_even_if_mode_switched_to_local(
         if cfg.mode != "COS":
             raise AssertionError("存在性校验必须针对 COS")
         # 只有真正被“上传”到 COS 的对象才算存在
-        return key in cos_objects
+        return hashlib.sha256(cos_objects[key]).hexdigest() if key in cos_objects else None
 
     async def _save_cos_real(data, key, content_type, cfg):
         assert cfg.mode == "COS"
@@ -637,7 +651,7 @@ async def test_migration_still_writes_cos_even_if_mode_switched_to_local(
 
     monkeypatch.setattr(storage_service, "get_storage_config", _get_config)
     monkeypatch.setattr(storage_service, "save_bytes_for_config", _save_cos_real)
-    monkeypatch.setattr(storage_service, "exists_for_config", _exists_cos)
+    monkeypatch.setattr(storage_service, "content_sha256", _exists_cos)
     # 旧签名必须绝对不被使用：一旦迁移走回跟随模式的路径就会写本地并误判 DONE
     monkeypatch.setattr(
         storage_service,
@@ -688,14 +702,14 @@ async def test_cleanup_marks_purged_so_rerun_migration_does_not_fail(
 
     deleted: list[str] = []
 
-    async def _exists(_key, _db):
-        return True
+    async def _digest(_key, _db):
+        return hashlib.sha256(b"x" * 10).hexdigest()
 
     async def _delete_local(key):
         deleted.append(key)
         (tmp_path / key).unlink()
 
-    monkeypatch.setattr(storage_service, "exists_for_config", _exists)
+    monkeypatch.setattr(storage_service, "content_sha256", _digest)
     monkeypatch.setattr(storage_service, "delete_local", _delete_local)
 
     await asyncio.wait_for(
@@ -727,3 +741,49 @@ async def test_cleanup_marks_purged_so_rerun_migration_does_not_fail(
     db_session.expire_all()
     rows = (await db_session.execute(select(StorageMigration))).scalars().all()
     assert rows[0].status == STATUS_PURGED
+
+
+async def test_bucket_change_verifies_purged_history(client, admin_user, db_session, monkeypatch):
+    await _seed_setting(db_session, storage_mode="LOCAL", cos_secret_id=encrypt_text(SECRET_ID),
+                        cos_secret_key=encrypt_text(SECRET_KEY), cos_bucket=BUCKET, cos_region=REGION)
+    expected = hashlib.sha256(b"verified").hexdigest()
+    db_session.add(StorageMigration(rel_path="orders/old.jpg", status=STATUS_PURGED, sha256=expected,
+                                    target_bucket=BUCKET, target_region=REGION, attempts=1))
+    await db_session.commit()
+    checked = []
+    async def inventory(old, new):
+        checked.append((old.bucket, new.bucket))
+    async def digest(key, config):
+        return remote_hash
+    monkeypatch.setattr(storage_service, "verify_media_bucket_copy", inventory)
+    monkeypatch.setattr(storage_service, "content_sha256", digest)
+    payload = {"storage_mode": "LOCAL", "cos_bucket": "replacement-1314124236", "cos_region": REGION}
+    remote_hash = hashlib.sha256(b"stale").hexdigest()
+    denied = await client.put(ADMIN_SETTINGS, json=payload, headers=auth_header(admin_user))
+    assert denied.status_code == 409
+    remote_hash = expected
+    changed = await client.put(ADMIN_SETTINGS, json=payload, headers=auth_header(admin_user))
+    assert changed.status_code == 200, changed.text
+    await db_session.commit()
+    entry = await db_session.scalar(select(StorageMigration))
+    assert entry.target_bucket == payload["cos_bucket"] and len(checked) == 2
+
+
+async def test_verify_media_copy_includes_direct_uploads(monkeypatch):
+    original = storage_service.StorageConfig(mode="COS", bucket="source", region=REGION)
+    target = storage_service.StorageConfig(mode="COS", bucket="dest", region=REGION)
+    remote_etag = "same"
+    checked = []
+    class Bucket:
+        def list_objects(self, **kwargs):
+            return {"Contents": [{"Key": "products/direct.jpg"}, {"Key": "db-backups/archive.gz"}],
+                    "IsTruncated": "false"}
+        def head_object(self, *, Bucket, Key):
+            checked.append((Bucket, Key))
+            return {"content-length": "10", "ETag": "same" if Bucket == "source" else remote_etag}
+    monkeypatch.setattr(storage_service, "_cos_client", lambda config: Bucket())
+    await storage_service.verify_media_bucket_copy(original, target)
+    assert checked == [("source", "products/direct.jpg"), ("dest", "products/direct.jpg")]
+    remote_etag = "different"
+    with pytest.raises(storage_service.StorageError, match="内容不一致"):
+        await storage_service.verify_media_bucket_copy(original, target)

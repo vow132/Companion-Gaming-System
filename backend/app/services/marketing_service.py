@@ -339,15 +339,19 @@ async def _subsidy_ledger(db: AsyncSession, order_id: int) -> tuple[Decimal, Dec
     return subsidy, reclaimed, gross
 
 
-async def reclaim_subsidy(db: AsyncSession, order: Order, *, release: Decimal) -> Decimal:
-    """托管退回 ``release`` 时，先按比例收回其中的平台补贴；返回收回金额。"""
+async def subsidy_reclaim_share(db: AsyncSession, order: Order, *, release: Decimal) -> Decimal:
+    """Calculate the coupon-funded part of an escrow release without changing the ledger."""
     if not order.coupon_id or _dec(order.coupon_discount) <= _ZERO:
         return _ZERO
     subsidy, reclaimed, gross = await _subsidy_ledger(db, order.id)
     remaining = subsidy - reclaimed
     if remaining <= _ZERO or gross <= _ZERO:
         return _ZERO
-    share = min((_dec(release) * subsidy / gross).quantize(_CENT, rounding=ROUND_HALF_UP), remaining, _dec(release))
+    return min((_dec(release) * subsidy / gross).quantize(_CENT, rounding=ROUND_HALF_UP), remaining, _dec(release))
+
+
+async def reclaim_subsidy(db: AsyncSession, order: Order, *, release: Decimal) -> Decimal:
+    share = await subsidy_reclaim_share(db, order, release=release)
     if share <= _ZERO:
         return _ZERO
     from app.services.wallet_service import get_wallet_service

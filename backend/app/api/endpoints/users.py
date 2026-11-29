@@ -22,6 +22,7 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 def _map_application_response(user: User) -> BoosterApplicationResponse:
     return BoosterApplicationResponse(
+        version=user.booster_application_version,
         user_id=user.id,
         username=user.username,
         email=user.email,
@@ -54,7 +55,9 @@ async def submit_booster_application(
     note: str | None = Form(default=None, max_length=500),
     proof_image: UploadFile = File(...),
 ) -> BoosterApplicationResponse:
-    if current_user.booster_application_status == BoosterApplicationStatus.APPROVED:
+    current_user = await db.scalar(select(User).where(User.id == current_user.id).with_for_update()
+        .execution_options(populate_existing=True))
+    if current_user.role == UserRole.BOOSTER or current_user.booster_application_status == BoosterApplicationStatus.APPROVED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="你的代练申请已通过",

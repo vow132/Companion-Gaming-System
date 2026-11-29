@@ -42,10 +42,10 @@ describe('售后弹窗双角色（viewerRole）', () => {
     expect(withdrawButton).toMatch(/@click="handleWithdraw"/)
     expect(modalSource).toMatch(/{{ withdrawing \? '撤回中\.\.\.' : confirmWithdraw \? '再点一次确认撤回' : '撤回售后' \}\}/)
     // 角色说明文案分流：打手侧讲扣划，老板侧讲提现限制
-    expect(modalSource).toMatch(/<template v-if="isBoosterView">\s*老板发起了售后/)
-    expect(modalSource).toMatch(/<template v-else>\s*订单 #\{\{ display\.order_id \}\} 的售后申请/)
+    expect(modalSource).toMatch(/本案扣款 ¥0.00/)
+    expect(modalSource).toMatch(/<template v-else>\s*订单 #\{\{ display\.order_id \}\} 的退款申请正在处理/)
     // 扣划说明：按实际到账净额扣给老板，平台承担已收服务费
-    expect(modalSource).toMatch(/同意退款将按你实际到账金额 \{\{ formatPrice\(boosterPayableAmount\) \}\} 扣划给老板并结案（平台已收服务费由平台承担，不会多扣）/)
+    expect(modalSource).toMatch(/确认后扣款 \{\{ formatPrice\(boosterPayableAmount\) \}\}，平台承担已收服务费/)
   })
 
   it('confirms acceptance in two steps before calling acceptAfterSale', async () => {
@@ -54,9 +54,9 @@ describe('售后弹窗双角色（viewerRole）', () => {
     expect(accept).toMatch(/if \(!confirmAccept\.value\)\s*\{\s*confirmAccept\.value = true\s*return/)
     expect(accept).toMatch(/await store\.acceptAfterSale\(props\.orderId, target\.id\)/)
     // 成功后通知父页并关闭，失败只留错误文案、不关弹窗
-    expect(accept).toMatch(/emit\('accepted'\)/)
+    expect(accept).toMatch(/emit\('accepted', \{ nonMonetary: Number\(target.amount\) === 0 \}\)/)
     expect(accept).toMatch(/emit\('update:modelValue', false\)/)
-    expect(accept).toMatch(/error\.value = result\.error \|\| '同意退款失败，请稍后重试'/)
+    expect(accept).toMatch(/error\.value = result\.error \|\| '处理售后失败，请稍后重试'/)
     // store 侧端点契约
     expect(storeSource).toMatch(/async function acceptAfterSale\(orderId, afterSaleId\)/)
     expect(storeSource).toMatch(/api\.post\(`\/orders\/\$\{orderId\}\/after-sales\/\$\{afterSaleId\}\/accept`\)/)
@@ -102,7 +102,7 @@ describe('订单详情打手侧售后入口', () => {
     // 静默刷新：非静默会把全局 loading 置真，与广播触发的静默刷新竞争后白屏
     const accepted = slice(detailSource, 'function onAfterSaleAccepted(', '\n}')
     expect(accepted).toMatch(/ordersStore\.fetchOrder\(orderId, \{ silent: true \}\)/)
-    expect(accepted).toMatch(/successMessage\.value = '已同意退款，款项已划给老板，售后结案'/)
+    expect(accepted).toMatch(/successMessage\.value = nonMonetary \? '服务诉求已处理，售后结案' : '已同意退款，款项已划给老板，售后结案'/)
   })
 })
 

@@ -972,6 +972,64 @@ async def exists_for_config(key: str, config: StorageConfig) -> bool:
     return await anyio.to_thread.run_sync(lambda: _local_path(normalized).is_file())
 
 
+async def content_sha256(key: str, config: StorageConfig) -> str | None:
+    import hashlib
+
+    opened = await open_stream_for_config(key, config)
+    if opened is None:
+        return None
+    chunks, _ = opened
+
+    def digest():
+        value = hashlib.sha256()
+        for chunk in chunks:
+            value.update(chunk)
+        return value.hexdigest()
+
+    return await anyio.to_thread.run_sync(digest)
+
+
+async def verify_media_bucket_copy(source: StorageConfig, target: StorageConfig) -> None:
+    """Check the old bucket's media inventory, including direct uploads without a migration row."""
+    from app.services.media_access import is_private_key, is_public_key
+
+    def fingerprint(headers):
+        metadata = {name.lower(): str(value) for name, value in headers.items()}
+        return metadata.get("content-length"), metadata.get("x-cos-hash-crc64ecma"), metadata.get("etag")
+
+    def verify():
+        old = _cos_client(source)
+        new = _cos_client(target)
+        marker = ""
+        while True:
+            page = old.list_objects(Bucket=source.bucket, Marker=marker, MaxKeys=1000)
+            entries = page.get("Contents") or []
+            for entry in entries:
+                key = entry["Key"]
+                if not (is_public_key(key) or is_private_key(key)):
+                    continue
+                # Equal content hashes are required even for multipart uploads
+                # whose ETags depend on the upload chunking scheme.
+                left = old.head_object(Bucket=source.bucket, Key=key)
+                try:
+                    right = new.head_object(Bucket=target.bucket, Key=key)
+                except Exception as exc:
+                    raise StorageError(f"目标桶中未能验证媒体 {key}") from exc
+                old_size, old_crc, old_etag = fingerprint(left)
+                new_size, new_crc, new_etag = fingerprint(right)
+                same_hash = old_crc == new_crc if old_crc and new_crc else bool(old_etag and old_etag == new_etag)
+                if old_size is None or old_size != new_size or not same_hash:
+                    raise StorageError(f"目标桶历史对象内容不一致：{key}")
+            if str(page.get("IsTruncated", "false")).lower() != "true":
+                return
+            next_marker = page.get("NextMarker") or (entries[-1]["Key"] if entries else "")
+            if not next_marker or next_marker == marker:
+                raise StorageError("原桶清单不完整，无法验证切换")
+            marker = next_marker
+
+    await anyio.to_thread.run_sync(verify)
+
+
 async def head_size_for_config(key: str, config: StorageConfig) -> int | None:
     """按显式配置读取对象字节数；对象不存在返回 None。
 

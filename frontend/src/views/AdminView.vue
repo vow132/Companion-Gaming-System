@@ -633,7 +633,7 @@ function openAfterSaleApproveModal(item) {
     afterSaleId: item.id,
     // amount = 弹窗内的裁定额（默认=申请金额，直接绑输入框，上方扣划文案随之联动）；
     // appliedAmount = 申请金额，只读，用于输入框 max / placeholder / 提交校验
-    amount: item.amount,
+    amount: Number(item.amount) === 0 ? '' : item.amount,
     appliedAmount: item.amount,
     reason: '',
     error: '',
@@ -1380,6 +1380,7 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
             <p class="text-lg font-semibold tabular-nums text-price">{{ orderPriceLabel(order) }}</p>
             <div class="flex flex-wrap items-center gap-2">
               <span class="tag tabular-nums">{{ orderClaimLabel(order) }}</span>
+              <span v-if="order.disputed_claim_count" class="tag !bg-warning-soft !text-warning">待裁决 {{ order.disputed_claim_count }} 笔</span>
               <span v-if="Number(order.pending_review_count) > 0" class="tag tabular-nums !bg-warning-soft !text-warning">待审核 {{ order.pending_review_count }}</span>
               <span v-if="Number(order.settled_count) > 0" class="tag tabular-nums !bg-success-soft !text-success">已通过 {{ order.settled_count }}</span>
             </div>
@@ -1518,7 +1519,7 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
             <div class="min-w-0 max-w-full space-y-2">
               <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-xl font-semibold text-ink-1">#{{ item.id }} {{ withdrawalApplicant(item) }}</h3>
-                <span :class="['tag', getWithdrawalStatusTagClass(item.status)]">{{ getWithdrawalStatusLabel(item.status) }}</span>
+                <span :class="['tag', getWithdrawalStatusTagClass(item.status)]">{{ item.in_transit_at && ['PENDING', 'APPROVED'].includes(item.status) ? '渠道代付在途' : getWithdrawalStatusLabel(item.status) }}</span>
               </div>
               <p class="text-sm text-ink-2">
                 {{ getChannelLabel(item.channel) }} · {{ item.account_name || '-' }} · {{ item.account_no || '-' }}
@@ -1891,12 +1892,15 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
               <textarea id="reject-reason" v-model="modal.reason" rows="3" class="input resize-none" placeholder="请填写驳回原因"></textarea>
             </div>
 
-            <div v-if="modal.type === 'after-sale-approve'" class="message-warning">
+            <div v-if="modal.type === 'after-sale-approve' && Number(modal.appliedAmount) === 0" class="message-info">
+              此案为非金钱售后，通过后记录处理结果，钱包金额不变。
+            </div>
+            <div v-else-if="modal.type === 'after-sale-approve'" class="message-warning">
               通过后老板将收到 {{ formatPrice(modal.amount) }}；平台已收取的订单服务费由平台承担，打手只按实际到账金额扣划。
             </div>
 
             <!-- 裁定额：默认=申请金额（不改即全额扣划），不得超过申请金额 -->
-            <div v-if="modal.type === 'after-sale-approve'">
+            <div v-if="modal.type === 'after-sale-approve' && Number(modal.appliedAmount) > 0">
               <label class="label" for="after-sale-approve-amount">裁定额（默认按申请金额）</label>
               <input
                 id="after-sale-approve-amount"
@@ -2017,9 +2021,10 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
             <p v-else class="mt-2 text-sm text-ink-3">未上传二维码</p>
           </div>
 
+          <p v-if="withdrawalDetail.in_transit_at && ['PENDING', 'APPROVED'].includes(withdrawalDetail.status)" class="mt-4 text-warning">渠道代付在途。请在批次 #{{ withdrawalDetail.payout_batch_id }} 导入回执后核销。</p>
           <div class="mt-6 flex flex-wrap justify-end gap-3">
             <button
-              v-if="withdrawalDetail.status === 'PENDING'"
+              v-if="withdrawalDetail.status === 'PENDING' && !withdrawalDetail.in_transit_at"
               type="button"
               class="btn-primary !px-5 !py-2"
               :disabled="submittingKey === `withdrawal-${withdrawalDetail.id}`"
@@ -2028,7 +2033,7 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
               {{ submittingKey === `withdrawal-${withdrawalDetail.id}` ? '提交中...' : '通过' }}
             </button>
             <button
-              v-if="withdrawalDetail.status === 'PENDING'"
+              v-if="withdrawalDetail.status === 'PENDING' && !withdrawalDetail.in_transit_at"
               type="button"
               class="btn-secondary !px-5 !py-2"
               @click="openRejectModal(withdrawalDetail)"
@@ -2036,7 +2041,7 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
               驳回
             </button>
             <button
-              v-if="withdrawalDetail.status === 'APPROVED'"
+              v-if="withdrawalDetail.status === 'APPROVED' && !withdrawalDetail.in_transit_at"
               type="button"
               class="btn-primary !px-5 !py-2"
               @click="openMarkPaidModal(withdrawalDetail)"

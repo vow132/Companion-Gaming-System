@@ -8,6 +8,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { useAuthStore } from './stores/auth'
+import { privateStoreIsolation } from './utils/privateSession'
 import { startTokenSharing, isNewerRefresh } from './utils/tokenStorage'
 
 // 老板端设计层（.bx 作用域）与展示字体（本地打包，不依赖 Google Fonts）。
@@ -28,7 +29,7 @@ if ('serviceWorker' in navigator) {
 const app = createApp(App)
 
 // Install Pinia
-const pinia = createPinia()
+const pinia = createPinia().use(privateStoreIsolation)
 app.use(pinia)
 const auth = useAuthStore(pinia)
 startTokenSharing(({ access, refresh }) => {

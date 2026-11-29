@@ -9,7 +9,8 @@ from app.api.notification_utils import notify_user
 from app.api.order_events import broadcast_order_state_changed
 from app.models.notification import NotificationType
 from app.models.user import User
-from app.schemas.order import OrderResponse
+from app.api.chat_utils import send_order_system_message
+from app.schemas.order import ClaimDisputeResolution, OrderClaimItem, OrderResponse
 from app.services.order_service import get_order_service
 
 admin_order_dispute_router = APIRouter(prefix="/admin", tags=["admin"])
@@ -59,3 +60,21 @@ async def cancel_order_dispute(
     )
 
     return OrderResponse.model_validate(order)
+
+@admin_order_dispute_router.post("/orders/{order_id}/claims/{claim_id}/resolve-dispute", response_model=OrderClaimItem)
+async def resolve_claim_dispute(order_id: int, claim_id: int, payload: ClaimDisputeResolution,
+                                db: DatabaseSession, current_admin: Annotated[User, Depends(get_current_admin)]):
+    service = get_order_service(db)
+    order, claim = await service.claim_dispute(order_id, claim_id, current_admin,
+        reason=payload.reason, resolution=payload.action)
+    await send_order_system_message(db, order.id, "平台已处理此名额的争议", {
+        "event": "claim_dispute_resolved", "claim_id": claim.id,
+        "action": payload.action, "reason": payload.reason,
+    })
+    for uid in {order.user_id, claim.booster_id} - {current_admin.id}:
+        await notify_user(db, user_id=uid, type=NotificationType.ORDER_DISPUTED, title="名额争议已处理",
+            content=f"订单 #{order.id} 名额 #{claim.id} 的处理结果：{payload.reason}",
+            link=f"/orders/{order.id}", ref_id=order.id)
+    await broadcast_order_state_changed(order_id=order.id, status=order.status,
+        claim_status=order.claim_status, claimed_count=order.claimed_count)
+    return OrderClaimItem.model_validate(await service._claim_view_with_user(claim, order))

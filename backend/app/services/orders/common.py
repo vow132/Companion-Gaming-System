@@ -201,32 +201,27 @@ def build_public_hall_scope(user: User):
     )
 
 
-def _product_hall_scope(user: User):
-    """平台商品订单只对「勾选了该商品且等级满足规格」的打手可抢。
+def purchased_level(legacy_level):
+    # A snapshot can explicitly allow all levels. Only missing keys fall back.
+    return case(
+        (func.json_contains_path(Order.sku_snapshot, "one", "$.required_level") == 1,
+         func.json_unquote(func.json_extract(Order.sku_snapshot, "$.required_level"))),
+        else_=func.coalesce(legacy_level, BoosterLevel.NORMAL.value),
+    )
 
-    自定义发单 / 服务卡订单（product_id 为空）不受影响；指定给本人的商品单
-    在下单时已校验过资格，这里同样放行。管理员浏览大厅不做此限制。
-    """
+
+def _product_hall_scope(user: User):
     if user.role == UserRole.ADMIN:
         return true()
-    eligible = exists(
-        select(BoosterProduct.id).where(
-            BoosterProduct.booster_id == user.id,
-            BoosterProduct.product_id == Order.product_id,
-        )
-    )
+    offers_product = exists(select(BoosterProduct.id).where(
+        BoosterProduct.booster_id == user.id, BoosterProduct.product_id == Order.product_id,
+    ))
+    eligible = offers_product | (Order.designated_booster_id == user.id)
     if (user.booster_level or BoosterLevel.NORMAL.value) != BoosterLevel.ACE.value:
-        eligible = eligible & ~exists(
-            select(ProductSku.id).where(
-                ProductSku.id == Order.sku_id,
-                ProductSku.required_level == BoosterLevel.ACE.value,
-            )
-        )
-    return (
-        Order.product_id.is_(None)
-        | (Order.designated_booster_id == user.id)
-        | eligible
-    )
+        legacy_level = select(ProductSku.required_level).where(ProductSku.id == Order.sku_id).scalar_subquery()
+        eligible = eligible & (purchased_level(legacy_level) != BoosterLevel.ACE.value)
+    return Order.product_id.is_(None) | eligible
+
 
 __all__ = [
     'logging',
@@ -314,4 +309,5 @@ __all__ = [
     'build_hall_visibility_scope',
     'build_public_hall_scope',
     '_product_hall_scope',
+    'purchased_level',
 ]

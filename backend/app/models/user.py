@@ -182,6 +182,7 @@ class User(Base):
     )
 
     # Booster application workflow
+    booster_application_version: Mapped[int] = mapped_column(default=0, server_default="0")
     booster_application_status: Mapped[BoosterApplicationStatus] = mapped_column(
         Enum(
             BoosterApplicationStatus,

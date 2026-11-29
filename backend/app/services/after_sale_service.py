@@ -1,7 +1,7 @@
 """售后申请业务逻辑。
 
 老板（订单发布者）可对「已完成」订单发起售后：文字原因 + 凭证图片 +
-金额（≤订单派单价）。售后单 PENDING 期间该单打手禁止提现；
+金额（≤订单派单价）。售后单 PENDING 期间为待退的打手净额保留余额；
 管理后台审阅并通过/驳回/关闭，通过时的扣款划转由 ``settle_approved_funds``
 承接（打手「可用余额 → 保证金」→ 老板可用余额 + 双边流水，可按管理员裁定的
 实扣额划转）；PENDING 期间老板也可主动撤回（``withdraw_after_sale``，
@@ -18,8 +18,7 @@ reviewed_by 留空、后台靠 decision_reason 识别）。
 平台承担服务费（2026-11-02）：结单时平台已按费率收取服务费，打手实际入账
 只有净额。售后结案时，退款中对应服务费的部分由平台承担（``platform_income``
 记负向 ``AFTERSALE_FEE_REFUND``），老板仍收到完整售后金额，打手只退实际
-拿到的净额；余额校验与扣款也只针对打手应承担的净额部分。没有订单结算
-入账（取消单/未结算）时平台不承担，保持原有全额从打手扣的口径。
+拿到的净额；余额校验与扣款也只针对打手应承担的净额部分。取消单仅允许退回已结算且尚未返还的实付本金。
 
 与 ``deposit_service`` 同为模块级函数风格：本模块只做规则判定与编排，
 资金划转调用 ``wallet_service`` 的行锁 + 流水原语（``_lock_wallet`` /
@@ -33,7 +32,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -188,7 +187,18 @@ async def _attach_booster_payable_amount(
     打手侧「同意退款」按钮必须显示扣除平台承担服务费后的净额，而不是
     老板申请的毛额；实际扣款逻辑仍由 settle_approved_funds 统一计算。
     """
+    resolved = [(item["order_id"], item["booster_id"]) for item in items
+                if item.get("status") == AfterSaleStatus.APPROVED and item["amount"] > 0]
+    credited = {}
+    if resolved:
+        ledger = await db.execute(select(WalletTransaction.order_id, WalletTransaction.booster_id, WalletTransaction.amount)
+                                  .where(WalletTransaction.type == WalletTransactionType.AFTERSALE_REFUND,
+                                         tuple_(WalletTransaction.order_id, WalletTransaction.booster_id).in_(resolved)))
+        credited = {(order_id, booster_id): amount for order_id, booster_id, amount in ledger}
     for item in items:
+        if item.get("status") == AfterSaleStatus.APPROVED:
+            item["refunded_amount"] = (credited.get((item["order_id"], item["booster_id"]))
+                                      if item["amount"] > 0 else _ZERO)
         if item.get("status") != AfterSaleStatus.PENDING:
             continue
         after_sale = after_sales.get(item["id"])
@@ -423,15 +433,35 @@ async def _notify_after_sale_withdrawn(
         )
 
 
-async def after_sale_max_amount(db: AsyncSession, order: Order) -> Decimal:
+async def after_sale_limits(db: AsyncSession, order: Order) -> dict[int, Decimal]:
+    """Split unreturned principal in whole cents across the settled slots."""
+    claims = (await db.execute(select(OrderClaim.booster_id, OrderClaim.status)
+        .where(OrderClaim.order_id == order.id).order_by(OrderClaim.id))).all()
+    eligible = [uid for uid, state in claims if state == ClaimLifecycleStatus.SETTLED]
+    limits = {uid: _ZERO for uid, _ in claims}
+    if not claims and order.booster_id:
+        limits[order.booster_id] = _ZERO
+        if order.status == OrderStatus.COMPLETED:
+            eligible = [order.booster_id]
+    if not eligible:
+        return limits
+    types = WalletTransactionType
+    rows = (await db.execute(select(WalletTransaction.type, func.sum(WalletTransaction.amount))
+        .where(WalletTransaction.order_id == order.id, WalletTransaction.type.in_(
+            (types.ESCROW_HOLD, types.ESCROW_RELEASE, types.COUPON_SUBSIDY)))
+        .group_by(WalletTransaction.type))).all()
+    totals = dict(rows)
     price = _to_decimal(order.price)
-    discount = _to_decimal(order.coupon_discount or 0)
-    if discount <= _ZERO:
-        return price
-    from app.services.marketing_service import _subsidy_ledger
-    _, _, gross = await _subsidy_ledger(db, order.id)
-    slots = max(int(gross / price), 1) if gross and price else max(int(order.max_claims or 1), 1)
-    return max(price - (discount / slots).quantize(_CENT, rounding=ROUND_HALF_UP), _ZERO)
+    if types.ESCROW_HOLD in totals or types.COUPON_SUBSIDY in totals:
+        principal = -totals.get(types.ESCROW_HOLD, _ZERO) - totals.get(types.ESCROW_RELEASE, _ZERO)
+    else:
+        # Historical and platform-funded settlements have no publisher escrow.
+        principal = price * len(eligible) - _to_decimal(order.coupon_discount)
+    cents = int(100 * max(_ZERO, min(principal, price * len(eligible))))
+    base, remainder = divmod(cents, len(eligible))
+    for index, uid in enumerate(eligible):
+        limits[uid] = _CENT * (base + int(index < remainder))
+    return limits
 
 
 async def create_after_sale(
@@ -471,6 +501,11 @@ async def create_after_sale(
     if booster_id not in eligible:
         raise HTTPException(400, "请选择此订单对应名额的接单打手" if eligible else "该订单没有接单打手可以处理该笔售后")
     await db.execute(select(User.id).where(User.id == booster_id).with_for_update())
+    # Serialize the new reserve with withdrawals and other voluntary spending.
+    from app.services.wallet_service import get_wallet_service
+    wallets = get_wallet_service(db)
+    wallet = await wallets.get_or_create_wallet(booster_id)
+    await wallets._lock_wallet(wallet.id)
 
     reason_text = (reason or "").strip()
     if len(reason_text) < 5:
@@ -491,7 +526,7 @@ async def create_after_sale(
         )
     # 用了优惠券的订单：老板实际只付了「派单价 - 本名额分摊的优惠」，平台补贴
     # 的部分不能经售后退成老板可提现的现金（多名额订单按名额平均分摊优惠）。
-    paid_cap = await after_sale_max_amount(db, order)
+    paid_cap = (await after_sale_limits(db, order)).get(booster_id, _ZERO)
     if amount_value > paid_cap:
         raise HTTPException(400, f"售后金额不能超过实付 ¥{paid_cap}（平台优惠券补贴不退）")
     image_urls = _normalize_images(images, user_id=requester.id)
@@ -520,6 +555,7 @@ async def create_after_sale(
             OrderAfterSale.order_id == order.id,
             OrderAfterSale.booster_id == booster_id,
             OrderAfterSale.status == AfterSaleStatus.APPROVED,
+            OrderAfterSale.amount > 0,
         )
         .limit(1)
     )
@@ -739,7 +775,7 @@ async def review_after_sale(
             if amount is not None
             else requested
         )
-        if settled_amount <= _ZERO or settled_amount > requested:
+        if settled_amount < _ZERO or (requested > _ZERO and settled_amount == _ZERO) or settled_amount > requested:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="裁定扣款金额不能超过售后申请金额",
@@ -757,6 +793,7 @@ async def review_after_sale(
                 OrderAfterSale.order_id == after_sale.order_id,
                 OrderAfterSale.booster_id == after_sale.booster_id,
                 OrderAfterSale.status == AfterSaleStatus.APPROVED,
+                OrderAfterSale.amount > 0,
                 OrderAfterSale.id != after_sale.id,
             )
             .limit(1)
@@ -947,8 +984,13 @@ async def settle_approved_funds(
             from_available=_ZERO, from_deposit=_ZERO, from_platform=_ZERO
         )
 
+    # Recheck pending requests created before the principal cap was introduced.
+    order = await db.get(Order, after_sale.order_id)
+    cap = (await after_sale_limits(db, order)).get(after_sale.booster_id, _ZERO) if order else _ZERO
+    if required > cap:
+        raise HTTPException(400, f"可退本金为 ¥{cap}，请按已支付且未退回的金额处理")
     # 平台承担额以该订单+打手的实际 ORDER_INCOME 为基准；没有结算入账
-    # （取消单/未结算）时返回 0，保持原有全额从打手扣的行为。
+    # 时不分摊服务费，本金由上面的上限单独校验。
     platform_share, platform_rate = await _platform_fee_share(
         db, after_sale=after_sale, required=required
     )
@@ -1180,6 +1222,7 @@ async def accept_after_sale_as_booster(
             OrderAfterSale.order_id == after_sale.order_id,
             OrderAfterSale.booster_id == after_sale.booster_id,
             OrderAfterSale.status == AfterSaleStatus.APPROVED,
+            OrderAfterSale.amount > 0,
             OrderAfterSale.id != after_sale.id,
         )
         .limit(1)
@@ -1222,6 +1265,23 @@ async def accept_after_sale_as_booster(
     return after_sale
 
 
+async def pending_refund_reserve(db: AsyncSession, booster_id: int) -> Decimal:
+    rows = (await db.scalars(select(OrderAfterSale).where(
+        OrderAfterSale.booster_id == booster_id, OrderAfterSale.status == AfterSaleStatus.PENDING,
+        OrderAfterSale.amount > 0,
+    ))).all()
+    total = _ZERO
+    for case in rows:
+        order = await db.get(Order, case.order_id)
+        if order is None:
+            continue
+        cap = (await after_sale_limits(db, order)).get(booster_id, _ZERO)
+        amount = min(_to_decimal(case.amount), cap)
+        share, _ = await _platform_fee_share(db, after_sale=case, required=amount)
+        total += max(_ZERO, amount - share)
+    return total
+
+
 async def has_pending_after_sale_for_booster(db: AsyncSession, booster_id: int) -> bool:
     """该打手是否仍有待处理售后（PENDING）：命中即禁止提现。"""
     result = await db.execute(
@@ -1236,7 +1296,7 @@ async def has_pending_after_sale_for_booster(db: AsyncSession, booster_id: int) 
 
 
 __all__ = [
-    "after_sale_max_amount",
+    "after_sale_limits",
     "accept_after_sale_as_booster",
     "admin_list_after_sales",
     "create_after_sale",

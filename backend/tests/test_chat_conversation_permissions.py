@@ -322,6 +322,11 @@ async def test_owner_preconsult_a_then_b_accepts_keeps_a_conversation(
 
     # 老板与 B 建联：service 不能把 order.booster_id 误当成 A 会话的对方，
     # 也不能因同订单已有 A 会话而拒绝/复用。
+    from datetime import datetime, timedelta, timezone
+    from app.models.order import Order
+    order_row = await db_session.get(Order, order["id"])
+    order_row.deadline = datetime.now(timezone.utc) - timedelta(minutes=1)
+    await db_session.commit()
     b_conversation = await _open_conversation(
         client,
         publisher,
@@ -368,6 +373,15 @@ async def test_owner_preconsult_a_then_b_accepts_keeps_a_conversation(
     )
     assert b_view.status_code == 200, b_view.text
     assert b_view.json()["counterpart"]["id"] == publisher["user"]["id"]
+
+    claim_id = accepted.json()["my_claim"]["id"]
+    case = await client.post(f"/orders/{order['id']}/cancel-requests", headers=auth_header(booster_b),
+        json={"claim_id":claim_id, "reason":"新的履约时间未协调", "compensation_amount":"0"})
+    assert case.status_code in (200, 201), case.text
+    for viewer, conversation_id, expected in ((booster_a, a_conversation_id, False), (booster_b, b_conversation_id, True)):
+        history = await client.get(f"/chat/conversations/{conversation_id}/messages", headers=auth_header(viewer))
+        assert history.status_code == 200, history.text
+        assert any((m.get("meta_json") or {}).get("event") == "order_cancel_requested" for m in history.json()) is expected
 
     assert await _conversation_count(db_session, order["id"]) == 2
 

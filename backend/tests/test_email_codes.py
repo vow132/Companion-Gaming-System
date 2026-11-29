@@ -124,7 +124,7 @@ async def test_codes_are_off_until_smtp_is_tested(client, admin_user, mailbox):
     assert "smtp_host" not in public and "smtp_password" not in public
 
 
-async def test_password_is_kept_encrypted_and_changes_reset_verification(
+async def test_smtp_rotation_keeps_verification_active(
     client, admin_user, mailbox, db_session
 ):
     await _enable_smtp(client, admin_user, mailbox)
@@ -142,18 +142,27 @@ async def test_password_is_kept_encrypted_and_changes_reset_verification(
     assert keep.json()["register_email_code_required"] is False
     assert keep.json()["login_email_code_required"] is True
 
-    # 改服务器：验证状态清空，登录验证码暂停生效
+    # 候选服务器不可用时原连接和验证策略继续生效。
+    mailbox.fail_with = "SMTP 连接失败"
+    failed = await client.put("/admin/mail/settings", json={**SMTP_PAYLOAD, "smtp_host": "smtp.other.com"},
+                              headers=auth_header(admin_user))
+    assert failed.status_code == 400
+    active = (await client.get("/admin/mail/settings", headers=auth_header(admin_user))).json()
+    assert active["smtp_host"] == SMTP_PAYLOAD["smtp_host"]
+    assert active["login_email_code_required"] is True
+    mailbox.fail_with = None
+    # 新服务器测试成功才切换。
     moved = await client.put(
         "/admin/mail/settings",
-        json={**SMTP_PAYLOAD, "smtp_password": None, "smtp_host": "smtp.other.com"},
+        json={**SMTP_PAYLOAD, "smtp_password": "new-app-secret", "smtp_host": "smtp.other.com"},
         headers=auth_header(admin_user),
     )
-    assert moved.json()["smtp_verified_at"] is None
-    assert moved.json()["login_email_code_required"] is False
+    assert moved.json()["smtp_verified_at"] is not None
+    assert moved.json()["login_email_code_required"] is True
     login = await client.post(
         "/auth/login", json={"email": admin_user["user"]["email"], "password": "AdminPass123"}
     )
-    assert "access_token" in login.json()
+    assert "challenge_token" in login.json()
 
 
 async def test_failed_test_mail_does_not_enable_codes(client, admin_user, mailbox):

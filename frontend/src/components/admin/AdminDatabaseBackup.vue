@@ -279,7 +279,7 @@ onUnmounted(() => {
       <div class="min-w-0">
         <h3 class="text-xl font-semibold text-ink-1">数据库容灾备份</h3>
         <p class="mt-2 text-sm leading-6 text-ink-2">
-          把数据库定期备份到腾讯云 COS 的独立目录；备份包含用户 / 订单 / 钱包 / 聊天等业务数据，
+          把数据库定期备份到腾讯云 COS 的独立私有桶；备份包含用户 / 订单 / 钱包 / 聊天等业务数据，
           默认不含通知历史（通知是临时数据且占库最大）。备份固定写入 COS（与图片当前存储方式无关），
           不含 COS 里的图片对象。
         </p>
@@ -317,10 +317,10 @@ onUnmounted(() => {
           <span class="tag" :class="cosConfigured ? '!bg-success-soft !text-success' : '!bg-danger-soft !text-danger'">
             {{ cosConfigured ? '已配置' : '未配置' }}
           </span>
-          <span class="text-xs text-ink-3">{{ storageModeLabel }}</span>
+          <span class="text-xs text-ink-3">{{ storageModeLabel }}（图片）</span>
         </p>
         <p v-if="!cosConfigured" class="mt-2 text-xs leading-5 text-danger">
-          请先在对象存储中配置腾讯云 COS 后再启用备份
+          请在部署环境配置独立私有桶 BACKUP_COS_BUCKET、BACKUP_COS_REGION、BACKUP_COS_SECRET_ID、BACKUP_COS_SECRET_KEY，再重建后端容器。
         </p>
       </div>
 
@@ -447,7 +447,7 @@ onUnmounted(() => {
         <p>3. 在目标 MySQL 导入：<code>mysql -h &lt;主机&gt; -u &lt;用户&gt; &lt;库名&gt; &lt; backup.sql</code></p>
         <p>4. 启动后端；若备份版本落后，启动入口会自动执行 alembic upgrade head。</p>
         <p>5. 验证登录、订单、钱包与聊天数据。默认备份不含通知历史数据，恢复后通知表为空。</p>
-        <p>6. 若换到新服务器且 SECRET_KEY 与备份时不同，后台加密保存的 COS/支付等密钥需要重新填写。</p>
+        <p>6. 恢复前保存原环境中的 DATA_ENCRYPTION_KEYS 及原有密钥顺序，以便解密历史业务数据。保留独立备份桶的读取权限；历史媒体桶中的备份还需保留原桶与读取凭据。</p>
       </div>
     </details>
 

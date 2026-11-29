@@ -26,6 +26,7 @@ from app.schemas.product import (
     ProductListResponse,
     ProductOrderCreate,
 )
+from app.services.checkout_service import reserve_checkout
 from app.services.chat_service import get_chat_service
 from app.services.product_service import ProductSort, get_product_service
 from app.services.url_signing import sign_urls_in_payload
@@ -105,9 +106,14 @@ async def order_product(
     db: DatabaseSession,
     request: Request,
 ) -> OrderResponse:
+    intent, existing = await reserve_checkout(db, current_user.id, "product", product_id, payload)
+    if existing is not None:
+        return await sign_urls_in_payload(db, OrderResponse.model_validate(existing), current_user)
     service = get_product_service(db)
     product = await service.get_product(product_id)
     order = await service.create_product_order(product, payload, current_user)
+    if intent is not None:
+        intent.order_id = order.id
 
     if order.designated_booster_id is not None:
         await get_chat_service(db).create_or_get_conversation(

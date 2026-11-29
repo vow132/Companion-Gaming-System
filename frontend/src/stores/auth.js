@@ -10,6 +10,7 @@ import { clearCheckoutDraft } from '@/utils/checkoutDraft'
 import { clearSignedUrlCache } from '@/utils/signedImage'
 import { unsubscribeFromPush } from '@/services/push'
 import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
+import { clearPrivateSession } from '@/utils/privateSession'
 import { beginSessionRotation, resetSessionRotation } from '@/utils/sessionRotation'
 import {
   borrowSessionTokens,
@@ -157,7 +158,7 @@ export const useAuthStore = defineStore('auth', () => {
     const previousUserId = user.value?.id ?? null
     const nextUserId = userData?.id ?? null
     if (previousUserId !== nextUserId && (previousUserId !== null || nextUserId !== null)) {
-      if (previousUserId !== null) { clearSignedUrlCache(); clearCheckoutDraft() }
+      if (previousUserId !== null) { clearPrivateSession(); clearSignedUrlCache(); clearCheckoutDraft() }
       sessionGeneration.value += 1
     }
     user.value = userData
@@ -412,6 +413,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function logout(reason = null) {
+    clearPrivateSession()
     clearSignedUrlCache()
     clearCheckoutDraft()
     const normalizedReason = normalizeLogoutReason(reason)

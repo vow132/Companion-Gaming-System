@@ -127,6 +127,13 @@ async def get_max_devices(db) -> int:
     return _max_devices_from_setting(setting)
 
 
+async def _remove_push_subscriptions(db, sids: list[str]) -> None:
+    if sids:
+        from sqlalchemy import delete
+        from app.models.push_subscription import PushSubscription
+        await db.execute(delete(PushSubscription).where(PushSubscription.session_sid.in_(sids)))
+
+
 async def start_session(
     db,
     user: User,
@@ -185,6 +192,7 @@ async def start_session(
     if session is not None:
         # 同一浏览器重复登录：复用行、换新 sid（旧令牌立即失效），
         # 登录时间刷新为最新，不额外占用设备名额。
+        await _remove_push_subscriptions(db, [session.sid])
         session.sid = sid
         session.refresh_generation = 0
         session.created_at = now
@@ -237,6 +245,7 @@ async def start_session(
             revoked_sids.append(victim.sid)
             excess -= 1
 
+    await _remove_push_subscriptions(db, revoked_sids)
     return session, revoked_sids
 
 
@@ -270,6 +279,7 @@ async def revoke_session(db, sid: str | None, reason: str = "logout") -> bool:
         return False
     row.revoked_at = _now()
     row.revoked_reason = reason[:32]
+    await _remove_push_subscriptions(db, [row.sid])
     await db.flush()
     return True
 
@@ -296,6 +306,7 @@ async def revoke_others(
         row.revoked_at = now
         row.revoked_reason = reason[:32]
         revoked.append(row.sid)
+    await _remove_push_subscriptions(db, revoked)
     await db.flush()
     return revoked
 
@@ -322,6 +333,7 @@ async def revoke_all(db, user_id: int, reason: str = "session_invalidated") -> l
         row.revoked_at = now
         row.revoked_reason = reason[:32]
         revoked.append(row.sid)
+    await _remove_push_subscriptions(db, revoked)
     await db.flush()
     return revoked
 

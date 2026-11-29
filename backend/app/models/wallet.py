@@ -68,6 +68,8 @@ class WalletTransactionType(str, PyEnum):
     # 只减冻结），保证补贴永远不会变成老板可提现的余额。
     COUPON_SUBSIDY = "COUPON_SUBSIDY"
     COUPON_SUBSIDY_REVERSAL = "COUPON_SUBSIDY_REVERSAL"
+    ADMIN_DEPOSIT_IN = "ADMIN_DEPOSIT_IN"
+    ADMIN_DEPOSIT_OUT = "ADMIN_DEPOSIT_OUT"
 
 
 class Wallet(Base):

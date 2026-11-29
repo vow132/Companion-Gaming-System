@@ -36,8 +36,28 @@ const level = ref(route.query.level || '')
 const categoryId = ref(route.query.category ? Number(route.query.category) : null)
 const q = ref(route.query.q || '')
 
+const listError = ref('')
+const categoryError = ref(false)
+const moreBusy = ref(false)
+let request = 0
+
+async function loadCategories() {
+  categoryError.value = false
+  try { categories.value = await bossApi.categories() }
+  catch { categoryError.value = true }
+}
+
 async function load(reset = true) {
-  if (reset) page.value = 1
+  if (!reset && (moreBusy.value || loading.value || page.value >= pages.value)) return
+  const seq = ++request
+  const next = reset ? 1 : page.value + 1
+  if (reset) {
+    boosters.value = []
+    total.value = 0
+    pages.value = 1
+  }
+  listError.value = ''
+  moreBusy.value = !reset
   loading.value = reset
   try {
     const data = await bossApi.boosters({
@@ -46,14 +66,18 @@ async function load(reset = true) {
       category_id: categoryId.value,
       product_id: route.query.product,
       q: q.value.trim(),
-      page: page.value,
+      page: next,
       page_size: 12,
     })
+    if (seq !== request) return
+    page.value = next
     boosters.value = reset ? data.items : [...boosters.value, ...data.items]
     total.value = data.total
     pages.value = data.pages
+  } catch {
+    if (seq === request) listError.value = '列表加载失败'
   } finally {
-    loading.value = false
+    if (seq === request) { loading.value = false; moreBusy.value = false }
   }
 }
 
@@ -71,12 +95,11 @@ watch([status, level, categoryId], () => {
 })
 
 function more() {
-  page.value += 1
   load(false)
 }
 
 onMounted(async () => {
-  categories.value = await bossApi.categories()
+  loadCategories()
   load(true)
 })
 </script>
@@ -92,6 +115,8 @@ onMounted(async () => {
         <p class="text-sm bx-muted bx-num">{{ total }} 位达人</p>
       </header>
 
+      <p v-if="categoryError" role="status" class="my-3 text-sm bx-muted">分类加载失败 <button type="button" class="underline" @click="loadCategories">重试</button></p>
+      <p v-if="listError" role="alert" class="my-3 text-sm bx-muted">{{ listError }} <button type="button" class="underline" @click="load(!boosters.length)">重试</button></p>
       <form class="search md:mt-8" role="search" @submit.prevent="load(true)">
         <BxIcon name="search" :size="18" class="bx-faint" />
         <input v-model="q" type="search" class="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜索陪玩昵称 / ID" aria-label="搜索达人" />
@@ -139,10 +164,10 @@ onMounted(async () => {
           <BoosterCard v-for="booster in boosters" :key="booster.id" :booster="booster" />
         </div>
         <div v-if="page < pages" class="mt-8 flex justify-center">
-          <button type="button" class="bx-btn bx-btn-ghost" @click="more">加载更多</button>
+          <button type="button" class="bx-btn bx-btn-ghost" :disabled="moreBusy" @click="more">加载更多</button>
         </div>
       </template>
-      <EmptyState v-else title="暂时没有符合条件的达人" hint="试试放宽筛选条件" />
+      <EmptyState v-else-if="!listError" title="暂时没有符合条件的达人" hint="试试放宽筛选条件" />
     </div>
   </BossShell>
 </template>

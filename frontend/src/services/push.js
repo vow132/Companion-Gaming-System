@@ -43,7 +43,13 @@ export async function restorePushSubscription(options = {}) {
   const status = await getPushStatus()
   if (!isCurrent()) return { ...status, stale: true }
   if (status.subscribed) {
-    await api.post('/push/subscribe', subscriptionPayload(status.subscription))
+    try {
+      await api.post('/push/subscribe', subscriptionPayload(status.subscription))
+    } catch (err) {
+      if ((err?.status ?? err?.response?.status) !== 409 || !isCurrent()) throw err
+      await status.subscription.unsubscribe()
+      return { ...status, subscribed: false, subscription: null }
+    }
     if (!isCurrent()) return { ...status, stale: true }
   }
   return status

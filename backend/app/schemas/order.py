@@ -451,6 +451,11 @@ class OrderConfirmRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 
+class ClaimDisputeResolution(BaseModel):
+    action: Literal["resume", "cancel"]
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class ClaimReviewRequest(BaseModel):
     """管理员审核某个名额（claim）交付记录的请求体。"""
 
@@ -759,6 +764,7 @@ class OrderResponse(BaseModel):
 
     # Claim-aware extras (populated by the endpoints for the current viewer)
     my_claim: "OrderClaimItem | None" = Field(default=None, description="当前用户在此订单的报名记录（未报名时为 null）")
+    disputed_claim_count: int = Field(default=0, description="后台待裁决名额数")
     pending_review_count: int = Field(default=0, description="待审核（DELIVERED）名额数（管理员或订单发布人）")
     settled_count: int = Field(default=0, description="已结算（SETTLED）名额数（管理员或订单发布人）")
     # 有待处理的取消协商（申请取消中）：挂起期间订单状态本身仍是
@@ -843,6 +849,7 @@ class OrderDetailResponse(OrderResponse):
 
     game_password: str | None = None
     after_sale_max_amount: Decimal | None = None
+    after_sale_max_amount_by_booster: dict[int, Decimal] = Field(default_factory=dict)
 
 
 class OrderListResponse(BaseModel):
@@ -986,6 +993,9 @@ class OrderClaimItem(BaseModel):
     )
     # 取消/争议处理中：该名额的到账倒计时已暂停，结算到期时间暂不生效，
     # 处理完（协商拒绝/同意、争议撤销）后恢复。
+    dispute_pending: bool = False
+    dispute_reason: str | None = None
+    dispute_resolution: str | None = None
     settlement_paused: bool = Field(
         default=False, description="取消/争议处理中，倒计时已暂停"
     )
@@ -1012,6 +1022,12 @@ class OrderClaimItem(BaseModel):
     @field_serializer("booster_email")
     def _mask_booster_email(self, value: str | None) -> str | None:
         return mask_email(value)
+
+
+class ClaimReviewPreview(BaseModel):
+    net_amount: Decimal
+    fee_amount: Decimal
+    delay_hours: int
 
 
 class OrderClaimListResponse(BaseModel):

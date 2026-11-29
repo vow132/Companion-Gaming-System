@@ -3,10 +3,15 @@ import json
 import logging
 
 from requests import Session
-from sqlalchemy import select
+from datetime import datetime, timezone
+
+from sqlalchemy import delete, select, update
 
 from app.core.config import settings
+from app.models.notification import Notification
 from app.models.push_subscription import PushSubscription
+from app.models.user import User
+from app.models.user_session import UserSession
 from app.schemas.push import browser_push_endpoint
 
 logger = logging.getLogger(__name__)
@@ -34,24 +39,45 @@ def _send(endpoint: str, keys: dict, payload: dict) -> None:
             raise ValueError("推送服务未接受通知")
 
 
-async def send_web_push(db, subscription: PushSubscription, payload: dict) -> bool:
+async def push_user_notification(user_id: int, payload: dict) -> None:
     if not settings.PUSH_ENABLED or not settings.PUSH_VAPID_PUBLIC_KEY or not settings.PUSH_VAPID_PRIVATE_KEY:
-        return False
-    try:
-        keys = {"p256dh": subscription.p256dh, "auth": subscription.auth}
-        await asyncio.to_thread(_send, subscription.endpoint, keys, payload)
-        return True
-    except Exception as exc:
-        if getattr(getattr(exc, "response", None), "status_code", None) in (404, 410):
-            await db.delete(subscription)
-        else:
-            logger.debug("Web Push failed", exc_info=True)
-        return False
+        return
+    from app.db.session import async_session_factory
 
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    async with async_session_factory() as db:
+        claimed = await db.execute(update(Notification).where(
+            Notification.id == payload["id"],
+            Notification.user_id == user_id,
+            Notification.push_claimed_at.is_(None),
+        ).values(push_claimed_at=now))
+        if not claimed.rowcount:
+            return
+        await db.commit()
+        devices = list((await db.scalars(select(PushSubscription.id).where(
+            PushSubscription.user_id == user_id, PushSubscription.enabled.is_(True),
+        ))).all())
 
-async def push_user_notification(db, user_id: int, payload: dict) -> None:
-    result = await db.execute(
-        select(PushSubscription).where(PushSubscription.user_id == user_id, PushSubscription.enabled.is_(True))
-    )
-    for subscription in result.scalars().all():
-        await send_web_push(db, subscription, payload)
+    for device_id in devices:
+        async with async_session_factory() as db:
+            row = (await db.execute(
+                select(PushSubscription.endpoint, PushSubscription.p256dh, PushSubscription.auth, PushSubscription.session_sid)
+                .join(UserSession, UserSession.sid == PushSubscription.session_sid)
+                .join(User, User.id == UserSession.user_id)
+                .where(PushSubscription.id == device_id, PushSubscription.user_id == user_id,
+                       PushSubscription.enabled.is_(True), User.id == user_id, User.is_active.is_(True),
+                       UserSession.revoked_at.is_(None), UserSession.expires_at > datetime.now(timezone.utc).replace(tzinfo=None))
+            )).first()
+        if row is None:
+            continue
+        try:
+            await asyncio.to_thread(_send, row.endpoint, {"p256dh": row.p256dh, "auth": row.auth}, payload)
+        except Exception as exc:
+            if getattr(getattr(exc, "response", None), "status_code", None) in (404, 410):
+                async with async_session_factory() as db:
+                    await db.execute(delete(PushSubscription).where(
+                        PushSubscription.id == device_id, PushSubscription.session_sid == row.session_sid,
+                    ))
+                    await db.commit()
+            else:
+                logger.debug("Web Push failed", exc_info=True)

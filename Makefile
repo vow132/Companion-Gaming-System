@@ -136,4 +136,4 @@ health:
 
 # 备份恢复演练：把最近一次成功的 COS 备份恢复到临时库并校验（建议每周一次）
 verify-backup:
-	docker-compose run --rm --no-deps --entrypoint python restore-drill -m scripts.verify_backup_restore
+	docker-compose run --rm restore-drill python -m scripts.verify_backup_restore

@@ -43,10 +43,12 @@ docker compose ps
 
 ```bash
 # 在维护容器中验证最近一次成功的 COS 备份
-docker compose run --rm --no-deps --entrypoint python restore-drill -m scripts.verify_backup_restore
+docker compose run --rm restore-drill python -m scripts.verify_backup_restore
 # 启用 Prometheus（宿主机回环端口默认 9090）
 docker compose --profile monitoring up -d prometheus
 ```
+
+部署会建立只读备份核对账号与独立的 MySQL 演练实例。演练库仅使用容器间共享的 Unix 套接字，每次导入单独的临时库。任务失败计入错误指标，最近通过时间由 `backup_restore_last_success_timestamp_seconds` 暴露。
 
 完整的审查对应关系及旧钱包、提现批次、备份的处理方式见[审查修复与升级说明](docs/AUDIT.md)。
 

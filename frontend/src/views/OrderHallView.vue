@@ -948,7 +948,8 @@ onUnmounted(() => {
     <section v-else class="empty-state">
       <div class="empty-state__icon" aria-hidden="true">🗂️</div>
       <h2 class="empty-state__title">暂无匹配的订单</h2>
-      <p class="empty-state__copy">大厅当前只展示可抢订单，稍后回来看看新需求。</p>
+      <p class="empty-state__copy">大厅按已开通的商品和达人等级展示可抢订单。你可以先核对可接服务，或稍后查看新单。</p>
+      <router-link v-if="authStore.isBooster" :to="{ name: 'booster-desk' }" class="btn-secondary mt-4">设置可接商品</router-link>
     </section>
 
     <!-- 今日已接单（原分页位置）：收起时只留标题栏，查看后最多展开 100 条 -->

@@ -342,7 +342,7 @@ async def test_pending_after_sale_blocks_booster_withdrawal(
     blocked = await client.post(
         "/withdrawals",
         json={
-            "amount": "40.00",
+            "amount": "190.00",
             "channel": "ALIPAY",
             "account_name": "张三",
             "account_no": "13800000000",

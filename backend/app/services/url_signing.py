@@ -32,7 +32,7 @@ from typing import Any
 
 import anyio
 from pydantic import BaseModel
-from sqlalchemy import bindparam, delete, func, or_, select, text
+from sqlalchemy import Integer, String, and_, bindparam, delete, func, or_, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 
 from app.models.chat import ConversationParticipant, Message, MessageType
@@ -500,26 +500,23 @@ def _json_contains_candidates(url: str) -> list[Any]:
 
 async def _visible_order_attachment_urls(db, user: User, urls: list[str]) -> set[str]:
     """Check an entire hall page in one database round trip, including legacy copies."""
-    statement = text("""
-        SELECT COALESCE(image.object_url, image.raw_url) AS url
-        FROM orders o
-        JOIN JSON_TABLE(o.attachments, '$[*]' COLUMNS (
+    from app.services.orders.common import build_public_hall_scope
+    images = text("""
+        SELECT o.id AS order_id, COALESCE(image.object_url, image.raw_url) AS url
+        FROM orders o JOIN JSON_TABLE(o.attachments, '$[*]' COLUMNS (
             object_url VARCHAR(500) COLLATE utf8mb4_bin PATH '$.url',
             raw_url VARCHAR(500) COLLATE utf8mb4_bin PATH '$' NULL ON ERROR
         )) AS image
-        LEFT JOIN order_claims c ON c.order_id = o.id AND c.booster_id = :viewer
         WHERE COALESCE(image.object_url, image.raw_url) IN :urls
-        GROUP BY COALESCE(image.object_url, image.raw_url)
-        HAVING COUNT(DISTINCT o.user_id) = 1 AND MAX(
-            o.user_id = :viewer OR c.id IS NOT NULL OR (
-                :booster AND o.status IN ('PENDING', 'LOCKED') AND o.claim_status = 'OPEN'
-                AND NOT o.is_archived AND o.claimed_count < o.max_claims
-                AND (o.deadline IS NULL OR o.deadline > UTC_TIMESTAMP())
-                AND (o.designated_booster_id IS NULL OR o.designated_booster_id = :viewer)
-            )
-        )
-    """).bindparams(bindparam("urls", expanding=True))
-    rows = await db.scalars(statement, {"urls": urls, "viewer": user.id, "booster": user.role == UserRole.BOOSTER})
+    """).bindparams(bindparam("urls", expanding=True)).columns(order_id=Integer, url=String).subquery()
+    permitted = [Order.user_id == user.id, OrderClaim.id.is_not(None)]
+    if user.role == UserRole.BOOSTER:
+        permitted.append(build_public_hall_scope(user))
+    stmt = (select(images.c.url).join(Order, Order.id == images.c.order_id)
+        .outerjoin(OrderClaim, and_(OrderClaim.order_id == Order.id, OrderClaim.booster_id == user.id))
+        .group_by(images.c.url)
+        .having(func.count(func.distinct(Order.user_id)) == 1, func.max(or_(*permitted)) == 1))
+    rows = await db.scalars(stmt, {"urls": urls})
     return set(rows)
 
 

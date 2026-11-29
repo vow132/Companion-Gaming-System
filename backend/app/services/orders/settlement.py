@@ -58,10 +58,10 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="只有已报名的打手才能交付",
             )
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="该名额有待处理的取消协商，请先由对方同意或拒绝",
+                detail="该名额有待处理的取消协商或平台争议",
             )
         if claim.status == ClaimLifecycleStatus.CANCELLED:
             raise HTTPException(
@@ -177,10 +177,10 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="只有已报名的打手才能上传交付附件",
             )
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="该名额有待处理的取消协商，请先由对方同意或拒绝",
+                detail="该名额有待处理的取消协商或平台争议",
             )
         if claim.status == ClaimLifecycleStatus.CANCELLED:
             raise HTTPException(
@@ -372,13 +372,16 @@ class OrderSettlementMixin:
         # 才能读到 SETTLED，否则订单永远停在 LOCKED。
         await self._db.flush()
 
+        from app.services.credit_service import get_credit_service
+        await get_credit_service(self._db).recalculate(claim.booster_id)
+
     async def auto_settle_due_claim(self, order: Order, claim: OrderClaim) -> bool:
         """Auto-settle a due claim using its stored approval terms."""
         if claim.status != ClaimLifecycleStatus.DELIVERED:
             return False
         if order.status == OrderStatus.DISPUTED:
             return False
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             return False
         # 旧实现在这里对「订单没填 payout_delay_* 且档位也没给时长」的名额直接
         # return False（当时的语义是"两边都没承诺 → 永不自动结算，需人工审核"）。
@@ -407,6 +410,8 @@ class OrderSettlementMixin:
         claim.settled_at = datetime.now(timezone.utc)
         await self._db.flush()
         await self._auto_complete_if_done(order)
+        from app.services.credit_service import get_credit_service
+        await get_credit_service(self._db).recalculate(claim.booster_id)
         return True
 
     async def _auto_complete_if_done(self, order: Order) -> bool:
@@ -675,10 +680,10 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="交付记录不存在",
             )
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="该名额有待处理的取消协商，请先由对方同意或拒绝",
+                detail="该名额有待处理的取消协商或平台争议",
             )
         if claim.status != ClaimLifecycleStatus.DELIVERED:
             raise HTTPException(
@@ -859,6 +864,7 @@ class OrderSettlementMixin:
             .where(
                 OrderClaim.order_id == order.id,
                 OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
+                OrderClaim.dispute_pending.is_(False),
             )
             .order_by(OrderClaim.id.asc())
             .with_for_update()

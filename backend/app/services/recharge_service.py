@@ -105,7 +105,7 @@ async def create_recharge_order(
     之后切换网关不会影响这笔订单的回调验签。
     """
     setting = await get_or_create_payment_setting(db)
-    gateway = await payment_gateway_service.get_active_gateway(db)
+    gateway = await payment_gateway_service.get_active_gateway(db, lock=True)
     if not is_recharge_enabled(setting, gateway):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

@@ -172,3 +172,26 @@ async def test_sync_reports_unsupported_without_query_url(
     body = resp.json()
     assert body["result"] == "UNSUPPORTED"
     assert body["order"]["status"] == "PENDING"
+
+
+async def test_inflight_recharge_pins_gateway_credentials(client, admin_user, registered_user):
+    headers = auth_header(admin_user)
+    await client.put("/admin/payment/settings", json={"enabled": True, "min_amount": 1}, headers=headers)
+    gateway = await _create(client, admin_user)
+    created = await client.post("/wallet/recharge", json={"amount": 10, "payment_method": "alipay"},
+                                headers=auth_header(registered_user))
+    assert created.status_code == 201
+    original = _payload()
+    updated = await client.put(f"/admin/payment/gateways/{gateway['id']}",
+                               json={**original, "secret_key": "rotated-in-test"}, headers=headers)
+    assert updated.status_code == 409
+    assert "1 笔在途" in updated.json()["detail"]
+    changed_name = await client.put(f"/admin/payment/gateways/{gateway['id']}",
+                                    json={**original, "name": "新显示名"}, headers=headers)
+    assert changed_name.status_code == 200
+    legacy = await client.put("/admin/payment/settings", json={"enabled": True, "min_amount": 1,
+                              "epay_id": "new-merchant"}, headers=headers)
+    assert legacy.status_code == 409
+    audit = (await client.get("/admin/audit", headers=headers)).json()["items"]
+    entry = next(row for row in audit if row["method"] == "PUT" and "/gateways/" in row["path"])
+    assert "name" in entry["reason"] and "secret_key" not in entry["reason"]

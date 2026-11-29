@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { authDestination } from '@/utils/authDestination'
 import AuthShell from '@/components/auth/AuthShell.vue'
 import { useCountdown } from '@/composables/useCountdown'
 import { useAuthStore } from '@/stores/auth'
@@ -107,7 +108,7 @@ function finishLogin() {
   // 重新登录成功后清掉失效提示，避免下次再进登录页时重复显示
   authStore.clearLogoutReason()
   // 没有指定回跳时：打手进大厅，管理员和老板进首页
-  const redirect = route.query.redirect || (authStore.isBooster ? '/hall' : '/')
+  const redirect = authDestination(router, route.query.redirect) || (authStore.isBooster ? '/hall' : '/')
   router.push(redirect)
 }
 
@@ -306,7 +307,7 @@ onMounted(async () => {
       <div class="cyber-divider"></div>
 
       <div class="grid gap-3 sm:grid-cols-2">
-        <router-link to="/register" class="btn-secondary w-full py-3">
+        <router-link :to="{ name: 'register', query: { redirect: authDestination(router, route.query.redirect) } }" class="btn-secondary w-full py-3">
           {{ copy.createAccount }}
         </router-link>
         <router-link to="/" class="btn-ghost w-full py-3">

@@ -377,6 +377,9 @@ async def _stream_backup(db, record: DatabaseBackup, admin_id: int) -> Response:
     chunks, content_length = opened
     size_bytes = content_length if content_length is not None else record.size_bytes
 
+    from app.models.admin_audit import AdminAuditLog
+    db.add(AdminAuditLog(actor_id=admin_id, method="GET", path="/admin/backup/download",
+                         reason=f"下载数据库备份 #{record.id}"))
     # 敏感数据导出审计：只记追踪标识，不记备份内容或任何密钥。
     logger.info(
         "Database backup downloaded admin_id=%s run_id=%s object_key=%s size_bytes=%s",

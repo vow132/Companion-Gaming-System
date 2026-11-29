@@ -84,6 +84,7 @@ class AfterSaleItem(BaseModel):
         description="凭证图片 URL 列表（/uploads/aftersales/{发布者id}/ 下，最多 9 张）",
     )
     amount: Decimal
+    refunded_amount: Decimal | None = None
     booster_payable_amount: Decimal | None = Field(
         default=None,
         description=(

@@ -143,7 +143,8 @@ describe('database backup ui contracts', () => {
 
   it('keeps the status prompts, empty state, and overflow-safe layout', () => {
     expect(componentSource).toContain('数据库容灾备份')
-    expect(componentSource).toContain('请先在对象存储中配置腾讯云 COS 后再启用备份')
+    expect(componentSource).toContain('BACKUP_COS_BUCKET、BACKUP_COS_REGION、BACKUP_COS_SECRET_ID、BACKUP_COS_SECRET_KEY')
+    expect(componentSource).toContain('DATA_ENCRYPTION_KEYS')
     expect(componentSource).toContain('备份执行中...')
     expect(componentSource).toContain('暂无备份记录')
     expect(componentSource).toContain('overflow-x-auto')

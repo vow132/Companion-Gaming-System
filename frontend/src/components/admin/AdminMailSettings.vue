@@ -5,7 +5,7 @@
  * 接口：GET/PUT /admin/mail/settings、POST /admin/mail/test
  *
  * 防锁死：验证码只在「开关打开且测试邮件发送成功」后生效；修改服务器、
- * 端口、加密方式、账号、授权码或发件邮箱都会让测试状态失效，需要重新测试。
+ * 端口、加密方式、账号、授权码或发件邮箱会在切换已验证的设置前测试新连接。
  * 测试邮件只发给当前管理员自己的邮箱——开启登录验证码的人一定收得到。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -170,7 +170,7 @@ onMounted(load)
         <p class="font-semibold">尚未通过测试 · 邮箱验证码未生效</p>
         <p class="mt-1 text-xs leading-5 text-ink-3">
           保存配置后点击「发送测试邮件」，测试邮件会发到你的账号邮箱（{{ authStore.user?.email }}），
-          发送成功后下面打开的验证码才会生效。修改服务器参数后需要重新测试。
+          发送成功后下面打开的验证码才会生效。更换已验证的服务器时，保存操作会先测试新设置。
         </p>
       </template>
     </div>
@@ -276,7 +276,7 @@ onMounted(load)
         >
           {{ testing ? '发送中...' : '发送测试邮件' }}
         </button>
-        <p class="text-xs leading-5 text-ink-3">测试使用已保存的配置，修改后请先保存。</p>
+        <p class="text-xs leading-5 text-ink-3">首次配置请先保存再测试。更换服务器或账号时请重新填写授权码。新连接测试成功后生效。</p>
       </div>
     </form>
     <p v-else class="mt-6 text-sm text-ink-3">加载中...</p>

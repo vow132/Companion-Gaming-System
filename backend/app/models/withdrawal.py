@@ -162,6 +162,9 @@ class WithdrawalRequest(Base):
         index=True,
     )
 
+    in_transit_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    receipt_issue: Mapped[str | None] = mapped_column(String(160), nullable=True)
+
     paid_at: Mapped[datetime | None] = mapped_column(
         nullable=True,
     )

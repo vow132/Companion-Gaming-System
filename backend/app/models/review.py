@@ -19,7 +19,7 @@ class Review(Base):
 
     __tablename__ = "reviews"
     __table_args__ = (
-        UniqueConstraint("order_id", "reviewer_id", name="uq_reviews_order_reviewer"),
+        UniqueConstraint("order_id", "reviewer_id", "target_id", name="uq_reviews_order_pair"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)

@@ -167,12 +167,13 @@ class WithdrawalResponse(BaseModel):
     payment_reference: str | None = Field(default=None, description="打款凭证号")
     reviewed_by: int | None = Field(default=None, description="审核管理员ID")
     reviewed_at: datetime | None = Field(default=None, description="审核时间")
+    in_transit_at: datetime | None = None
     paid_by: int | None = Field(default=None, description="打款管理员ID")
     paid_at: datetime | None = Field(default=None, description="打款时间")
     created_at: datetime = Field(description="申请时间")
     updated_at: datetime = Field(description="更新时间")
 
-    @field_serializer("reviewed_at", "paid_at", "created_at", "updated_at")
+    @field_serializer("reviewed_at", "paid_at", "created_at", "updated_at", "in_transit_at")
     def serialize_dt(self, value: datetime | None) -> str | None:
         return serialize_datetime_utc(value)
 

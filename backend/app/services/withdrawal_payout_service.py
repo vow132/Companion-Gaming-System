@@ -19,7 +19,7 @@ import csv
 import io
 import logging
 import re
-from collections.abc import Set as AbstractSet
+from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -403,11 +403,14 @@ class WithdrawalPayoutService:
             "category": batch.category.value,
             "remark": batch.remark,
             "item_count": batch.item_count,
+            "remaining_count": max(0, batch.item_count - (batch.success_count or 0) - (batch.fail_count or 0)),
+            "unresolved_rows": batch.unresolved_rows,
             "can_edit": batch.status == WithdrawalPayoutBatchStatus.OPEN and batch.exported_at is None,
             "total_amount": _to_decimal(batch.total_amount),
             "status": batch.status.value,
             "created_by": batch.created_by,
             "created_at": batch.created_at,
+            "exported_at": batch.exported_at,
             "imported_at": batch.imported_at,
             "imported_by": batch.imported_by,
             "reference_no": batch.reference_no,
@@ -438,6 +441,8 @@ class WithdrawalPayoutService:
             "account_no": withdrawal.account_no,
             "status": withdrawal.status.value,
             "created_at": withdrawal.created_at,
+            "in_transit_at": withdrawal.in_transit_at,
+            "receipt_issue": withdrawal.receipt_issue,
             "payout_result": _payout_result_of(withdrawal, batch_status),
         }
 
@@ -453,6 +458,7 @@ class WithdrawalPayoutService:
         exportable_count = sum(1 for item in items if item.status in _OPEN_STATUSES)
         detail = self._batch_summary(batch)
         detail["exportable_count"] = exportable_count
+        detail["receipt_exceptions"] = batch.receipt_exceptions or []
         detail["items"] = [
             self._map_batch_item(item, batch.status) for item in items
         ]
@@ -462,7 +468,7 @@ class WithdrawalPayoutService:
     # 导出批量转账文件（.xls）
     # ------------------------------------------------------------------
 
-    async def export_batch_xls(self, batch_id: int) -> tuple[bytes, str]:
+    async def export_batch_xls(self, batch_id: int, admin_id: int) -> tuple[bytes, str]:
         """生成渠道批量转账上传文件，返回 (xls_bytes, filename)。"""
         batch = await self._lock_batch(batch_id)
         items = await self._load_batch_items(batch_id, lock=True)
@@ -531,9 +537,17 @@ class WithdrawalPayoutService:
         date_text = datetime.now(timezone.utc).astimezone(PRODUCT_TIMEZONE).strftime("%Y%m%d")
         file_prefix = "支付宝批量付款" if is_alipay else "微信批量付款"
         filename = f"{file_prefix}_{batch.remark}_{date_text}.xls"
+        now = datetime.now(timezone.utc)
         if batch.exported_at is None:
-            batch.exported_at = datetime.now(timezone.utc)
-            await self._db.flush()
+            batch.exported_at = now
+        for item in exportable:
+            if item.in_transit_at is None:
+                item.in_transit_at = now
+        from app.models.admin_audit import AdminAuditLog
+        self._db.add(AdminAuditLog(actor_id=admin_id, method="GET",
+                                   path=f"/admin/withdrawals/payout-batches/{batch.id}/export.xls",
+                                   reason=f"导出渠道付款文件，批次 #{batch.id}，共 {len(exportable)} 笔"))
+        await self._db.flush()
         return payload, filename
 
     # ------------------------------------------------------------------
@@ -574,9 +588,21 @@ class WithdrawalPayoutService:
             # 绝不静默跳过（静默会掩盖渠道文件的重复行，见 _match_row）。
             # 状态非成功/失败（UNKNOWN）的行不产生任何流转，因此不占位，
             # 后面的成功行仍能匹配到同一笔。
+            by_recipient = defaultdict(list)
+            for item in items:
+                by_recipient[(item.account_no.strip(), item.account_name.strip(), _payout_amount(item))].append(item)
+            matches = [(row, self._match_row(row, item_by_id, by_recipient)) for row in detail_rows]
+            outcomes = defaultdict(set)
+            for row, item in matches:
+                if item is not None and row["status"] != "UNKNOWN":
+                    outcomes[item.id].add(row["status"])
             consumed: set[int] = set()
-            for row in detail_rows:
-                item = self._match_row(row, items, item_by_id, consumed)
+            for row, item in matches:
+                if item is not None and len(outcomes[item.id]) > 1:
+                    item.receipt_issue = "同一回执中渠道状态互相矛盾，请核对后补导"
+                    item = None
+                if item is not None and item.id in consumed:
+                    item = None
                 if item is not None and row["status"] != "UNKNOWN":
                     consumed.add(item.id)
                 plan.append((row, item))
@@ -616,7 +642,7 @@ class WithdrawalPayoutService:
                         # 回执原文状态（成功/失败/其他）照实带回，
                         # 管理员要看得出渠道侧到底付没付这笔钱
                         "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
-                        "reason": "未能匹配到批次内的提现",
+                        "reason": "编号、收款人、金额或重复行无法与批次一致核对",
                     }
                 )
                 continue
@@ -625,6 +651,15 @@ class WithdrawalPayoutService:
             # 这笔守卫是「重复导入安全跳过」的核心——即使前端重复上传同一回执，
             # 也不会给同一笔提现二次扣款/二次退款。
             if item.status in (WithdrawalStatus.PAID, WithdrawalStatus.REJECTED):
+                expected = "SUCCESS" if item.status == WithdrawalStatus.PAID else "FAIL"
+                if row["status"] in ("SUCCESS", "FAIL") and row["status"] != expected:
+                    item.receipt_issue = "渠道结果与钱包终态相反，请向渠道核实后复核账务"
+                    unmatched += 1
+                    result_items.append({**base, "withdrawal_id": item.id, "result": "UNMATCHED",
+                                         "status": _RECEIPT_STATUS_TEXT[row["status"]], "reason": item.receipt_issue})
+                    continue
+                if row["status"] == expected:
+                    item.receipt_issue = None
                 skipped += 1
                 result_items.append(
                     {
@@ -637,16 +672,19 @@ class WithdrawalPayoutService:
                 )
                 continue
 
+            if row["status"] in ("SUCCESS", "FAIL"):
+                item.receipt_issue = None
             if row["status"] == "SUCCESS":
                 # 回执即审批：PENDING 的先审核通过，再标记已打款。
                 if item.status == WithdrawalStatus.PENDING:
-                    await self._wallet.review_withdrawal(item.id, admin, approve=True)
+                    await self._wallet.review_withdrawal(item.id, admin, approve=True, receipt_batch_id=batch_id)
                 reference = (
                     row["serial_no"] or row["order_no"] or f"BATCH-{batch.id}"
                 )[:128]
                 await self._wallet.mark_withdrawal_paid(
-                    item.id, admin, payment_reference=reference
+                    item.id, admin, payment_reference=reference, receipt_batch_id=batch_id
                 )
+                item.receipt_issue = None
                 success_count += 1
                 result_items.append(
                     {
@@ -707,7 +745,20 @@ class WithdrawalPayoutService:
                 )
 
         # 关账：成功/失败计数是「本批实际处理」的 PAID/REJECTED 笔数，不是回执自报汇总。
-        batch.status = WithdrawalPayoutBatchStatus.CLOSED
+        outstanding = [item for item in items if item.status in _OPEN_STATUSES]
+        for item in outstanding:
+            if item.in_transit_at is None:
+                item.in_transit_at = datetime.now(timezone.utc)
+        batch.receipt_exceptions = [
+            {"seq": line["seq"], "withdrawal_id": line["withdrawal_id"], "status": line["status"],
+             "reason": line["reason"]}
+            for line in result_items if line["result"] == "UNMATCHED" or (
+                line["status"] == "其他" and not outcomes.get(line["withdrawal_id"])
+            )
+        ]
+        batch.unresolved_rows = max(len(batch.receipt_exceptions), sum(1 for item in items if item.receipt_issue))
+        batch.status = (WithdrawalPayoutBatchStatus.PARTIAL if outstanding or batch.unresolved_rows
+                        else WithdrawalPayoutBatchStatus.CLOSED)
         batch.imported_by = admin.id
         batch.imported_at = datetime.now(timezone.utc)
         if reference_no:
@@ -795,6 +846,8 @@ class WithdrawalPayoutService:
                 continue
             detail_rows.append(self._parse_detail_row(row, col_map))
 
+        if not detail_rows:
+            raise HTTPException(400, "回执没有可核对的明细")
         return detail_rows, reference_no, receipt_header
 
     def _parse_xls(self, file_bytes: bytes) -> list[list[str]]:
@@ -917,22 +970,24 @@ class WithdrawalPayoutService:
 
         seq_raw = get("序号")
         try:
-            seq: int | None = int(float(seq_raw))
-        except (ValueError, TypeError):
+            number = Decimal(seq_raw)
+            seq = int(number) if number.is_finite() and 0 < number <= 2147483647 and number == number.to_integral_value() else None
+        except (ArithmeticError, ValueError, TypeError):
             seq = None
 
         amount_raw = get("金额")
         amount: Decimal | None = None
         if amount_raw:
             try:
-                amount = Decimal(amount_raw)
+                parsed = Decimal(amount_raw)
+                amount = parsed if parsed.is_finite() and 0 < parsed <= Decimal("9999999999.99") else None
             except Exception:  # noqa: BLE001 - 金额无法解析时保持 None
                 amount = None
 
         status_raw = get("状态")
-        if "成功" in status_raw:
+        if status_raw in {"成功", "付款成功", "转账成功", "打款成功", "支付成功"}:
             status = "SUCCESS"
-        elif "失败" in status_raw:
+        elif status_raw in {"失败", "付款失败", "转账失败", "打款失败", "支付失败"}:
             status = "FAIL"
         else:
             status = "UNKNOWN"
@@ -953,43 +1008,23 @@ class WithdrawalPayoutService:
     @staticmethod
     def _match_row(
         row: dict,
-        items: list[WithdrawalRequest],
         item_by_id: dict[int, WithdrawalRequest],
-        consumed: AbstractSet[int] = frozenset(),
+        by_recipient: dict[tuple[str, str, Decimal], list[WithdrawalRequest]],
     ) -> WithdrawalRequest | None:
-        """把回执明细行匹配到批次内的提现。优先级：序号==id > 备注里的 W+编号 > 账号唯一匹配。
-
-        ``consumed`` 是本次导入里已被前面的回执行消费过的提现 id：任何匹配
-        路径都跳过它们，保证同一笔提现不会被两行回执同时命中（不会二次动钱）。
-        """
-        # 1) 序号 == 提现 id
-        if (
-            row["seq"] is not None
-            and row["seq"] in item_by_id
-            and row["seq"] not in consumed
-        ):
-            return item_by_id[row["seq"]]
-
-        # 2) 备注里的 W{id}（导出时写入「GW提现单W{id}」）
-        matched = re.search(r"W(\d{1,10})", row["remark"] or "")
-        if matched:
-            withdrawal_id = int(matched.group(1))
-            if withdrawal_id in item_by_id and withdrawal_id not in consumed:
-                return item_by_id[withdrawal_id]
-
-        # 3) 账号+姓名+金额（±0.005）唯一匹配；2 个以上候选视为歧义，不匹配。
-        if row["amount"] is not None:
-            candidates = [
-                item
-                for item in items
-                if item.id not in consumed
-                and (item.account_no or "").strip() == row["account_no"]
-                and (item.account_name or "").strip() == row["account_name"]
-                and abs(_payout_amount(item) - row["amount"]) <= Decimal("0.005")
-            ]
-            if len(candidates) == 1:
-                return candidates[0]
-            if len(candidates) >= 2:
-                return None
-
-        return None
+        """Require consistent identifiers and payee details; fallback must be unambiguous."""
+        amount = row["amount"]
+        if amount is None or not row["account_no"] or not row["account_name"]:
+            return None
+        identity = (row["account_no"], row["account_name"], amount)
+        remark = re.search(r"W(\d{1,10})\b", row["remark"] or "")
+        identifiers = {value for value in (row["seq"], int(remark[1]) if remark else None)
+                       if value is not None}
+        if len(identifiers) > 1:
+            return None
+        if identifiers:
+            item = item_by_id.get(identifiers.pop())
+            if item and (item.account_no.strip(), item.account_name.strip(), _payout_amount(item)) == identity:
+                return item
+            return None
+        matches = by_recipient.get(identity, ())
+        return matches[0] if len(matches) == 1 else None

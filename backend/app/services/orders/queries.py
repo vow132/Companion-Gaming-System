@@ -55,18 +55,11 @@ class OrderQueryMixin:
                     .limit(1)
                 )
             ).scalar() is not None
-            hall_visible = (
-                user.role == UserRole.BOOSTER
-                and order.status in (OrderStatus.PENDING, OrderStatus.LOCKED)
-                and order.claim_status == ClaimStatus.OPEN
-                and not order.is_archived
-                # 指定单只对指定人开放大厅可见性；发布人/管理员/已有 claim
-                # 仍走各自原有的可见路径。
-                and (
-                    order.designated_booster_id is None
-                    or order.designated_booster_id == user.id
-                )
-            )
+            hall_visible = False
+            if user.role == UserRole.BOOSTER and order.user_id != user.id and not my_claim_exists:
+                hall_visible = await self._db.scalar(select(Order.id).where(
+                    Order.id == order.id, build_public_hall_scope(user),
+                )) is not None
             can_view = (
                 order.user_id == user.id
                 or (order.booster_id is not None and order.booster_id == user.id)
@@ -248,7 +241,13 @@ class OrderQueryMixin:
             query = query.where(after_sale_exists)
             count_query = count_query.where(after_sale_exists)
         elif status_filter:
-            if mine_published and user is not None and status_filter == OrderStatus.DELIVERED:
+            if status_filter == OrderStatus.DISPUTED and user is not None and user.role == UserRole.ADMIN:
+                disputed = or_(Order.status == OrderStatus.DISPUTED, exists(select(OrderClaim.id).where(
+                    OrderClaim.order_id == Order.id, OrderClaim.dispute_pending.is_(True)
+                )))
+                query = query.where(disputed)
+                count_query = count_query.where(disputed)
+            elif mine_published and user is not None and status_filter == OrderStatus.DELIVERED:
                 # 派单（我的发布）语义的「待确认」：名额制交付只把 claim 推到
                 # DELIVERED（OrderStatus.DELIVERED 无人写入），所以命中条件是
                 # 订单 LOCKED 且存在待审核交付的 claim；订单本身已是 DELIVERED
@@ -257,6 +256,8 @@ class OrderQueryMixin:
                     select(OrderClaim.id).where(
                         OrderClaim.order_id == Order.id,
                         OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
+                        OrderClaim.dispute_pending.is_(False),
+                        OrderClaim.approved_at.is_(None),
                     )
                 )
                 delivered_scope = or_(
@@ -271,6 +272,8 @@ class OrderQueryMixin:
                     select(OrderClaim.id).where(
                         OrderClaim.order_id == Order.id,
                         OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
+                        OrderClaim.dispute_pending.is_(False),
+                        OrderClaim.approved_at.is_(None),
                     )
                 )
                 locked_scope = and_(
@@ -411,7 +414,7 @@ class OrderQueryMixin:
                 Order.deadline,
                 Order.designated_booster_id,
                 Order.product_id,
-                ProductSku.required_level,
+                purchased_level(ProductSku.required_level),
             )
             .outerjoin(ProductSku, ProductSku.id == Order.sku_id)
             .where(
@@ -462,8 +465,8 @@ class OrderQueryMixin:
                 continue
             if designated is not None and designated != user.id:
                 continue
-            if not is_admin and product_id is not None and designated != user.id:
-                if product_id not in selected_products:
+            if not is_admin and product_id is not None:
+                if designated != user.id and product_id not in selected_products:
                     continue
                 if not is_ace and required_level == BoosterLevel.ACE.value:
                     continue

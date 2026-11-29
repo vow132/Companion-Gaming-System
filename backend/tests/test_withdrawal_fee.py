@@ -74,6 +74,20 @@ async def test_withdrawal_fee_snapshot_and_net_payout(
     assert Decimal(str(item["fee_amount"])) == Decimal("2.00")
     assert Decimal(str(item["net_amount"])) == Decimal("38.00")
 
+    headers = auth_header(admin_user)
+    assert (await client.post(f"/admin/withdrawals/{data['id']}/review", json={"action": "approve"},
+                              headers=headers)).status_code == 200
+    assert (await client.post(f"/admin/withdrawals/{data['id']}/mark-paid",
+                              json={"payment_reference": "fee-reconciliation"}, headers=headers)).status_code == 200
+    assert (await client.post(f"/admin/users/{user_id}/adjust-deposit",
+                              json={"delta": 5, "remark": "保证金人工追加"}, headers=headers)).status_code == 200
+    totals = (await client.get("/admin/finance/summary", headers=headers)).json()["totals"]
+    assert Decimal(totals["withdraw_gross"]) == 40
+    assert Decimal(totals["withdraw_paid"]) == 38
+    assert Decimal(totals["withdraw_fee"]) == 2
+    assert Decimal(totals["deposit_in"]) == 0
+    assert Decimal(totals["admin_deposit_in"]) == 5
+
 
 async def test_withdrawal_fee_zero_keeps_legacy_amount(
     client: AsyncClient,

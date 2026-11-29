@@ -279,3 +279,22 @@ async def test_after_sale_cannot_refund_the_platform_subsidy(
         headers=auth_header(registered_user),
     )
     assert ok.status_code in (200, 201), ok.text
+
+async def test_three_coupon_slots_distribute_exact_cash_cents(
+    client, admin_user, registered_user, booster_user, db_session, make_captcha
+):
+    from tests.test_settlement_pause_dispute import _register_booster
+    template = await _template(client, admin_user, discount_amount="1", min_order_amount="10")
+    await _fund(client, admin_user, registered_user, 30)
+    coupon = await _claim(client, registered_user, template["id"])
+    response = await _publish(client, registered_user, price="10", max_claims=3, coupon_id=coupon["id"])
+    assert response.status_code == 201, response.text
+    oid = response.json()["id"]
+    workers = [booster_user]
+    for n in (2, 3):
+        workers.append(await _register_booster(client, db_session, make_captcha, f"slot{n}@example.com", f"SlotUser{n}"))
+    for worker in workers:
+        await _settle_one(client, registered_user, worker, oid)
+    detail = await client.get(f"/orders/{oid}", headers=auth_header(registered_user))
+    caps = detail.json()["after_sale_max_amount_by_booster"]
+    assert [Decimal(caps[str(w["user"]["id"])]) for w in workers] == [Decimal("9.67"), Decimal("9.67"), Decimal("9.66")]

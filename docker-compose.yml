@@ -21,6 +21,7 @@ services:
     # 内网服务：不发布宿主机端口，仅供 compose 网络内的 backend 访问
     volumes:
       - mysql_data:/var/lib/mysql
+      - source_mysql_socket:/var/run/mysqld
       - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
       - ./docker/mysql/conf.d:/etc/mysql/conf.d:ro
     networks:
@@ -132,23 +133,67 @@ services:
     volumes:
       - backend_uploads:/app/uploads
 
+  restore-reader-init:
+    image: ${MYSQL_IMAGE:-mysql:8.4}
+    entrypoint: ["sh", "/prepare-restore-reader.sh"]
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-game_boosting}
+      MYSQL_USER: ${MYSQL_USER:-boosting_user}
+      MYSQL_PWD: ${MYSQL_ROOT_PASSWORD:?先运行 ./scripts/init-env.sh}
+    network_mode: none
+    volumes:
+      - source_mysql_socket:/var/run/mysqld:ro
+      - restore_reader:/reader
+      - ./docker/mysql/prepare-restore-reader.sh:/prepare-restore-reader.sh:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+  restore-db:
+    image: ${MYSQL_IMAGE:-mysql:8.4}
+    restart: unless-stopped
+    network_mode: none
+    command: ["--skip-networking", "--mysqlx=OFF", "--innodb-buffer-pool-size=64M"]
+    environment:
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+      MYSQL_ROOT_HOST: localhost
+    volumes:
+      - restore_mysql_socket:/var/run/mysqld
+      - restore_scratch_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysql --protocol=socket -uroot -Nse 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
   restore-drill:
     image: ${BACKEND_IMAGE:-ghcr.io/vow132/game-boosting-platform-backend:latest}
     restart: unless-stopped
-    entrypoint: ["python", "-m", "scripts.restore_drill_worker"]
+    entrypoint: ["sh", "/app/scripts/restore-entrypoint.sh"]
+    command: ["python", "-m", "scripts.restore_drill_worker"]
+    volumes:
+      - restore_mysql_socket:/run/restore-mysql:ro
+      - restore_reader:/run/restore-reader:ro
     environment:
       BACKUP_COS_BUCKET: ${BACKUP_COS_BUCKET:-}
       BACKUP_COS_REGION: ${BACKUP_COS_REGION:-}
       BACKUP_COS_SECRET_ID: ${BACKUP_COS_SECRET_ID:-}
       BACKUP_COS_SECRET_KEY: ${BACKUP_COS_SECRET_KEY:-}
-      DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-game_boosting}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?先运行 ./scripts/init-env.sh}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-game_boosting}
+      RESTORE_DB_URL: mysql+aiomysql://root@localhost/mysql?unix_socket=/run/restore-mysql/mysqld.sock
       SECRET_KEY: ${SECRET_KEY:?先运行 ./scripts/init-env.sh}
       DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:?先运行 ./scripts/init-env.sh}
       BACKUP_RESTORE_VERIFY_INTERVAL_HOURS: ${BACKUP_RESTORE_VERIFY_INTERVAL_HOURS:-168}
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/metrics', timeout=3).read()"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
     depends_on:
+      restore-db:
+        condition: service_healthy
+      restore-reader-init:
+        condition: service_completed_successfully
       backend:
         condition: service_healthy
     networks:
@@ -206,6 +251,10 @@ networks:
 # Volumes
 # =============================================================================
 volumes:
+  source_mysql_socket:
+  restore_mysql_socket:
+  restore_reader:
+  restore_scratch_data:
   mysql_data:
     driver: local
   backend_uploads:

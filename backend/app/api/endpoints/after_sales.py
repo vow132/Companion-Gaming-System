@@ -294,6 +294,7 @@ async def accept_order_after_sale(
 ) -> AfterSaleItem:
     """打手认栽秒结：行锁售后单、校验订单归属后交给 service 判身份与状态
     （仅该订单的打手、仅 PENDING），回显结构与撤诉端点一致。"""
+    await db.execute(select(Order.id).where(Order.id == order_id).with_for_update())
     result = await db.execute(
         select(OrderAfterSale).where(OrderAfterSale.id == after_sale_id).with_for_update()
     )
@@ -328,6 +329,8 @@ async def review_after_sale_record(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AfterSaleItem:
+    case_order = select(OrderAfterSale.order_id).where(OrderAfterSale.id == after_sale_id).scalar_subquery()
+    await db.execute(select(Order.id).where(Order.id == case_order).with_for_update())
     result = await db.execute(
         select(OrderAfterSale).where(OrderAfterSale.id == after_sale_id).with_for_update()
     )

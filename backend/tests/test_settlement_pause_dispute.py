@@ -600,14 +600,13 @@ async def test_cancel_dispute_restores_locked_and_strips_dispute_note(
     assert claim.settlement_paused is False
 
 
-async def test_cancel_dispute_resets_delivered_claim_when_pre_dispute_delivered(
+async def test_cancel_dispute_preserves_delivered_claim_when_pre_dispute_delivered(
     client: AsyncClient,
     admin_user: dict,
     db_session: AsyncSession,
     make_captcha,
 ):
-    """争议前为 DELIVERED（含 DELIVERED 名额）：撤销后走交付重置——
-    名额回 CLAIMED、due_at 清空、订单回 LOCKED。"""
+    """撤销平台介入时保留原交付、证据与订单状态。"""
     booster = await _register_booster(
         client, db_session, make_captcha, "cd_6a@example.com", "CdSixA"
     )
@@ -630,18 +629,15 @@ async def test_cancel_dispute_resets_delivered_claim_when_pre_dispute_delivered(
 
     resp = await _cancel_dispute(client, order_id, admin_user)
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "LOCKED"
-
+    assert resp.json()["status"] == "DELIVERED"
     claim = await _claim_row(db_session, order_id, booster_id)
-    assert claim.status == ClaimLifecycleStatus.CLAIMED
-    assert claim.delivered_at is None
-    assert claim.settlement_due_at is None
-    assert claim.approved_at is None
-    assert claim.delivery_rejection_reason == "争议已撤销，请重新提交结单"
+    assert claim.status == ClaimLifecycleStatus.DELIVERED
+    assert claim.delivered_at is not None
+    assert claim.delivery_note == "交付了"
+    assert claim.delivery_rejection_reason is None
     assert claim.settlement_paused is False
-
     row = await _order_row(db_session, order_id)
-    assert row.status == OrderStatus.LOCKED
+    assert row.status == OrderStatus.DELIVERED
     assert row.pre_dispute_status is None
 
 
@@ -708,3 +704,63 @@ async def test_booster_compensation_available_consistent_across_paths(
     )
     assert publisher_id == order["user_id"]
 
+
+async def test_second_slot_arbitration_and_reviews(client, admin_user, booster_user, db_session, make_captcha):
+    second = await _register_booster(client, db_session, make_captcha, "second@example.com", "SecondWorker")
+    order = await _publish(client, admin_user, max_claims=2)
+    oid = order["id"]
+    for worker in (booster_user, second):
+        await _accept(client, worker, oid)
+        await _deliver(client, worker, oid, note="该名额已完成")
+    first_id = await _claim_id(client, admin_user, oid, booster_user["user"]["id"])
+    second_id = await _claim_id(client, admin_user, oid, second["user"]["id"])
+    opened = await client.post(f"/orders/{oid}/claims/{second_id}/dispute",
+        params={"reason": "请协助核对交付"}, headers=auth_header(second))
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["dispute_pending"]
+    first = await client.put(f"/orders/{oid}/claims/{first_id}/review", json={"action":"approve"},
+                             headers=auth_header(admin_user))
+    assert first.status_code == 200, first.text
+    early_review = await client.post(f"/orders/{oid}/reviews", json={"rating":4}, headers=auth_header(booster_user))
+    assert early_review.status_code == 201, early_review.text
+    assert early_review.json()["target_id"] == admin_user["user"]["id"]
+    resumed = await client.post(f"/admin/orders/{oid}/claims/{second_id}/resolve-dispute",
+        json={"action":"resume", "reason":"交付已核对"}, headers=auth_header(admin_user))
+    assert resumed.status_code == 200, resumed.text
+    assert resumed.json()["delivery_note"] == "该名额已完成"
+    assert not resumed.json()["settlement_paused"]
+    paid = await client.put(f"/orders/{oid}/claims/{second_id}/review", json={"action":"approve"},
+                            headers=auth_header(admin_user))
+    assert paid.status_code == 200, paid.text
+    for worker in (booster_user, second):
+        target = worker["user"]["id"]
+        review = await client.post(f"/orders/{oid}/reviews", json={"rating":5, "target_id":target},
+                                   headers=auth_header(admin_user))
+        assert review.status_code == 201, review.text
+        public = await client.get(f"/users/{target}/reviews")
+        assert set(public.json()["items"][0]) == {"id","rating","content","reviewer_name","created_at"}
+        profile = await client.get(f"/users/{target}/profile")
+        assert profile.json()["total_completed"] == 1
+
+
+async def test_admin_dispute_queue_and_refund_preview(client, registered_user, booster_user, admin_user):
+    await _fund(client, admin_user, registered_user, 200)
+    order = await _publish(client, registered_user, max_claims=2)
+    oid = order["id"]
+    await _accept(client, booster_user, oid)
+    cid = await _claim_id(client, registered_user, oid, booster_user["user"]["id"])
+    opened = await client.post(f"/orders/{oid}/claims/{cid}/dispute", params={"reason": "排期需核对"},
+                               headers=auth_header(booster_user))
+    assert opened.status_code == 200, opened.text
+    headers = auth_header(admin_user)
+    listing = await client.get("/admin/orders", params={"status": "DISPUTED"}, headers=headers)
+    assert any(item["id"] == oid and item["disputed_claim_count"] == 1 for item in listing.json()["items"])
+    preview = await client.get(f"/admin/orders/{oid}/claims/{cid}/dispute-preview", headers=headers)
+    assert preview.status_code == 200, preview.text
+    assert Decimal(str(preview.json()["owner_refund"])) == 100
+    assert Decimal(str(preview.json()["booster_payout"])) == 0
+    decided = await client.post(f"/admin/orders/{oid}/claims/{cid}/resolve-dispute",
+                                json={"action": "resume", "reason": "双方确认原排期"}, headers=headers)
+    assert decided.status_code == 200, decided.text
+    listing = await client.get("/admin/orders", params={"status": "DISPUTED"}, headers=headers)
+    assert all(item["id"] != oid for item in listing.json()["items"])

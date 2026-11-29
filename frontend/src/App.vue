@@ -655,7 +655,7 @@ onBeforeUnmount(() => {
     <!-- 不设 z-10：main 一旦形成堆叠上下文，页内弹窗 z-50 会被根级 z-40 的
          底部 Tab 栏盖住（按钮点不到）。保持 z-index auto 让弹窗全局置顶。 -->
     <main class="relative">
-      <router-view v-slot="{ Component }">
+      <router-view v-slot="{ Component }" :key="route.meta.requiresAuth ? authStore.user?.id : undefined">
         <transition name="page-fade" mode="out-in">
           <BossShell v-if="bossShellTitle" :key="route.name" :title="bossShellTitle">
             <component :is="Component" />

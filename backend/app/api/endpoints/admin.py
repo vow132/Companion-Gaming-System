@@ -58,6 +58,7 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 
 def _map_application_response(user: User) -> BoosterApplicationResponse:
     return BoosterApplicationResponse(
+        version=user.booster_application_version,
         user_id=user.id,
         username=user.username,
         email=user.email,
@@ -98,7 +99,7 @@ async def review_user_application(
         admin=current_admin,
         target_user_id=user_id,
         approve=payload.approve,
-        booster_quota=payload.booster_quota,
+        version=payload.version,
         review_note=payload.review_note,
     )
     await notify_user(db, user_id=user_id, type=(NotificationType.APPLICATION_APPROVED
@@ -156,6 +157,9 @@ async def list_all_orders_for_admin(
     await attach_designated_booster_briefs(db, responses)
     # Per-order claim counters for the admin review workflow.
     status_counts = await order_service.claim_status_counts([order.id for order in orders])
+    disputed_counts = dict((await db.execute(select(OrderClaim.order_id, func.count(OrderClaim.id)).where(
+        OrderClaim.order_id.in_([order.id for order in orders]), OrderClaim.dispute_pending.is_(True)
+    ).group_by(OrderClaim.order_id))).all()) if orders else {}
     pending_cancel_ids = await order_service.pending_cancel_order_ids(
         [order.id for order in orders]
     )
@@ -165,6 +169,7 @@ async def list_all_orders_for_admin(
     )
     for response in responses:
         counts = status_counts.get(response.id, {})
+        response.disputed_claim_count = disputed_counts.get(response.id, 0)
         response.pending_review_count = counts.get("PENDING_REVIEW", 0)
         response.settled_count = counts.get("SETTLED", 0)
         # 「申请取消中」：取消协商挂起期间徽标不再显示进行中
@@ -178,6 +183,23 @@ async def list_all_orders_for_admin(
         page_size=page_size,
         pages=pages,
     )
+
+
+@router.get("/orders/{order_id}/claims/{claim_id}/dispute-preview")
+async def claim_dispute_preview(order_id: int, claim_id: int, db: DatabaseSession,
+                                current_admin: Annotated[User, Depends(get_current_admin)]):
+    from app.services.marketing_service import subsidy_reclaim_share
+
+    order = await db.get(Order, order_id)
+    claim = await db.get(OrderClaim, claim_id)
+    if not order or not claim or claim.order_id != order_id:
+        raise HTTPException(404, "名额不存在")
+    if not claim.dispute_pending:
+        raise HTTPException(409, "该名额没有待处理争议")
+    held = await get_order_service(db)._publisher_escrow_held(order)
+    release = max(0, min(held, order.price))
+    coupon = await subsidy_reclaim_share(db, order, release=release)
+    return {"owner_refund": release - coupon, "coupon_reclaim": coupon, "booster_payout": 0}
 
 
 @router.put("/orders/{order_id}/intervene", response_model=OrderResponse)
@@ -289,24 +311,7 @@ async def intervene_order(
 
     await db.flush()
 
-    # Admin completion follows the same in-transaction, idempotent settlement
-    # path as customer confirmation. Only a still-active claim may be paid:
-    # order.booster_id can point at a cancelled booster after admin
-    # cancellation, and generic settlement by booster_id would pay that stale
-    # user. No active claim means nothing left to settle.
-    if payload.action == OrderStatus.COMPLETED and order.booster_id is not None:
-        active_claim_result = await db.execute(
-            select(OrderClaim).where(
-                OrderClaim.order_id == order.id,
-                OrderClaim.booster_id == order.booster_id,
-                OrderClaim.status.not_in(
-                    (ClaimLifecycleStatus.SETTLED, ClaimLifecycleStatus.CANCELLED)
-                ),
-            )
-        )
-        active_claim = active_claim_result.scalar_one_or_none()
-        if active_claim is not None:
-            await get_order_service(db)._settle_claim(order, active_claim)
+    # Active claims were excluded before closing. Per-claim review owns all payouts.
     await db.refresh(order)
     await send_order_system_message(
         db=db,
@@ -702,10 +707,20 @@ async def dashboard_user_growth(
 async def audit_log(
     db: DatabaseSession, current_admin: Annotated[User, Depends(get_current_admin)],
     page: Annotated[int, Query(ge=1)] = 1, page_size: Annotated[int, Query(ge=1, le=100)] = 30,
+    actor_id: Annotated[int | None, Query(ge=1)] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
 ):
+    from sqlalchemy import or_
     from app.models.admin_audit import AdminAuditLog
 
-    total = await db.scalar(select(func.count(AdminAuditLog.id)))
-    rows = (await db.scalars(select(AdminAuditLog).order_by(AdminAuditLog.id.desc())
+    filters = []
+    if actor_id is not None:
+        filters.append(AdminAuditLog.actor_id == actor_id)
+    if q and q.strip():
+        term = q.strip()
+        filters.append(or_(AdminAuditLog.path.contains(term, autoescape=True),
+                           AdminAuditLog.reason.contains(term, autoescape=True)))
+    total = await db.scalar(select(func.count(AdminAuditLog.id)).where(*filters))
+    rows = (await db.scalars(select(AdminAuditLog).where(*filters).order_by(AdminAuditLog.id.desc())
                             .offset((page - 1) * page_size).limit(page_size))).all()
     return {"items": rows, "total": total}

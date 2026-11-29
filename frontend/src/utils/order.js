@@ -109,6 +109,10 @@ import { formatDueCountdown, serverNow } from '@/utils/display'
 
 export function getClaimSettlementMeta(claim, now = serverNow()) {
   const status = claim?.status
+  if (claim?.dispute_pending) {
+    return { key: 'DISPUTED', label: '平台介入中', tagClass: 'tag !bg-warning-soft !text-warning',
+      isPendingReview: false, isPendingSettlement: false, countdown: null }
+  }
   if (status === 'DELIVERED' && !claim?.approved_at) {
     // 协商/争议处理中（settlement_paused）：结算倒计时被服务端暂停，
     // 不再显示倒计时或「待发布人审核」，明示已暂停，避免用户以为系统卡住。

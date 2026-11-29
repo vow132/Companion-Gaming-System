@@ -214,7 +214,7 @@ export const useServicesStore = defineStore('services', () => {
       return { success: true, data: response.data }
     } catch (err) {
       error.value = err.message
-      return { success: false, error: err.message }
+      return { success: false, error: err.message, detail: err.original?.response?.data?.detail }
     } finally {
       submitting.value = false
     }

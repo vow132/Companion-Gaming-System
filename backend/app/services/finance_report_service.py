@@ -46,7 +46,11 @@ SUMMARY_COLUMNS: list[tuple[str, str, tuple]] = [
     ("service_fee", "服务费结转", (T.SERVICE_FEE_SETTLE,)),
     ("withdraw_request", "提现申请", (T.WITHDRAWAL_FREEZE,)),
     ("withdraw_reject", "提现驳回", (T.WITHDRAWAL_REFUND,)),
-    ("withdraw_paid", "提现打款", (T.WITHDRAWAL_PAID,)),
+    ("withdraw_gross", "已打款申请毛额", (T.WITHDRAWAL_PAID,)),
+    ("withdraw_fee", "已打款提现手续费", (T.WITHDRAWAL_PAID,)),
+    ("withdraw_paid", "渠道实付净额", (T.WITHDRAWAL_PAID,)),
+    ("admin_deposit_in", "人工增加保证金", (T.ADMIN_DEPOSIT_IN,)),
+    ("admin_deposit_out", "人工扣减保证金", (T.ADMIN_DEPOSIT_OUT,)),
     ("compensation", "赔偿与扣划", DEDUCTION_TYPES),
     ("deposit_in", "保证金转入", (T.DEPOSIT_TRANSFER_IN,)),
     ("deposit_out", "保证金转出", (T.DEPOSIT_TRANSFER_OUT,)),
@@ -240,8 +244,11 @@ async def platform_summary(
     granularity = "month" if granularity == "month" else "day"
     utc_start, utc_end = _utc_bounds(start, end)
     period = _period_expr(WalletTransaction.created_at, granularity)
+    gross = func.abs(WalletTransaction.amount)
+    net = func.coalesce(func.nullif(WithdrawalRequest.net_amount, 0), gross)
+    measures = {"withdraw_fee": gross - net, "withdraw_paid": net}
     columns = [
-        func.sum(case((WalletTransaction.type.in_(types), func.abs(WalletTransaction.amount)), else_=0)).label(key)
+        func.sum(case((WalletTransaction.type.in_(types), measures.get(key, gross)), else_=0)).label(key)
         for key, _label, types in SUMMARY_COLUMNS
     ]
     adjust_in = func.sum(
@@ -252,6 +259,8 @@ async def platform_summary(
     ).label("adjust_out")
     result = await db.execute(
         select(period.label("p"), *columns, adjust_in, adjust_out)
+        .select_from(WalletTransaction)
+        .outerjoin(WithdrawalRequest, WithdrawalRequest.id == WalletTransaction.withdrawal_id)
         .join(Wallet, Wallet.id == WalletTransaction.wallet_id).join(User, User.id == Wallet.user_id)
         .where(User.role != UserRole.ADMIN, WalletTransaction.created_at >= utc_start, WalletTransaction.created_at < utc_end)
         .group_by("p")

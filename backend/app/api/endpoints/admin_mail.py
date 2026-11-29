@@ -1,11 +1,4 @@
-"""管理员：邮件设置（SMTP）与邮箱验证码开关。
-
-防锁死设计：注册/登录验证码只在「开关打开 **且** SMTP 已测试发信成功」时
-生效（``SiteSetting.smtp_ready``）。修改任何连接参数都会清空测试成功
-状态，必须重新测试；测试邮件只发给当前管理员自己的邮箱——保证打开
-登录验证码的那个人一定能收到验证码，不会把自己锁在门外。万一仍然
-锁死，用 ``python -m scripts.disable_email_codes`` 在服务器上关闭。
-"""
+"""管理员邮件设置。首次测试激活；轮换已验证连接前先测试候选配置。"""
 
 from datetime import datetime, timezone
 from typing import Annotated
@@ -78,28 +71,56 @@ async def update_mail_settings(
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> MailSettingsResponse:
     setting = await get_or_create_site_setting(db)
-    changed = False
+    await db.refresh(setting, with_for_update=True)
+    original = mail_service.SmtpConfig.from_setting(setting)
+    candidate = payload.model_copy(update={
+        "smtp_password": setting.smtp_password if payload.smtp_password is None else payload.smtp_password,
+    })
+    if original and original.password and payload.smtp_password is None and any(
+        getattr(candidate, field) != getattr(setting, field)
+        for field in ("smtp_host", "smtp_port", "smtp_security", "smtp_username")
+    ):
+        raise HTTPException(400, "更换服务器或登录账号时，请重新填写新服务器的发信授权码")
+    proposed = mail_service.SmtpConfig.from_setting(candidate)
+    changed = any(getattr(candidate, key) != getattr(setting, key) for key in (*_CONNECTION_FIELDS, "smtp_password"))
+    verified_at = setting.smtp_verified_at
+    if changed and setting.smtp_ready and proposed:
+        before = (original, verified_at, setting.register_email_code_enabled, setting.login_email_code_enabled)
+        recipient = current_admin.email
+        await db.commit()
+        await enforce_user_limit(current_admin.id, "mail_test", 5, 60, code="mail_test_rate_limited")
+        await _test_connection(proposed, recipient)
+        await db.refresh(setting, with_for_update=True)
+        current = (mail_service.SmtpConfig.from_setting(setting), setting.smtp_verified_at,
+                   setting.register_email_code_enabled, setting.login_email_code_enabled)
+        if before != current:
+            raise HTTPException(409, "测试期间邮件设置已修改，请刷新后保存")
+        verified_at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    elif changed:
+        if setting.smtp_ready and (payload.register_email_code_enabled or payload.login_email_code_enabled):
+            raise HTTPException(400, "邮箱验证已启用，请填写并测试新发信配置")
+        verified_at = None
     for field in _CONNECTION_FIELDS:
-        value = getattr(payload, field)
-        if field == "smtp_from_email" and value is not None:
-            value = str(value)
-        if getattr(setting, field) != value:
-            setattr(setting, field, value)
-            changed = True
+        setattr(setting, field, getattr(candidate, field))
     if payload.smtp_password is not None:
-        new_password = payload.smtp_password or None
-        if new_password != setting.smtp_password:
-            setting.smtp_password = new_password
-            changed = True
+        setting.smtp_password = payload.smtp_password or None
     setting.smtp_from_name = payload.smtp_from_name
     setting.register_email_code_enabled = payload.register_email_code_enabled
     setting.login_email_code_enabled = payload.login_email_code_enabled
-    if changed:
-        # 连接参数变了：之前的测试结果不再可信，验证码暂停生效直到重新测试
-        setting.smtp_verified_at = None
+    setting.smtp_verified_at = verified_at
     setting.updated_by = current_admin.id
     await db.flush()
     return await _response(db, setting)
+
+
+async def _test_connection(config: mail_service.SmtpConfig, recipient: str) -> None:
+    try:
+        await mail_service.send_mail(
+            config, to=recipient, subject="游戏服务平台 · SMTP 测试邮件",
+            text="这是一封管理员发信配置测试邮件。",
+        )
+    except mail_service.MailError as exc:
+        raise HTTPException(400, f"测试发送失败：{exc}") from exc
 
 
 @router.post("/test", response_model=MailTestResponse, summary="发送测试邮件")
@@ -113,23 +134,12 @@ async def send_test_mail(
     config = mail_service.SmtpConfig.from_setting(setting)
     if config is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="请先填写并保存 SMTP 服务器和发件邮箱")
-    site_name = setting.site_name or "游戏服务平台"
     to = current_admin.email
     # 发信最多 15 秒：先结束当前事务，不占着连接等 SMTP
     await db.commit()
-    try:
-        await mail_service.send_mail(
-            config,
-            to=to,
-            subject=f"【{site_name}】SMTP 测试邮件",
-            text=(
-                "这是一封测试邮件，收到说明邮件设置正确。\n\n"
-                "测试成功后，已开启的注册 / 登录邮箱验证码会立即生效。"
-            ),
-        )
-    except mail_service.MailError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=f"发送失败：{exc}") from exc
+    await _test_connection(config, to)
     setting = await get_or_create_site_setting(db)
+    await db.refresh(setting, with_for_update=True)
     # 发信期间配置被改过（另一个管理员保存了新参数）就不标记为已验证
     if mail_service.SmtpConfig.from_setting(setting) != config:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="测试期间邮件设置已被修改，请重新测试")

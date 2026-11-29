@@ -472,6 +472,9 @@ class OrderClaim(Base):
     # 取消协商挂起/订单争议期间暂停该名额的到账倒计时：调度器只结算
     # settlement_paused=False 的 DELIVERED 名额；处理完（协商拒绝/同意、
     # 争议撤销）后置回 False 恢复计时。
+    dispute_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    dispute_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    dispute_resolution: Mapped[str | None] = mapped_column(String(500), nullable=True)
     settlement_paused: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
     )

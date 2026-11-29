@@ -179,7 +179,7 @@ onMounted(fetchProfile)
             class="info-tile !p-5"
           >
             <div class="flex items-center justify-between gap-3">
-              <span class="text-sm text-ink-2">{{ review.reviewer?.username || '匿名用户' }}</span>
+              <span class="text-sm text-ink-2">{{ review.reviewer_name || '匿名用户' }}</span>
               <span class="text-warning text-sm">{{ starsDisplay(review.rating) }}</span>
             </div>
             <p v-if="review.content" class="mt-2 text-sm text-ink-2 leading-relaxed">{{ review.content }}</p>

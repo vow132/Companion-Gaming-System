@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
+from app.schemas.checkout import CheckoutConfirmation
 from pydantic import BaseModel, ConfigDict, Field, field_validator, field_serializer
 from app.schemas.serializers import serialize_datetime_utc
 
@@ -119,6 +120,7 @@ class BoosterServiceUpdate(BaseModel):
 class BoosterServiceOrderCreate(BaseModel):
     """Schema for creating an order from a service card."""
 
+    checkout: CheckoutConfirmation | None = None
     description_raw: str | None = Field(default=None, max_length=2000, description="需求描述")
     description_ai: str | None = Field(default=None, max_length=2000, description="AI 描述")
     price: Decimal | None = Field(default=None, gt=0, le=100000, description="确认价格")

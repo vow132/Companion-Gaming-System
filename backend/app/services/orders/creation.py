@@ -3,6 +3,8 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from app.schemas.checkout import CheckoutConfirmation
+from app.services.checkout_service import verify_quote
 from app.services.order_attachments import owned_attachments
 from app.services.orders.common import *  # noqa: F401,F403
 
@@ -130,6 +132,7 @@ class OrderCreationMixin:
         user: User,
         *,
         enforce_publish_permission: bool = True,
+        checkout: CheckoutConfirmation | None = None,
         source_fields: dict[str, Any] | None = None,
     ) -> Order:
         """
@@ -283,6 +286,8 @@ class OrderCreationMixin:
                     total=escrow_required,
                 )
             payable = escrow_required - coupon_discount
+            if checkout:
+                verify_quote(checkout, Decimal(source_fields["sku_snapshot"]["unit_price"]), payable)
             wallet_service = get_wallet_service(self._db)
             publisher_wallet = await wallet_service.get_or_create_wallet(user.id)
             publisher_wallet = await wallet_service._lock_wallet(publisher_wallet.id)
@@ -473,6 +478,7 @@ class OrderCreationMixin:
                     detail="预估时长至少 1 小时，且按 0.5 小时递增",
                 )
             price = (service.price_per_hour * estimated_hours).quantize(Decimal("0.01"))
+        verify_quote(payload.checkout, service.price_per_hour, _to_decimal(price))
         if _to_decimal(price) <= 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

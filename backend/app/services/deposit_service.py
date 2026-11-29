@@ -690,10 +690,6 @@ async def return_block_reason(db: AsyncSession, user_id: int) -> str | None:
     规则：没有未完成的名额，且最后一个已结算名额距今满 N 天
     （N 由后台「保证金管理」配置，默认 7 天）。
     """
-    from app.services.after_sale_service import has_pending_after_sale_for_booster
-
-    if await has_pending_after_sale_for_booster(db, user_id):
-        return "有进行中的售后，请先处理售后"
     cooldown_days = await get_return_cooldown_days(db)
 
     unfinished = await db.execute(
@@ -789,6 +785,11 @@ async def transfer_out(db: AsyncSession, user: User, amount: Decimal) -> None:
 
     wallet_service = get_wallet_service(db)
     wallet = await wallet_service.get_or_create_wallet(user.id)
+    from app.services.after_sale_service import pending_refund_reserve
+    wallet = await wallet_service._lock_wallet(wallet.id)
+    reserve = await pending_refund_reserve(db, user.id)
+    if reserve > 0 and wallet.available_balance + wallet.deposit_balance - amount < reserve:
+        raise HTTPException(400, f"售后处理中，需保留 ¥{reserve}，请减少转回金额")
     await wallet_service.transfer_from_deposit(wallet, amount=amount)
 
 

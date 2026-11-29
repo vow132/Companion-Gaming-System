@@ -5,6 +5,7 @@
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { usePurchaseIntent, completePurchase } from '@/utils/purchaseIntent'
 import { checkoutDraft, saveCheckoutDraft, clearCheckoutDraft } from '@/utils/checkoutDraft'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -25,6 +26,7 @@ const loading = ref(true)
 const submitting = ref(false)
 const error = ref('')
 const pickerOpen = ref(false)
+const couponRevision = ref(0)
 
 const form = reactive({
   sku_id: route.query.sku ? Number(route.query.sku) : null,
@@ -69,14 +71,13 @@ function goRecharge() {
   router.push({ name: 'wallet', query: { recharge: '1', amount: Math.ceil(shortfall.value), checkout: String(product.value.id) } })
 }
 
-
-
 async function submit() {
   if (!canSubmit.value) return
   submitting.value = true
   error.value = ''
   try {
     const order = await bossApi.orderProduct(product.value.id, {
+      checkout: usePurchaseIntent(auth.user.id, 'product', product.value.id, sku.value.price, payable.value),
       sku_id: form.sku_id,
       quantity: form.quantity,
       designated_booster_id: form.designated_booster_id || undefined,
@@ -87,10 +88,22 @@ async function submit() {
       notes: form.notes || undefined,
       coupon_id: coupon.value?.id || undefined,
     })
+    completePurchase(auth.user.id, 'product', product.value.id)
     clearCheckoutDraft()
     router.replace({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
+    const detail = e.original?.response?.data?.detail
+    if (detail?.code === 'checkout_changed' && detail.order_id) {
+      completePurchase(auth.user.id, 'product', product.value.id)
+      router.replace({ name: 'order-detail', params: { id: detail.order_id } })
+      return
+    }
     error.value = errorText(e, '下单失败，请稍后重试')
+    if (detail?.code === 'quote_changed') {
+      couponRevision.value += 1
+      try { product.value = await bossApi.product(product.value.id) }
+      catch { error.value = '报价已变更，请刷新页面查看最新金额。' }
+    }
   } finally {
     submitting.value = false
   }
@@ -227,7 +240,7 @@ onMounted(async () => {
             <span class="bx-num">¥{{ formatMoney(total) }}</span>
           </div>
           <div class="mt-2">
-            <CouponPicker v-model="coupon" scope="PRODUCT" :total="total" />
+            <CouponPicker :key="couponRevision" v-model="coupon" scope="PRODUCT" :total="total" />
           </div>
           <div class="mt-2 flex items-center justify-between text-sm">
             <span class="bx-muted">本单实付（托管）</span>

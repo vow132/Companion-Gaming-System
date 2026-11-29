@@ -465,6 +465,14 @@ async def test_after_approval_holds_until_due(
         )
     ).scalar_one()
 
+    preview_path = f"/orders/{order['id']}/claims/{claim.id}/review-preview"
+    preview = await client.get(preview_path, headers=auth_header(admin_user))
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["delay_hours"] == 24
+    assert Decimal(preview.json()["net_amount"]) == Decimal("100.00")
+    assert Decimal(preview.json()["fee_amount"]) == 0
+    assert (await client.get(preview_path, headers=auth_header(booster_user))).status_code == 404
+
     # 老板审核通过：只记录时间，不立即入账
     resp = await client.put(
         f"/orders/{order['id']}/claims/{claim.id}/review",

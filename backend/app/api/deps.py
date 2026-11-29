@@ -33,7 +33,7 @@ async def get_current_user(
         HTTPAuthorizationCredentials | None,
         Depends(security),
     ],
-    db: Annotated[AsyncSession, Depends(get_async_session)],
+    db: Annotated[AsyncSession, Depends(get_async_session, scope="function")],
 ) -> User:
     """
     Dependency to get the current authenticated user from JWT token.
@@ -262,7 +262,7 @@ async def get_optional_current_user(
         HTTPAuthorizationCredentials | None,
         Depends(security),
     ],
-    db: Annotated[AsyncSession, Depends(get_async_session)],
+    db: Annotated[AsyncSession, Depends(get_async_session, scope="function")],
 ) -> User | None:
     """
     Dependency to optionally get the current user.
@@ -305,7 +305,7 @@ CurrentActiveUser = Annotated[User, Depends(get_current_active_user)]
 CurrentVerifiedUser = Annotated[User, Depends(get_current_verified_user)]
 OptionalCurrentUser = Annotated[User | None, Depends(get_optional_current_user)]
 CurrentSessionId = Annotated[str | None, Depends(get_current_session_id)]
-DatabaseSession = Annotated[AsyncSession, Depends(get_async_session)]
+DatabaseSession = Annotated[AsyncSession, Depends(get_async_session, scope="function")]
 
 
 async def get_read_session(primary: DatabaseSession):
@@ -326,4 +326,4 @@ async def get_read_session(primary: DatabaseSession):
             await session.rollback()
 
 
-ReadDatabaseSession = Annotated[AsyncSession, Depends(get_read_session)]
+ReadDatabaseSession = Annotated[AsyncSession, Depends(get_read_session, scope="function")]

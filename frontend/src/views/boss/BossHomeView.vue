@@ -48,14 +48,36 @@ const entries = computed(() => [
     : { key: 'apply', title: '陪玩入驻', sub: '成为大神赚取收益', icon: 'spark', to: { name: 'boss-apply' } },
 ])
 
+const errors = ref({})
+let productRequest = 0
 async function loadProducts(reset = true) {
-  if (reset) { page.value = 1 } else { loadingMore.value = true }
+  if (!reset && (loadingMore.value || page.value >= pages.value)) return
+  const seq = ++productRequest
+  const next = reset ? 1 : page.value + 1
+  if (reset) { loading.value = true; products.value = [] }
+  loadingMore.value = !reset
+  delete errors.value.products
   try {
-    const data = await bossApi.products({ category_id: activeCategory.value, page: page.value, page_size: 12 })
+    const data = await bossApi.products({ category_id: activeCategory.value, page: next, page_size: 12 })
+    if (seq !== productRequest) return
     products.value = reset ? data.items : [...products.value, ...data.items]
     pages.value = data.pages
+    page.value = next
+  } catch {
+    if (seq === productRequest) errors.value.products = '商品加载失败'
   } finally {
-    loadingMore.value = false
+    if (seq === productRequest) { loadingMore.value = false; loading.value = false }
+  }
+}
+
+async function loadSection(name) {
+  delete errors.value[name]
+  try {
+    if (name === 'categories') categories.value = await bossApi.categories()
+    else if (name === 'featured') featured.value = (await bossApi.products({ featured: true, page_size: 8 })).items
+    else if (name === 'boosters') boosters.value = (await bossApi.boosters({ work_status: 'AVAILABLE', page_size: 4 })).items
+  } catch {
+    errors.value[name] = { categories: '商品分类加载失败', featured: '精选商品加载失败', boosters: '达人推荐加载失败' }[name]
   }
 }
 
@@ -66,7 +88,6 @@ function selectCategory(id) {
 
 function loadMore() {
   if (page.value >= pages.value) return
-  page.value += 1
   loadProducts(false)
 }
 
@@ -74,22 +95,9 @@ function search() {
   router.push({ name: 'boss-category', query: { q: keyword.value.trim() || undefined } })
 }
 
-onMounted(async () => {
-  try {
-    const [cats, feat, list, online] = await Promise.all([
-      bossApi.categories(),
-      bossApi.products({ featured: true, page_size: 8 }),
-      bossApi.products({ page_size: 12 }),
-      bossApi.boosters({ work_status: 'AVAILABLE', page_size: 4 }),
-    ])
-    categories.value = cats
-    featured.value = feat.items
-    products.value = list.items
-    pages.value = list.pages
-    boosters.value = online.items
-  } finally {
-    loading.value = false
-  }
+onMounted(() => {
+  loadProducts()
+  for (const name of ['categories', 'featured', 'boosters']) loadSection(name)
 })
 </script>
 
@@ -139,6 +147,12 @@ onMounted(async () => {
         <p class="truncate text-sm bx-muted">{{ notice }}</p>
       </div>
     </section>
+
+    <div v-if="Object.keys(errors).length" class="bx-container mt-6" role="status">
+      <p v-for="(message, section) in errors" :key="section" class="text-sm bx-muted">
+        {{ message }} <button type="button" class="underline" @click="section === 'products' ? loadProducts(products.length === 0) : loadSection(section)">重试</button>
+      </p>
+    </div>
 
     <!-- ── 精选 ───────────────────────────────────────── -->
     <section v-if="featured.length" class="bx-container mt-16 md:mt-24">
@@ -198,7 +212,7 @@ onMounted(async () => {
       <div v-else class="mt-6 grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
         <ProductCard v-for="product in products" :key="product.id" :product="product" />
       </div>
-      <p v-if="!loading && !products.length" class="py-16 text-center bx-muted">该分类下暂时没有服务</p>
+      <p v-if="!loading && !errors.products && !products.length" class="py-16 text-center bx-muted">该分类下暂时没有服务</p>
       <div v-if="page < pages" class="mt-8 flex justify-center">
         <button type="button" class="bx-btn bx-btn-ghost" :disabled="loadingMore" @click="loadMore">
           {{ loadingMore ? '加载中…' : '加载更多' }}

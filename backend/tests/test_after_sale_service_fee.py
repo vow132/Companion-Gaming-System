@@ -322,14 +322,14 @@ async def test_partial_after_sale_platform_bears_proportional_fee(
     assert total == Decimal("5.60")  # 已收 8.00 - 承担 2.40
 
 
-async def test_cancelled_order_without_income_keeps_booster_liable(
+async def test_cancelled_slot_with_returned_principal_has_no_fee_refund(
     client: AsyncClient,
     admin_user: dict,
     booster_user: dict,
     db_session: AsyncSession,
     make_captcha,
 ):
-    """取消单没有 ORDER_INCOME：platform_share=0，仍按全额从打手扣。"""
+    """取消已退本金时不再扣打手，也不冲减服务费。"""
     publisher = await _register(
         client, make_captcha, "asfee-cancel@example.com", "AsFeeCancel"
     )
@@ -350,27 +350,13 @@ async def test_cancelled_order_without_income_keeps_booster_liable(
     assert cancelled.status_code == 200, cancelled.text
     assert cancelled.json()["status"] == "CANCELLED"
 
-    # 取消单打手没有结算入账，先充 50 用于售后扣款。
     await _fund_wallet(client, admin_user, booster_id, "50.00")
-
     created = await _create_after_sale(client, publisher, order["id"], "30.00")
-    assert created.status_code == 201, created.text
-    approved = await _review(
-        client, admin_user, created.json()["id"], {"action": "approve"}
-    )
-    assert approved.status_code == 200, approved.text
-    assert "平台承担手续费" not in (approved.json()["decision_reason"] or "")
-
+    assert created.status_code == 400, created.text
     await db_session.rollback()
-    assert (await _wallet(db_session, booster_id)).available_balance == Decimal("20.00")
-    assert (await _wallet(db_session, publisher_id)).available_balance == Decimal("230.00")
-
-    booster_ledger = await _after_sale_ledger(
-        db_session, order_id=order["id"], user_id=booster_id
-    )
-    assert len(booster_ledger) == 1
-    assert booster_ledger[0].amount == Decimal("-30.00")
-    # 没有结单入账，也就不存在平台承担与任何平台收入。
+    assert (await _wallet(db_session, booster_id)).available_balance == Decimal("50.00")
+    assert (await _wallet(db_session, publisher_id)).available_balance == Decimal("200.00")
+    assert not await _after_sale_ledger(db_session, order_id=order["id"], user_id=booster_id)
     assert await _platform_rows(db_session, order["id"]) == []
 
 

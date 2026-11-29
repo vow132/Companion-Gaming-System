@@ -190,6 +190,12 @@ async def test_list_shows_all_users_recharges(
     resp = await client.get(RECORDS, headers=auth_header(admin_user))
     assert resp.status_code == 200
     data = resp.json()
+    payment_path = f"/wallet/recharge/mine/{mine['trade_no']}"
+    assert (await client.get(payment_path, headers=auth_header(registered_user))).json()["status"] == "PENDING"
+    assert (await client.get(payment_path, headers=auth_header(booster_user))).status_code == 404
+    await _pay(client, mine["trade_no"], "30.00")
+    assert (await client.get(payment_path, headers=auth_header(registered_user))).json()["status"] == "SUCCESS"
+
     trade_nos = {item["trade_no"] for item in data["items"]}
     assert trade_nos == {mine["trade_no"], other["trade_no"]}
     assert data["total"] == 2

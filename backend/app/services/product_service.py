@@ -77,6 +77,14 @@ def _mask_name(name: str) -> str:
     return name[0] + "*" * min(len(name) - 2, 3) + name[-1]
 
 
+def public_review(review: Review) -> BoosterReviewItem:
+    return BoosterReviewItem(
+        id=review.id, rating=review.rating, content=review.content,
+        reviewer_name=_mask_name(review.reviewer.username if review.reviewer else "老板"),
+        created_at=review.created_at,
+    )
+
+
 def _active_skus(product: Product) -> list[ProductSku]:
     return [sku for sku in product.skus if sku.is_active]
 
@@ -439,6 +447,7 @@ class ProductService:
             order_data,
             user,
             enforce_publish_permission=False,
+            checkout=payload.checkout,
             source_fields={
                 "order_source": "PRODUCT",
                 "product_id": product.id,
@@ -648,16 +657,7 @@ class ProductService:
         return BoosterProfileDetail(
             **card.model_dump(),
             created_at=user.created_at,
-            reviews=[
-                BoosterReviewItem(
-                    id=review.id,
-                    rating=review.rating,
-                    content=review.content,
-                    reviewer_name=_mask_name(review.reviewer.username if review.reviewer else "老板"),
-                    created_at=review.created_at,
-                )
-                for review in reviews
-            ],
+            reviews=[public_review(review) for review in reviews],
         )
 
     async def get_selected_product_ids(self, booster_id: int) -> list[int]:
@@ -728,6 +728,8 @@ class ProductService:
         self, period: Literal["day", "week", "all"]
     ) -> CustomerRankResponse:
         start = _period_start_utc(period, datetime.now(timezone.utc))
+        # Purchase-time amount held for the buyer, excluding platform coupon subsidy.
+        paid = Order.price * func.coalesce(Order.max_claims, 1) - func.coalesce(Order.coupon_discount, 0)
         filters = [
             Order.status != OrderStatus.CANCELLED,
             User.role != UserRole.ADMIN,
@@ -740,12 +742,12 @@ class ProductService:
                     User.username,
                     User.avatar_url,
                     func.count(Order.id),
-                    func.coalesce(func.sum(Order.price), 0),
+                    func.coalesce(func.sum(paid), 0),
                 )
                 .join(User, User.id == Order.user_id)
                 .where(and_(*filters))
                 .group_by(User.id, User.username, User.avatar_url)
-                .order_by(func.sum(Order.price).desc())
+                .order_by(func.sum(paid).desc())
                 .limit(30)
             )
         ).all()

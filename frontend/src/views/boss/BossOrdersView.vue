@@ -54,6 +54,7 @@ async function load(reset = true) {
   if (!reset && (loadingMore.value || loading.value || page.value >= pages.value)) return
   const sequence = ++loadSequence
   const next = reset ? 1 : page.value + 1
+  if (reset) { orders.value = []; pages.value = 1 }
   loading.value = reset
   loadingMore.value = !reset
   error.value = ''
@@ -93,7 +94,7 @@ onMounted(() => load(true))
         >{{ tab.label }}</button>
       </div>
 
-      <p v-if="error" class="message-error mt-4" role="alert">{{ error }} <button type="button" class="underline" @click="load(true)">重试</button></p>
+      <p v-if="error" class="message-error mt-4" role="alert">{{ error }} <button type="button" class="underline" @click="load(!orders.length)">重试</button></p>
       <div v-if="loading" class="mt-5 space-y-3">
         <div v-for="n in 4" :key="n" class="bx-skeleton h-28" />
       </div>
@@ -107,7 +108,7 @@ onMounted(() => load(true))
               </div>
               <p class="mt-3 line-clamp-2 text-[15px] font-semibold leading-snug">{{ order.title || order.game_name }}</p>
               <div class="mt-3 flex items-end justify-between">
-                <span class="text-xs bx-faint">{{ formatDateTime(order.created_at) }}</span>
+                <span class="text-xs bx-faint">{{ formatDateTime(order.created_at) }} · 查看详情</span>
                 <span class="bx-price text-2xl">¥{{ formatMoney(paidTotal(order)) }}</span>
               </div>
             </router-link>

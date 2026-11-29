@@ -8,6 +8,7 @@ import BottomSheet from '@/components/boss/BottomSheet.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import EmptyState from '@/components/boss/EmptyState.vue'
 import { LEVEL_LABEL, WORK_STATUS_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
+import { completePurchase, serviceAmount, usePurchaseIntent } from '@/utils/purchaseIntent'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
@@ -29,11 +30,14 @@ const resting = computed(() => booster.value?.work_status === 'RESTING')
 const servicePrice = computed(() => {
   const s = activeService.value
   if (!s) return 0
-  return s.price_unit === 'HOUR' ? Number(s.price) * Number(serviceForm.estimated_hours || 1) : Number(s.price)
+  return serviceAmount(s.price, serviceForm.estimated_hours || 1, s.price_unit)
 })
 
+const validHours = computed(() => activeService.value?.price_unit !== 'HOUR' || (
+  Number.isInteger(serviceForm.estimated_hours * 2) && serviceForm.estimated_hours >= 1 && serviceForm.estimated_hours <= 100
+))
 const wallet = ref(null)
-const serviceShortfall = computed(() => Math.max(0, servicePrice.value - Number(wallet.value?.available_balance || 0)))
+const serviceShortfall = computed(() => Math.max(0, Math.round(servicePrice.value * 100) - Math.round(Number(wallet.value?.available_balance || 0) * 100)) / 100)
 
 async function openService(service) {
   if (!authStore.isAuthenticated) {
@@ -48,20 +52,36 @@ async function openService(service) {
 }
 
 async function submitService() {
-  if (!wallet.value || serviceShortfall.value || submitting.value) return
+  if (!validHours.value || !wallet.value || serviceShortfall.value || submitting.value) return
   submitting.value = true
   orderError.value = ''
   try {
-    const order = await bossApi.orderService(activeService.value.id, {
+    const service = activeService.value
+    const order = await bossApi.orderService(service.id, {
+      checkout: usePurchaseIntent(authStore.user.id, 'service', service.id, service.price, servicePrice.value),
       estimated_hours: activeService.value.price_unit === 'HOUR' ? Number(serviceForm.estimated_hours) : undefined,
       server: serviceForm.server || undefined,
       notes: serviceForm.notes || undefined,
       game_account: serviceForm.game_account || undefined,
       game_password: serviceForm.game_password || undefined,
     })
+    completePurchase(authStore.user.id, 'service', service.id)
     router.push({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
+    const detail = e.original?.response?.data?.detail
+    if (detail?.code === 'checkout_changed' && detail.order_id) {
+      completePurchase(authStore.user.id, 'service', activeService.value.id)
+      router.push({ name: 'order-detail', params: { id: detail.order_id } })
+      return
+    }
     orderError.value = errorText(e, '下单失败')
+    if (detail?.code === 'quote_changed') {
+      try {
+        const serviceId = activeService.value.id
+        booster.value = await bossApi.booster(booster.value.id)
+        activeService.value = cards.value.find((item) => item.id === serviceId) || null
+      } catch { orderError.value = '报价已变更，请刷新页面查看最新金额。' }
+    }
   } finally {
     submitting.value = false
   }
@@ -167,7 +187,7 @@ onMounted(async () => {
       </section>
     </div>
 
-    <BottomSheet :open="!!activeService" :title="activeService?.title || ''" @close="activeService = null">
+    <BottomSheet :open="!!activeService" :title="activeService?.title || ''" @close="!submitting && (activeService = null)">
       <div v-if="activeService" class="space-y-4">
         <label v-if="activeService.price_unit === 'HOUR'" class="block">
           <span class="bx-field-label">预估时长（小时）</span>
@@ -187,7 +207,7 @@ onMounted(async () => {
         <p v-if="orderError" class="text-sm" style="color: var(--bx-danger)" role="alert">{{ orderError }}</p>
       </div>
       <template #footer>
-        <button type="button" class="bx-btn bx-btn-primary bx-btn-block" :disabled="submitting || !wallet || serviceShortfall > 0" @click="submitService">
+        <button type="button" class="bx-btn bx-btn-primary bx-btn-block" :disabled="submitting || !validHours || !wallet || serviceShortfall > 0" @click="submitService">
           {{ submitting ? '提交中…' : `确认支付 ¥${formatMoney(servicePrice)}` }}
         </button>
       </template>

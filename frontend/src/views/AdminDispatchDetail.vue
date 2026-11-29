@@ -512,10 +512,39 @@ async function refundOrder() {
 
 // ── 争议处理：PUT /admin/orders/{id}/intervene（action 取自后端 allowed_actions） ──
 
+const disputeNotes = ref({})
+const hasActiveClaims = computed(() => claims.value.some(claim => ['CLAIMED', 'DELIVERED'].includes(claim.status)))
+
+async function resolveClaimDispute(claim, action) {
+  const reason = (disputeNotes.value[claim.id] || '').trim()
+  if (!reason) {
+    message.value = { type: 'error', text: '请填写名额裁决原因' }
+    return
+  }
+  const label = action === 'resume' ? '恢复履约和原审核进度' : '取消该名额并退回对应托管'
+  actionKey.value = 'claim-dispute'
+  try {
+    let details = '本次即时结算与退款均为 0。'
+    if (action === 'cancel') {
+      const { data } = await api.get(`/admin/orders/${order.value.id}/claims/${claim.id}/dispute-preview`)
+      details = `预计退给发单人 ${formatPrice(data.owner_refund)}，收回优惠补贴 ${formatPrice(data.coupon_reclaim)}，打手新增结算 ${formatPrice(data.booster_payout)}。`
+    }
+    if (!window.confirm(`名额 #${claim.id}：${label}？\n${details}`)) return
+    await api.post(`/admin/orders/${order.value.id}/claims/${claim.id}/resolve-dispute`, { action, reason })
+    message.value = { type: 'success', text: `名额 #${claim.id} 已裁决` }
+    delete disputeNotes.value[claim.id]
+    await Promise.all([fetchOrder(), ordersStore.fetchClaims(order.value.id)])
+  } catch (err) {
+    message.value = { type: 'error', text: err.message || '裁决失败' }
+  } finally {
+    actionKey.value = ''
+  }
+}
+
 async function interveneOrder(action) {
-  const label = action === 'COMPLETED' ? '完结并结算给打手' : '取消订单'
+  const label = action === 'COMPLETED' ? '关单并退回未用托管' : '取消订单'
   const hint = action === 'COMPLETED'
-    ? '订单将变为 COMPLETED 并按现有逻辑结算给打手。'
+    ? '将关闭订单并向发单人退回未用托管。此操作的打手新增结算额为 0。'
     : '订单将变为 CANCELLED；如已支付，需再点「退款」退回款项。'
   if (!window.confirm(`确定对订单 #${order.value.id} 执行「${label}」吗？${hint}`)) return
   actionKey.value = `intervene-${action}`
@@ -691,7 +720,7 @@ onMounted(async () => {
       <!-- 子导航：订单详情 / 接单名单 / 审核列表 -->
       <nav class="tab-bar" aria-label="派单处理视图">
         <button type="button" :class="detailTab === 'info' ? 'tab-pill-active' : 'tab-pill'" @click="detailTab = 'info'">订单详情</button>
-        <button type="button" :class="detailTab === 'claims' ? 'tab-pill-active' : 'tab-pill'" @click="detailTab = 'claims'">接单名单</button>
+        <button type="button" :class="detailTab === 'claims' ? 'tab-pill-active' : 'tab-pill'" @click="detailTab = 'claims'">接单名单<span v-if="claims.some(claim => claim.dispute_pending)"> · 待裁决</span></button>
         <button type="button" :class="detailTab === 'review' ? 'tab-pill-active' : 'tab-pill'" @click="detailTab = 'review'">
           审核列表<span v-if="pendingReviewCount" class="ml-1 rounded-full bg-warning px-1.5 text-xs text-white">{{ pendingReviewCount }}</span>
         </button>
@@ -923,6 +952,16 @@ onMounted(async () => {
               </div>
               <span v-if="claim.is_first" class="tag shrink-0 !bg-warning-soft !text-warning">首抢</span>
             </div>
+            <div v-if="claim.dispute_pending" class="my-2 space-y-2">
+              <p class="text-warning">名额争议 · {{ claim.dispute_reason || '待管理员裁决' }}</p>
+              <p class="text-sm">恢复后按原交付和审核规则结算。取消本名额将退回对应未用托管，打手本次新增结算为 0。</p>
+              <label class="label" :for="'dispute-reason-' + claim.id">裁决理由</label>
+              <input :id="'dispute-reason-' + claim.id" v-model="disputeNotes[claim.id]" class="input" maxlength="500">
+              <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn-secondary" :disabled="Boolean(actionKey)" @click="resolveClaimDispute(claim, 'resume')">恢复本名额履约</button>
+                <button type="button" class="btn-danger" :disabled="Boolean(actionKey)" @click="resolveClaimDispute(claim, 'cancel')">取消本名额并退回托管</button>
+              </div>
+            </div>
             <!-- 次行：左下单号；右下接单时间 -->
             <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
               <p class="text-xs tabular-nums text-ink-3">单号 #{{ claim.id }}</p>
@@ -1043,10 +1082,10 @@ onMounted(async () => {
             <button
               type="button"
               class="btn-success min-h-[44px] !px-4 !py-2"
-              :disabled="actionKey === 'intervene-COMPLETED'"
+              :disabled="Boolean(actionKey) || hasActiveClaims || claimsLoading"
               @click="interveneOrder('COMPLETED')"
             >
-              {{ actionKey === 'intervene-COMPLETED' ? '结算中…' : '完结并结算给打手' }}
+              {{ actionKey === 'intervene-COMPLETED' ? '关单中…' : '关单并退回未用托管' }}
             </button>
             <button
               type="button"
@@ -1137,7 +1176,7 @@ onMounted(async () => {
           </div>
 
           <!-- 打款区：仅待审核时显示 -->
-          <div v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at" class="mt-5 space-y-3">
+          <div v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5 space-y-3">
             <label class="flex cursor-pointer items-start gap-3 rounded-tile border border-line-1 p-4" :class="reviewModal.payout.mode === 'full' ? 'border-primary bg-primary-soft' : ''">
               <input v-model="reviewModal.payout.mode" type="radio" value="full" class="mt-1" />
               <div>
@@ -1187,7 +1226,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at" class="mt-5">
+          <div v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5">
             <label class="label" for="admin-delivery-rejection-reason">驳回原因（至少 3 个字符）</label>
             <textarea
               id="admin-delivery-rejection-reason"
@@ -1204,7 +1243,7 @@ onMounted(async () => {
           <div class="mt-6 flex flex-wrap justify-end gap-3">
             <button type="button" class="btn-secondary !px-5 !py-2" @click="closeReviewModal">关闭</button>
             <button
-              v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at"
+              v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending"
               type="button"
               class="btn-danger !px-5 !py-2"
               :disabled="reviewModal.submitting || reviewModal.rejectReason.trim().length < 3"
@@ -1212,7 +1251,7 @@ onMounted(async () => {
             >
               {{ reviewModal.submitting ? '提交中…' : '驳回并要求重传' }}
             </button>
-            <button v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at" type="button" class="btn-success !px-5 !py-2" :disabled="reviewModal.submitting" @click="submitPayout">
+            <button v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" type="button" class="btn-success !px-5 !py-2" :disabled="reviewModal.submitting" @click="submitPayout">
               {{ reviewModal.submitting ? '确认中…' : (reviewModal.payout.mode === 'full' ? '审核通过（全额到账）' : '确认部分到账') }}
             </button>
           </div>

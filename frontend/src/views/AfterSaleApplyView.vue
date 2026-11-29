@@ -44,6 +44,9 @@ const submitted = ref(false)
 
 const reasonLen = computed(() => reason.value.length)
 const orderPrice = computed(() => {
+  const booster = boosterId.value ?? order.value?.booster_id
+  const cap = order.value?.after_sale_max_amount_by_booster?.[booster]
+  if (cap != null) return Number(cap)
   if (order.value?.after_sale_max_amount != null) return Number(order.value.after_sale_max_amount)
   const unitCents = Math.round(Number(order.value?.price || 0) * 100)
   const couponCents = Math.round(Number(order.value?.coupon_discount || 0) * 100)
@@ -53,8 +56,8 @@ const orderPrice = computed(() => {
 const amountValue = computed(() => Number(amount.value))
 const amountError = computed(() => {
   if (amount.value === '') return ''
-  if (!Number.isFinite(amountValue.value) || amountValue.value <= 0) {
-    return '售后金额必须大于 0'
+  if (!Number.isFinite(amountValue.value) || amountValue.value < 0) {
+    return '售后金额不能为负数'
   }
   if (amountValue.value > orderPrice.value) {
     return `售后金额不能超过每个名额的实付金额 ${formatPrice(orderPrice.value)}`
@@ -82,7 +85,7 @@ async function loadOrder() {
     const [claims, records] = await Promise.all([
       ordersStore.fetchClaims(orderId), afterSalesStore.fetchOrderAfterSales(orderId),
     ])
-    const handled = new Set((records.data || []).filter((item) => ['APPROVED', 'PENDING'].includes(item.status)).map((item) => item.booster_id))
+    const handled = new Set((records.data || []).filter((item) => (item.status === 'APPROVED' && Number(item.amount) > 0) || item.status === 'PENDING').map((item) => item.booster_id))
     const all = claims.data || []
     candidates.value = all.filter((claim) => (claim.status === 'SETTLED' || result.data.status === 'CANCELLED') && !handled.has(claim.booster_id))
     noEligibleClaim.value = !candidates.value.length && (all.length > 0 || !result.data.booster_id)
@@ -286,7 +289,6 @@ onMounted(loadOrder)
           </div>
         </div>
 
-        <!-- 售后金额：>0 且 ≤ 派单价 -->
         <div>
           <label class="label" for="after-sale-amount">售后金额（元）</label>
           <input
@@ -295,13 +297,13 @@ onMounted(loadOrder)
             type="number"
             min="0"
             step="0.01"
-            :max="orderPrice || undefined"
+            :max="orderPrice"
             class="input"
             :class="{ 'input-error': amountError }"
             placeholder="请输入期望的售后金额"
           />
           <p class="mt-2 text-xs leading-5 text-ink-2">
-            售后金额不能超过每个名额的实付金额 {{ formatPrice(orderPrice) }}；客服核实后按平台规则处理。
+            仅需协助解决服务问题时可填 0 元。如需退款，当前名额最高可申请 {{ formatPrice(orderPrice) }}。
           </p>
           <p v-if="amountError" class="mt-2 text-xs text-danger">{{ amountError }}</p>
         </div>

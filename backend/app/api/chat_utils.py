@@ -5,6 +5,8 @@ Provides helpers for broadcasting order-related system messages.
 
 import asyncio
 
+from sqlalchemy import select
+from app.models.order import Order, OrderClaim
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.post_commit import run_after_commit
@@ -41,8 +43,25 @@ async def send_order_system_message(
     chat_service = get_chat_service(db)
     connection_manager = get_connection_manager()
     conversations = await chat_service.list_order_conversations(order_id)
+    if not conversations:
+        return
+    meta = meta_json or {}
+    if meta.get("claim_id"):
+        found = await db.scalar(select(OrderClaim.booster_id).where(
+            OrderClaim.order_id == order_id, OrderClaim.id == meta["claim_id"]))
+        recipients = {found} if found else set()
+    elif meta.get("booster_id"):
+        recipients = {meta["booster_id"]}
+    elif meta.get("event") in {"order_disputed", "admin_intervened"}:
+        # Legacy whole-order details lack a reliable subject on a multi-slot order.
+        subject = await db.scalar(select(Order.booster_id).where(Order.id == order_id, Order.max_claims == 1))
+        recipients = {subject} if subject else set()
+    else:
+        recipients = set((await db.scalars(select(OrderClaim.booster_id).where(OrderClaim.order_id == order_id))).all())
     broadcasts: list[tuple[int, dict]] = []
     for conversation in conversations:
+        if conversation.counterpart_user_id not in recipients:
+            continue
         system_message = await chat_service.send_system_message(
             conversation_id=conversation.id,
             content=content,

@@ -174,7 +174,7 @@ async def export_payout_batch(
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> Response:
     svc = WithdrawalPayoutService(db)
-    content, filename = await svc.export_batch_xls(batch_id)
+    content, filename = await svc.export_batch_xls(batch_id, current_admin.id)
     return Response(
         content=content,
         media_type="application/vnd.ms-excel",

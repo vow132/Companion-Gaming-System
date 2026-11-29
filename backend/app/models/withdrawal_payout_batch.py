@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import Enum as PyEnum
 
-from sqlalchemy import Enum, Integer, Numeric, String
+from sqlalchemy import JSON, Enum, Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -27,11 +27,13 @@ class WithdrawalPayoutBatchStatus(str, PyEnum):
     打款批次生命周期：
 
     OPEN    -- 刚创建，等待导入打款回单
-    CLOSED  -- 已导入回单（回单快照见 success_*/fail_* 字段与 reference_no）
+    PARTIAL -- 已导入回单，但仍有待核销或待核对的明细
+    CLOSED  -- 所有明细均已核销，回执无待核对差异
     """
 
     OPEN = "OPEN"
     CLOSED = "CLOSED"
+    PARTIAL = "PARTIAL"
 
 
 class WithdrawalPayoutBatch(Base):
@@ -133,6 +135,9 @@ class WithdrawalPayoutBatch(Base):
         Integer,
         nullable=True,
     )
+
+    receipt_exceptions: Mapped[list[dict] | None] = mapped_column(JSON)
+    unresolved_rows: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     # 导出后冻结批次成员。
     exported_at: Mapped[datetime | None] = mapped_column(nullable=True)

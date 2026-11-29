@@ -7,6 +7,7 @@ from app.models.admin_audit import AdminAuditLog as AdminAuditLog
 from app.models.base import Base, TimestampMixin
 from app.models.announcement import Announcement, AnnouncementFrequency, AnnouncementView
 from app.models.booster_service import BoosterService
+from app.models.checkout import CheckoutIntent as CheckoutIntent
 from app.models.chat import (
     Conversation,
     ConversationParticipant,

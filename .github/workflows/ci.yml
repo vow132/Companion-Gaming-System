@@ -169,6 +169,15 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=10
+      restore-mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-restore-only
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=10s --health-timeout=5s --health-retries=10
     steps:
       - uses: actions/checkout@v4
       - name: Build production image
@@ -181,7 +190,7 @@ jobs:
             -e DB_URL=mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting \
             -e SECRET_KEY=ci-test-secret-key-0123456789abcdef \
             -e DEEPSEEK_API_KEY=ci-placeholder \
-            -e MYSQL_ROOT_PASSWORD=rootpassword \
+            -e RESTORE_DB_URL=mysql+aiomysql://root:ci-restore-only@127.0.0.1:3307/mysql \
             gbp-backend:ci sh -ec '
               alembic upgrade head
               python -c "from app.services.db_backup_service import dump_database_to_path; dump_database_to_path(\"/tmp/backup.sql.gz\", include_notifications=False)"
@@ -192,13 +201,43 @@ jobs:
   stack-e2e:
     name: Full stack e2e (compose)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Build images
         run: |
           docker build --target production -t gbp-backend:ci ./backend
           docker build --target production -t gbp-frontend:ci ./frontend
+      - name: Scan production images for fixable vulnerabilities
+        id: image_scan
+        continue-on-error: true
+        shell: bash
+        env:
+          GRYPE_VERSION: "0.122.1"
+          GRYPE_SHA256: f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
+        run: |
+          set -euo pipefail
+          mkdir -p .work/image-scan-tools .work/image-scan-reports
+          archive=.work/image-scan-tools/grype.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/grype_${GRYPE_VERSION}_linux_amd64.tar.gz" -o "$archive"
+          echo "${GRYPE_SHA256}  ${archive}" | sha256sum --check
+          tar -xzf "$archive" -C .work/image-scan-tools grype
+          export GRYPE_DB_CACHE_DIR="$GITHUB_WORKSPACE/.work/grype-db"
+          status=0
+          for component in backend frontend; do
+            .work/image-scan-tools/grype "docker:gbp-${component}:ci" --only-fixed --fail-on high -o table \
+              2>&1 | tee ".work/image-scan-reports/${component}.txt" || status=1
+          done
+          exit "$status"
+      - name: Upload production image scan reports
+        if: "!cancelled() && steps.image_scan.outcome != 'skipped'"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-image-vulnerabilities
+          path: .work/image-scan-reports/*.txt
+          include-hidden-files: true
+          if-no-files-found: warn
       - name: Generate .env (init-env.sh) and start the stack
         run: |
           ./scripts/init-env.sh > /dev/null
@@ -243,6 +282,11 @@ jobs:
       - name: Stack logs on failure
         if: failure()
         run: docker compose logs --no-color | tail -300
+      - name: Enforce production image vulnerability gate
+        if: "!cancelled() && steps.image_scan.outcome == 'failure'"
+        run: |
+          echo "::error::Production image scan failed. See the scan step and production-image-vulnerabilities reports."
+          exit 1
 
   # ── 前端：构建 + 单元测试 ─────────────────────────────────────────────
   frontend:
@@ -261,6 +305,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
         run: npm ci
+      - name: Audit frontend dependencies
+        run: npm audit --audit-level=high
       - name: Build
         run: npm run build
       - name: Test
@@ -300,6 +346,7 @@ jobs:
           file: ./backend/Dockerfile
           target: production
           push: true
+          sbom: true
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
           tags: |
@@ -316,6 +363,7 @@ jobs:
           file: ./frontend/Dockerfile
           target: production
           push: true
+          sbom: true
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
           tags: |

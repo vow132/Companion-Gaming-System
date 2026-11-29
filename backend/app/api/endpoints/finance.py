@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from app.models.admin_audit import AdminAuditLog
 from app.api.deps import CurrentUser, DatabaseSession, get_current_admin
 from app.core.product_time import product_local_date
 from app.models.user import User, UserRole
@@ -133,6 +134,8 @@ async def finance_summary(
         content = finance_report_service.to_csv(
             report["rows"], finance_report_service.SUMMARY_CSV_HEADERS, report["totals"]
         )
+        db.add(AdminAuditLog(actor_id=_admin.id, method="GET", path="/admin/finance/summary",
+                             reason=f"导出对账报表 {start_day} 至 {end_day}，共 {len(report['rows'])} 行"))
         return _csv_response(content, f"finance-{granularity}-{start_day}-{end_day}.csv")
     return {
         **report,
@@ -157,6 +160,8 @@ async def booster_income(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if format == "csv":
         content = finance_report_service.to_csv(rows, finance_report_service.BOOSTER_CSV_HEADERS)
+        db.add(AdminAuditLog(actor_id=_admin.id, method="GET", path="/admin/finance/booster-income",
+                             reason=f"导出打手收入月报 {month}，共 {len(rows)} 行"))
         return _csv_response(content, f"booster-income-{month}.csv")
     return {
         "month": month,

@@ -12,6 +12,13 @@ from app.models.user import User
 from tests.conftest import auth_header
 
 
+def _checkout(unit_price, quantity=1):
+    from uuid import uuid4
+
+    return {"intent_id": str(uuid4()), "unit_price": str(unit_price),
+            "payable": str(Decimal(str(unit_price)) * Decimal(str(quantity)))}
+
+
 async def _fund(client: AsyncClient, admin: dict, user_id: int, amount: str = "500.00") -> None:
     resp = await client.post(
         f"/admin/users/{user_id}/adjust-balance",
@@ -231,7 +238,7 @@ async def test_boss_orders_product_with_escrow_and_hall_scope(
     ace_sku = _sku(product, "王牌打手")
     resp = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": ace_sku["id"], "boss_contact": "wx_boss"},
+        json={"checkout": _checkout(ace_sku["price"]), "sku_id": ace_sku["id"], "boss_contact": "wx_boss"},
         headers=auth_header(registered_user),
     )
     assert resp.status_code == 201, resp.text
@@ -250,6 +257,12 @@ async def test_boss_orders_product_with_escrow_and_hall_scope(
     hall = (await client.get("/orders/", headers=auth_header(booster_user))).json()
     assert order["id"] not in hall_ids(hall)
 
+    # 下单后运营将实时规格改为普通，原单仍按购买时的王牌档履约。
+    from app.models.product import ProductSku
+    sku_row = await db_session.get(ProductSku, ace_sku["id"])
+    sku_row.required_level = "NORMAL"
+    await db_session.commit()
+
     # 勾选商品后仍看不到：规格要求王牌，打手是普通等级
     await client.put(
         "/boosters/me/products", json={"product_ids": [product["id"]]}, headers=auth_header(booster_user)
@@ -259,6 +272,11 @@ async def test_boss_orders_product_with_escrow_and_hall_scope(
     denied = await client.put(f"/orders/{order['id']}/accept", headers=auth_header(booster_user))
     assert denied.status_code == 403
 
+    detail_path = f"/orders/{order['id']}"
+    assert (await client.get(detail_path, headers=auth_header(booster_user))).status_code == 403
+    consult = {"target_user_id": boss_id, "order_id": order["id"]}
+    assert (await client.post("/chat/conversations", json=consult, headers=auth_header(booster_user))).status_code == 403
+
     # 升为王牌后可见、可接
     booster = (
         await db_session.execute(select(User).where(User.email == "booster@example.com"))
@@ -267,6 +285,8 @@ async def test_boss_orders_product_with_escrow_and_hall_scope(
     await db_session.commit()
     hall = (await client.get("/orders/", headers=auth_header(booster_user))).json()
     assert order["id"] in hall_ids(hall)
+    assert (await client.get(detail_path, headers=auth_header(booster_user))).status_code == 200
+    assert (await client.post("/chat/conversations", json=consult, headers=auth_header(booster_user))).status_code == 200
     accepted = await client.put(f"/orders/{order['id']}/accept", headers=auth_header(booster_user))
     assert accepted.status_code == 200, accepted.text
 
@@ -277,13 +297,13 @@ async def test_boss_orders_product_with_escrow_and_hall_scope(
     normal_sku = _sku(product, "普通打手")
     second = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
+        json={"checkout": _checkout(normal_sku["price"]), "sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
         headers=auth_header(registered_user),
     )
     assert second.status_code == 201, second.text
     third = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
+        json={"checkout": _checkout(normal_sku["price"]), "sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
         headers=auth_header(registered_user),
     )
     assert third.status_code == 400
@@ -298,7 +318,7 @@ async def test_product_order_rejects_insufficient_balance_and_bad_designation(
 
     broke = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
+        json={"checkout": _checkout(normal_sku["price"]), "sku_id": normal_sku["id"], "boss_contact": "wx_boss"},
         headers=auth_header(registered_user),
     )
     assert broke.status_code == 400
@@ -310,7 +330,7 @@ async def test_product_order_rejects_insufficient_balance_and_bad_designation(
     # 达人没勾选该商品，不能被指定
     not_offered = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss", "designated_booster_id": booster_id},
+        json={"checkout": _checkout(normal_sku["price"]), "sku_id": normal_sku["id"], "boss_contact": "wx_boss", "designated_booster_id": booster_id},
         headers=auth_header(registered_user),
     )
     assert not_offered.status_code == 400
@@ -320,7 +340,7 @@ async def test_product_order_rejects_insufficient_balance_and_bad_designation(
     )
     designated = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": normal_sku["id"], "boss_contact": "wx_boss", "designated_booster_id": booster_id},
+        json={"checkout": _checkout(normal_sku["price"]), "sku_id": normal_sku["id"], "boss_contact": "wx_boss", "designated_booster_id": booster_id},
         headers=auth_header(registered_user),
     )
     assert designated.status_code == 201, designated.text
@@ -329,7 +349,7 @@ async def test_product_order_rejects_insufficient_balance_and_bad_designation(
     # 管理员不能买商品
     admin_buy = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": normal_sku["id"], "boss_contact": "x"},
+        json={"checkout": _checkout(normal_sku["price"]), "sku_id": normal_sku["id"], "boss_contact": "x"},
         headers=auth_header(admin_user),
     )
     assert admin_buy.status_code == 403
@@ -340,17 +360,23 @@ async def test_customer_rank_masks_names(
 ):
     product = await _create_product(client, admin_user)
     await _fund(client, admin_user, registered_user["user"]["id"])
-    await client.post(
+    bought = await client.post(
         f"/products/{product['id']}/order",
-        json={"sku_id": _sku(product, "普通打手")["id"], "boss_contact": "wx"},
+        json={"checkout": _checkout("30", 2), "quantity": 2, "sku_id": _sku(product, "普通打手")["id"], "boss_contact": "wx"},
         headers=auth_header(registered_user),
     )
+    assert bought.status_code == 201, bought.text
+    from tests.test_marketing import _claim, _publish, _template
+    template = await _template(client, admin_user)
+    coupon = await _claim(client, registered_user, template["id"])
+    two_seats = await _publish(client, registered_user, price="55", max_claims=2, coupon_id=coupon["id"])
+    assert two_seats.status_code == 201, two_seats.text
     rank = await client.get("/products/leaderboard/customers", params={"period": "all"})
     assert rank.status_code == 200
     items = rank.json()["items"]
     assert items[0]["display_name"] != registered_user["user"]["username"]
     assert "*" in items[0]["display_name"]
-    assert Decimal(items[0]["total_amount"]) == Decimal("30.00")
+    assert Decimal(items[0]["total_amount"]) == Decimal("150.00")  # 30 × 2 items + 55 × 2 seats − 20
 
 
 async def test_admin_can_upload_product_image(
@@ -418,7 +444,7 @@ async def test_product_sold_count_adds_quantity_atomically(
     for quantity in (2, 3):
         resp = await client.post(
             f"/products/{product['id']}/order",
-            json={"sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
+            json={"checkout": _checkout(sku["price"], quantity), "sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
             headers=auth_header(registered_user),
         )
         assert resp.status_code == 201, resp.text
@@ -481,7 +507,7 @@ async def test_daily_limit_counts_units_not_orders(
     async def buy(quantity: int):
         return await client.post(
             f"/products/{product['id']}/order",
-            json={"sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
+            json={"checkout": _checkout(sku["price"], quantity), "sku_id": sku["id"], "quantity": quantity, "boss_contact": "wx_boss"},
             headers=auth_header(registered_user),
         )
 
@@ -508,7 +534,7 @@ async def test_daily_limit_holds_under_concurrent_orders(
         *(
             client.post(
                 f"/products/{product['id']}/order",
-                json={"sku_id": sku["id"], "boss_contact": "wx_boss"},
+                json={"checkout": _checkout(sku["price"]), "sku_id": sku["id"], "boss_contact": "wx_boss"},
                 headers=auth_header(registered_user),
             )
             for _ in range(3)
@@ -546,7 +572,7 @@ async def test_hourly_service_order_requires_min_one_hour(
     for hours in ("0.01", "0.5", "1.2"):
         resp = await client.post(
             f"/services/{service.id}/order",
-            json={"estimated_hours": hours},
+            json={"estimated_hours": hours, "checkout": _checkout(40)},
             headers=auth_header(registered_user),
         )
         assert resp.status_code == 400, (hours, resp.text)
@@ -554,7 +580,7 @@ async def test_hourly_service_order_requires_min_one_hour(
 
     ok = await client.post(
         f"/services/{service.id}/order",
-        json={"estimated_hours": "1.5"},
+        json={"estimated_hours": "1.5", "checkout": _checkout(40, "1.5")},
         headers=auth_header(registered_user),
     )
     assert ok.status_code == 201, ok.text
@@ -584,13 +610,13 @@ async def test_hall_digest_snapshot_matches_sql_path(
     for prod, sku_name in ((product, "普通打手"), (product, "王牌打手"), (other, "普通打手")):
         resp = await client.post(
             f"/products/{prod['id']}/order",
-            json={"sku_id": _sku(prod, sku_name)["id"], "boss_contact": "wx"},
+            json={"checkout": _checkout(_sku(prod, sku_name)["price"]), "sku_id": _sku(prod, sku_name)["id"], "boss_contact": "wx"},
             headers=auth_header(registered_user),
         )
         assert resp.status_code == 201, resp.text
     extra = await client.post(
         f"/products/{other['id']}/order",
-        json={"sku_id": _sku(other, "普通打手")["id"], "boss_contact": "wx"},
+        json={"checkout": _checkout(_sku(other, "普通打手")["price"]), "sku_id": _sku(other, "普通打手")["id"], "boss_contact": "wx"},
         headers=auth_header(registered_user),
     )
     assert extra.status_code == 201
@@ -617,3 +643,29 @@ async def test_hall_digest_snapshot_matches_sql_path(
     sql, snap = await both(admin)
     assert sql == snap and sql[0] == 4
     ttl_cache.clear()
+
+
+async def test_checkout_retries_match_price_and_charge_once(client, admin_user, registered_user):
+    import asyncio
+
+    product = await _create_product(client, admin_user)
+    await _fund(client, admin_user, registered_user["user"]["id"])
+    sku = _sku(product, "普通打手")
+    path = f"/products/{product['id']}/order"
+    auth = auth_header(registered_user)
+    form = {"sku_id": sku["id"], "boss_contact": "test"}
+    missing = await client.post(path, headers=auth, json=form)
+    assert missing.status_code == 409 and missing.json()["detail"]["code"] == "checkout_upgrade_required"
+    form["checkout"] = _checkout("20")
+    changed = await client.post(path, headers=auth, json=form)
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "quote_changed"
+    before = (await client.get("/wallet", headers=auth)).json()["available_balance"]
+    form["checkout"].update(unit_price=sku["price"], payable=sku["price"])
+    ordered = await asyncio.gather(*(client.post(path, headers=auth, json=form) for _ in range(2)))
+    assert [resp.status_code for resp in ordered] == [201, 201], [r.text for r in ordered]
+    assert ordered[0].json()["id"] == ordered[1].json()["id"]
+    after = (await client.get("/wallet", headers=auth)).json()["available_balance"]
+    assert Decimal(before) - Decimal(after) == Decimal(sku["price"])
+    conflict = await client.post(path, headers=auth, json={**form, "boss_contact": "other"})
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["order_id"] == ordered[0].json()["id"]

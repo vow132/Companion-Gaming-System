@@ -81,6 +81,8 @@ class Notification(Base):
         nullable=False,
     )
 
+    push_claimed_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
     # Optional link for click-through (e.g. /orders/123)
     link: Mapped[str | None] = mapped_column(
         String(500),

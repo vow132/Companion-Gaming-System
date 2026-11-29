@@ -27,10 +27,9 @@ router = APIRouter(prefix="/admin/deposit", tags=["admin-deposit"])
 
 # 只统计真正改变保证金余额的划转：用户/管理员「余额 ⇄ 保证金」。
 # 炸单/取消/售后扣款是保证金被抵扣，不属于「转入转出」，留在各自业务记录里。
-_LEDGER_TYPES = (
-    WalletTransactionType.DEPOSIT_TRANSFER_IN,
-    WalletTransactionType.DEPOSIT_TRANSFER_OUT,
-)
+_DEPOSIT_IN = (WalletTransactionType.DEPOSIT_TRANSFER_IN, WalletTransactionType.ADMIN_DEPOSIT_IN)
+_DEPOSIT_OUT = (WalletTransactionType.DEPOSIT_TRANSFER_OUT, WalletTransactionType.ADMIN_DEPOSIT_OUT)
+_LEDGER_TYPES = _DEPOSIT_IN + _DEPOSIT_OUT
 
 
 def _money(value: object) -> Decimal:
@@ -231,11 +230,11 @@ async def list_deposit_transactions(
     list_conditions = list(conditions)
     if direction == "in":
         list_conditions.append(
-            WalletTransaction.type == WalletTransactionType.DEPOSIT_TRANSFER_IN
+            WalletTransaction.type.in_(_DEPOSIT_IN)
         )
     elif direction == "out":
         list_conditions.append(
-            WalletTransaction.type == WalletTransactionType.DEPOSIT_TRANSFER_OUT
+            WalletTransaction.type.in_(_DEPOSIT_OUT)
         )
 
     total = int(
@@ -281,7 +280,7 @@ async def list_deposit_transactions(
 
     items: list[AdminDepositLedgerItem] = []
     for row in rows:
-        is_in = row.tx_type == WalletTransactionType.DEPOSIT_TRANSFER_IN
+        is_in = row.tx_type in _DEPOSIT_IN
         deposit_amount = _money(row.tx_amount)
         # 可用余额变动直接取流水快照差：用户自助划转时等于 amount；
         # 管理员 adjust_deposit 只动保证金池，快照差自然是 0，不能拿 amount 当余额变动。
@@ -315,8 +314,7 @@ async def list_deposit_transactions(
                     func.sum(
                         case(
                             (
-                                WalletTransaction.type
-                                == WalletTransactionType.DEPOSIT_TRANSFER_IN,
+                                WalletTransaction.type.in_(_DEPOSIT_IN),
                                 func.abs(WalletTransaction.amount),
                             ),
                             else_=0,
@@ -328,8 +326,7 @@ async def list_deposit_transactions(
                     func.sum(
                         case(
                             (
-                                WalletTransaction.type
-                                == WalletTransactionType.DEPOSIT_TRANSFER_IN,
+                                WalletTransaction.type.in_(_DEPOSIT_IN),
                                 1,
                             ),
                             else_=0,
@@ -341,8 +338,7 @@ async def list_deposit_transactions(
                     func.sum(
                         case(
                             (
-                                WalletTransaction.type
-                                == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
+                                WalletTransaction.type.in_(_DEPOSIT_OUT),
                                 func.abs(WalletTransaction.amount),
                             ),
                             else_=0,
@@ -354,8 +350,7 @@ async def list_deposit_transactions(
                     func.sum(
                         case(
                             (
-                                WalletTransaction.type
-                                == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
+                                WalletTransaction.type.in_(_DEPOSIT_OUT),
                                 1,
                             ),
                             else_=0,
@@ -367,8 +362,7 @@ async def list_deposit_transactions(
                     func.distinct(
                         case(
                             (
-                                WalletTransaction.type
-                                == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
+                                WalletTransaction.type.in_(_DEPOSIT_OUT),
                                 Wallet.user_id,
                             ),
                             else_=None,
@@ -380,8 +374,7 @@ async def list_deposit_transactions(
                         case(
                             (
                                 and_(
-                                    WalletTransaction.type
-                                    == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
+                                    WalletTransaction.type == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
                                     WalletTransaction.operator_id.is_(None),
                                 ),
                                 func.abs(WalletTransaction.amount),
@@ -396,8 +389,7 @@ async def list_deposit_transactions(
                         case(
                             (
                                 and_(
-                                    WalletTransaction.type
-                                    == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
+                                    WalletTransaction.type == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
                                     WalletTransaction.operator_id.is_(None),
                                 ),
                                 1,
@@ -412,8 +404,7 @@ async def list_deposit_transactions(
                         case(
                             (
                                 and_(
-                                    WalletTransaction.type
-                                    == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
+                                    WalletTransaction.type == WalletTransactionType.DEPOSIT_TRANSFER_OUT,
                                     WalletTransaction.operator_id.is_(None),
                                 ),
                                 Wallet.user_id,

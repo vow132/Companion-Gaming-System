@@ -83,3 +83,32 @@ async def test_subscription_requires_browser_provider(client, registered_user):
     payload = {**SUBSCRIPTION, "endpoint": "https://example.org/subscription"}
     response = await client.post("/push/subscribe", json=payload, headers=auth_header(registered_user))
     assert response.status_code == 422
+
+
+async def test_device_signout_stops_push_and_notification_is_dispatched_once(client, registered_user, monkeypatch, db_session):
+    from app.core.config import settings
+    from app.models.notification import Notification, NotificationType
+    from app.services import web_push
+
+    headers = auth_header(registered_user)
+    user_id = registered_user["user"]["id"]
+    assert (await client.post("/push/subscribe", json=SUBSCRIPTION, headers=headers)).is_success
+    sent = []
+    monkeypatch.setattr(settings, "PUSH_ENABLED", True)
+    monkeypatch.setattr(settings, "PUSH_VAPID_PUBLIC_KEY", "test")
+    monkeypatch.setattr(settings, "PUSH_VAPID_PRIVATE_KEY", "test")
+    monkeypatch.setattr(web_push, "_send", lambda endpoint, keys, payload: sent.append(payload["id"]))
+
+    async def notification():
+        item = Notification(user_id=user_id, type=NotificationType.ORDER_ACCEPTED, title="接单", content="已接单")
+        db_session.add(item)
+        await db_session.commit()
+        return {"id": item.id}
+
+    first = await notification()
+    await web_push.push_user_notification(user_id, first)
+    await web_push.push_user_notification(user_id, first)
+    assert sent == [first["id"]]
+    assert (await client.post("/auth/logout", headers=headers)).is_success
+    await web_push.push_user_notification(user_id, await notification())
+    assert sent == [first["id"]]

@@ -1002,12 +1002,16 @@ export const useOrdersStore = defineStore('orders', () => {
     }
   }
 
-  async function disputeOrder(orderId, reason = '') {
+  async function disputeOrder(orderId, reason = '', claimId = null) {
     loading.value = true
     error.value = null
 
     try {
       const params = reason ? { reason } : {}
+      if (claimId) {
+        const response = await api.post(`/orders/${orderId}/claims/${claimId}/dispute`, null, { params })
+        return { success: true, data: response.data }
+      }
       const response = await api.put(`/orders/${orderId}/dispute`, null, { params })
 
       const index = orders.value.findIndex(o => o.id === orderId)
@@ -1199,6 +1203,28 @@ export const useOrdersStore = defineStore('orders', () => {
     cancelRequestsLoading.value = false
   }
 
+  function resetPrivateCaches() {
+    orderDetailCacheById.value = {}
+    ordersCacheByKey.value = {}
+    ordersCacheKeyByContext.value = { hall: '', minePublished: '' }
+    ordersLoadingByContext.value = { hall: false, minePublished: false }
+    paginationByContext.value = {
+      hall: { page: 1, pageSize: 20, total: 0, pages: 0 },
+      minePublished: { page: 1, pageSize: 20, total: 0, pages: 0 },
+    }
+    myClaimsCache.value = {}
+    myClaimsLoaded.value = false
+    orderListActiveRequests.clear()
+    orderListSilentQueued.clear()
+    activeOrdersCacheKey = ''
+    activeMyClaimsCacheKey = ''
+    orderDetailRequestSeq++
+    claimsRequestSeq++
+    myClaimsRequestSeq++
+    cancelRequestsRequestSeq++
+    digestRequestSeq++
+  }
+
   function clearError() {
     error.value = null
   }
@@ -1270,6 +1296,7 @@ export const useOrdersStore = defineStore('orders', () => {
     refundOrder,
     setFilters,
     setPage,
+    resetPrivateCaches,
     clearAnalysisResult,
     clearCurrentOrder,
     clearError,

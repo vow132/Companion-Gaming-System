@@ -1,4 +1,5 @@
 <script setup>
+import api from '@/utils/api'
 import { checkoutDraft, setCheckoutTrade } from '@/utils/checkoutDraft'
 import { rawKeyFor } from '@/utils/signedImage'
 import SignedImage from '@/components/SignedImage.vue'
@@ -183,7 +184,6 @@ async function fetchRechargeData() {
   // 管理员同样可以充值（便于联调），因此不做角色区分
   await Promise.all([
     walletStore.fetchRechargeConfig(),
-    walletStore.fetchMyRecharges({ page: 1 }),
   ])
 }
 
@@ -439,12 +439,40 @@ const transactionsPagination = computed(() => walletStore.transactionsPagination
 const myWithdrawals = computed(() => walletStore.myWithdrawals)
 const myWithdrawalsPagination = computed(() => walletStore.myWithdrawalsPagination)
 const myRecharges = computed(() => walletStore.myRecharges)
-watch(myRecharges, (items) => {
+let paymentPollTimer
+let checkingPayment = false
+let walletMounted = false
+let paymentChecks = 0
+
+async function checkCheckoutPayment() {
   const draft = checkoutDraft(authStore.user?.id)
-  if (!draft?.tradeNo || !items.some((item) => item.trade_no === draft.tradeNo && item.status === 'SUCCESS')) return
-  setCheckoutTrade(authStore.user.id, null)
-  router.replace({ name: 'boss-checkout', params: { id: draft.productId }, query: { resume: '1' } })
-})
+  if (!walletMounted || !draft?.tradeNo || document.hidden || checkingPayment) return
+  checkingPayment = true
+  clearTimeout(paymentPollTimer)
+  try {
+    const { data } = await api.get(`/wallet/recharge/mine/${encodeURIComponent(draft.tradeNo)}`)
+    if (!walletMounted || checkoutDraft(authStore.user?.id)?.tradeNo !== draft.tradeNo) return
+    if (data.status === 'SUCCESS') {
+      setCheckoutTrade(authStore.user.id, null)
+      await walletStore.fetchWallet()
+      if (walletMounted) router.replace({ name: 'boss-checkout', params: { id: draft.productId }, query: { resume: '1' } })
+      return
+    }
+    if (['FAILED', 'CLOSED'].includes(data.status)) {
+      setCheckoutTrade(authStore.user.id, null)
+      return
+    }
+  } catch { /* Temporary failures are retried while the order is pending. */ }
+  finally { checkingPayment = false }
+  if (++paymentChecks < 15 && walletMounted) paymentPollTimer = setTimeout(checkCheckoutPayment, 4000)
+}
+
+function resumePaymentCheck() {
+  if (!document.hidden) {
+    paymentChecks = 0
+    checkCheckoutPayment()
+  }
+}
 const myRechargesPagination = computed(() => walletStore.myRechargesPagination)
 
 function messageClass(type) {
@@ -557,6 +585,8 @@ function handleWithdrawalsPage(page) {
 
 async function refreshAll() {
   await Promise.all([
+    walletStore.fetchMyRecharges({ page: 1 }),
+    checkCheckoutPayment(),
     walletStore.fetchWallet(),
     walletStore.fetchTransactions({ page: 1 }),
     walletStore.fetchMyWithdrawals({ page: 1 }),
@@ -565,6 +595,8 @@ async function refreshAll() {
 }
 
 onMounted(() => {
+  walletMounted = true
+  document.addEventListener('visibilitychange', resumePaymentCheck)
   // 从接单失败弹窗「去充值」跳转过来：直接打开充值弹层，并清掉 URL 参数避免重进再弹
   if (route.query.recharge === '1' && !authStore.isAdmin) {
     checkoutRecharge.value = resumeCheckout.value?.productId === Number(route.query.checkout)
@@ -584,6 +616,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  walletMounted = false
+  clearTimeout(paymentPollTimer)
+  document.removeEventListener('visibilitychange', resumePaymentCheck)
   if (countdownTimer) window.clearInterval(countdownTimer)
   if (withdrawHighlightTimer) window.clearTimeout(withdrawHighlightTimer)
 })
@@ -851,7 +886,7 @@ onUnmounted(() => {
       <div v-if="withdrawQuotaNotice.text" class="message-info mt-4">{{ withdrawQuotaNotice.text }}</div>
 
       <!-- 售后进行中冻结提现：与提现机会提示同款位置/样式 -->
-      <div v-if="afterSaleWithdrawBlocked" class="message-warning mt-4">售后处理中，暂不能提现，请等待售后结案<button
+      <div v-if="afterSaleWithdrawBlocked" class="message-warning mt-4">有待处理的售后。如涉及退款，提现后需保留相应金额。<button
         v-if="pendingAfterSale"
         type="button"
         class="btn-ghost ml-2 !px-3 !py-1 !text-xs"
@@ -961,7 +996,7 @@ onUnmounted(() => {
         </div>
 
         <div class="lg:col-span-2">
-          <button class="btn-primary w-full py-3 sm:w-auto sm:!px-10" :disabled="submittingWithdrawal || walletStore.submitting || withdrawQuotaNotice.blocked || afterSaleWithdrawBlocked">
+          <button class="btn-primary w-full py-3 sm:w-auto sm:!px-10" :disabled="submittingWithdrawal || walletStore.submitting || withdrawQuotaNotice.blocked">
             {{ submittingWithdrawal ? '提交中...' : '提交申请' }}
           </button>
           <p class="helper-text">
@@ -1063,7 +1098,7 @@ onUnmounted(() => {
 
             <div class="flex flex-col items-end gap-2">
               <span :class="['tag', getWithdrawalStatusTagClass(item.status)]">
-                {{ getWithdrawalStatusLabel(item.status) }}
+                {{ item.in_transit_at && ['PENDING', 'APPROVED'].includes(item.status) ? '渠道代付在途' : getWithdrawalStatusLabel(item.status) }}
               </span>
               <p v-if="item.paid_at" class="text-xs text-ink-3">打款于 {{ formatDateTime(item.paid_at) }}</p>
             </div>

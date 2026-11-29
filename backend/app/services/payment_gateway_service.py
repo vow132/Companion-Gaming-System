@@ -17,7 +17,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.payment_gateway import PaymentGateway
-from app.models.recharge import RechargeOrder
+from app.models.recharge import RechargeOrder, RechargeStatus
 
 logger = logging.getLogger(__name__)
 
@@ -146,10 +146,11 @@ async def list_gateways(db: AsyncSession) -> list[PaymentGateway]:
     return list(result.scalars().all())
 
 
-async def get_gateway(db: AsyncSession, gateway_id: int) -> PaymentGateway:
-    result = await db.execute(
-        select(PaymentGateway).where(PaymentGateway.id == gateway_id)
-    )
+async def get_gateway(db: AsyncSession, gateway_id: int, *, lock: bool = False) -> PaymentGateway:
+    query = select(PaymentGateway).where(PaymentGateway.id == gateway_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(query)
     gateway = result.scalar_one_or_none()
     if gateway is None:
         raise HTTPException(
@@ -158,11 +159,12 @@ async def get_gateway(db: AsyncSession, gateway_id: int) -> PaymentGateway:
     return gateway
 
 
-async def get_active_gateway(db: AsyncSession) -> PaymentGateway | None:
+async def get_active_gateway(db: AsyncSession, *, lock: bool = False) -> PaymentGateway | None:
     """当前启用的网关；未配置或未启用时返回 ``None``。"""
-    result = await db.execute(
-        select(PaymentGateway).where(PaymentGateway.is_active.is_(True)).limit(1)
-    )
+    query = select(PaymentGateway).where(PaymentGateway.is_active.is_(True)).limit(1)
+    if lock:
+        query = query.with_for_update(read=True).execution_options(populate_existing=True)
+    result = await db.execute(query)
     gateway = result.scalar_one_or_none()
     if gateway is None or not gateway.enabled:
         return None
@@ -285,7 +287,7 @@ async def update_gateway(
     enabled: bool = True,
 ) -> PaymentGateway:
     """修改网关。``secret_key`` 为空表示保持原密钥不变。"""
-    gateway = await get_gateway(db, gateway_id)
+    gateway = await get_gateway(db, gateway_id, lock=True)
     name, submit_url, query_url = _validate_gateway_fields(
         name=name,
         submit_url=submit_url,
@@ -299,6 +301,14 @@ async def update_gateway(
             detail="当前正在使用的网关不能停用，请先切换到另一家",
         )
 
+    if (merchant_id != gateway.merchant_id or (secret_key and secret_key.strip() != gateway.secret_key)
+            or submit_url != gateway.submit_url or query_url != gateway.query_url
+            or append_submit_php != gateway.append_submit_php):
+        pending = await db.scalar(select(func.count(RechargeOrder.id)).where(
+            RechargeOrder.gateway_id == gateway.id, RechargeOrder.status == RechargeStatus.PENDING
+        ).with_for_update())
+        if pending:
+            raise HTTPException(409, f"网关有 {pending} 笔在途充值，请新建并切换网关，保留原网关用于核销")
     gateway.name = name
     gateway.submit_url = submit_url
     gateway.append_submit_php = append_submit_php
