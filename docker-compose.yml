@@ -8,14 +8,14 @@ services:
   # Database Service - MySQL 8.0
   # ===========================================================================
   db:
-    image: ${MYSQL_IMAGE:-mysql:8.0}
+    image: ${MYSQL_IMAGE:-mysql:8.4}
     restart: unless-stopped
     environment:
       TZ: ${TZ:-UTC}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?先运行 ./scripts/init-env.sh 生成 .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-game_boosting}
       MYSQL_USER: ${MYSQL_USER:-boosting_user}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-boosting_password}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?先运行 ./scripts/init-env.sh 生成 .env}
       MYSQL_CHARSET: utf8mb4
       MYSQL_COLLATION: utf8mb4_unicode_ci
     # 内网服务：不发布宿主机端口，仅供 compose 网络内的 backend 访问
@@ -25,15 +25,15 @@ services:
       - ./docker/mysql/conf.d:/etc/mysql/conf.d:ro
     networks:
       - game-boosting-network
+    # MySQL 8.4 LTS：默认 caching_sha2_password（aiomysql 与镜像内的 mysqldump 均支持）
     command: >
-      --default-authentication-plugin=mysql_native_password
       --default-time-zone='+00:00'
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
       --innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-256M}
       --max-connections=${MYSQL_MAX_CONNECTIONS:-500}
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-rootpassword}"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -69,7 +69,7 @@ services:
     restart: unless-stopped
     environment:
       TZ: ${TZ:-UTC}
-      DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD:-boosting_password}@db:3306/${MYSQL_DATABASE:-game_boosting}
+      DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-game_boosting}
       # 连接池按「每个 worker」计：总连接 ≈ WEB_CONCURRENCY × (POOL + OVERFLOW)，
       # 须小于 MySQL max_connections（默认 500）并留出备份/运维余量。
       DB_POOL_SIZE: ${DB_POOL_SIZE:-25}
@@ -78,15 +78,15 @@ services:
       DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1200}
       DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
       DB_HEALTH_TIMEOUT: ${DB_HEALTH_TIMEOUT:-3}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?先运行 ./scripts/init-env.sh 生成 .env}
       # 多进程共享状态与 worker 数（WEB_CONCURRENCY>1 必须有 REDIS_URL）
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
-      # 敏感字段加密密钥（逗号分隔，首个用于加密）；留空沿用 SECRET_KEY 派生密钥
-      DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:-}
+      # 敏感字段加密密钥（逗号分隔，首个用于加密，其余仅解密，用于轮换）
+      DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:?先运行 ./scripts/init-env.sh 生成 .env}
       # API Keys
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-your_api_key_here}
-      SECRET_KEY: ${SECRET_KEY:-your_super_secret_key_change_in_production}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      SECRET_KEY: ${SECRET_KEY:?先运行 ./scripts/init-env.sh 生成 .env}
       # Web Push / VAPID（私钥仅从服务器 .env 注入，不提交到仓库）
       PUSH_ENABLED: ${PUSH_ENABLED:-false}
       PUSH_VAPID_PUBLIC_KEY: ${PUSH_VAPID_PUBLIC_KEY:-}

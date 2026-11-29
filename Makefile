@@ -3,7 +3,7 @@
 # Simplifies Docker and development commands
 # =============================================================================
 
-.PHONY: help build up down restart logs shell migrate clean dev prod
+.PHONY: help build up down restart logs shell migrate clean dev prod verify-backup
 
 # Default target
 help:
@@ -133,3 +133,7 @@ health:
 	@echo "Checking service health..."
 	@curl -s http://localhost:8000/health | python -m json.tool || echo "Backend not responding"
 	@curl -s http://localhost:80/nginx-health || echo "Frontend not responding"
+
+# 备份恢复演练：把最近一次成功的 COS 备份恢复到临时库并校验（建议每周一次）
+verify-backup:
+	docker-compose exec backend python -m scripts.verify_backup_restore

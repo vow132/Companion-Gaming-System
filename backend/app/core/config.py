@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     MYSQLDUMP_BIN: str = "mysqldump"
 
     # DeepSeek API Configuration
-    DEEPSEEK_API_KEY: str
+    DEEPSEEK_API_KEY: str = ""
 
     # Security Configuration
     SECRET_KEY: str

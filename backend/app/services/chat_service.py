@@ -14,7 +14,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, joinedload, selectinload
 
-from app.api.rate_limit import enforce_user_limit
 from app.core.security import escape_like
 from app.core.title_rules import apply_title_replacements
 from app.models.chat import (
@@ -183,6 +182,10 @@ class ChatService:
         # 严格限流只覆盖「确实要新建 ORDER 会话」的路径：上面的 existing
         # 查询已全部未命中，不会误伤历史会话的打开/续聊。
         if order is not None:
+            # 延迟导入：service 层在模块级导入 app.api 会拉起整个路由树，
+            # 单独导入任何 service（脚本、后台任务）都会循环导入失败。
+            from app.api.rate_limit import enforce_user_limit
+
             await enforce_user_limit(
                 current_user_id,
                 _NEW_ORDER_CONVERSATION_SCOPE,

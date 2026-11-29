@@ -151,7 +151,7 @@ class UserService:
             return admin
 
         password = settings.DEFAULT_ADMIN_PASSWORD
-        if not password or len(password) < 8:
+        if not password or len(password) < 8 or password.lower().startswith("change_me"):
             logger.warning(
                 "DEFAULT_ADMIN_PASSWORD is empty or too short (<8 chars). "
                 "Skipping admin bootstrap. Set a strong password in your "

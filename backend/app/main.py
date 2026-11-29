@@ -188,16 +188,42 @@ _PLACEHOLDER_SECRET_KEYS = {
 }
 
 
+def _is_placeholder(value: str | None) -> bool:
+    text = (value or "").strip()
+    return text in _PLACEHOLDER_SECRET_KEYS or text.lower().startswith("change_me")
+
+
 def _check_deployment_config() -> None:
-    """启动前拦截会导致严重故障/漏洞的部署配置。"""
-    if settings.SECRET_KEY.strip() in _PLACEHOLDER_SECRET_KEYS and not settings.DEBUG:
+    """启动前拦截会导致严重故障/漏洞的部署配置（DEBUG 开发模式除外）。"""
+    if settings.DEBUG:
+        if settings.WEB_CONCURRENCY > 1 and not (settings.REDIS_URL or "").strip():
+            raise RuntimeError("WEB_CONCURRENCY>1 需要配置 REDIS_URL")
+        return
+    from cryptography.fernet import Fernet
+    from sqlalchemy.engine import make_url
+
+    db_password = make_url(settings.DB_URL).password
+    if _is_placeholder(db_password):
+        raise RuntimeError("数据库密码仍是占位值，拒绝启动。请运行 ./scripts/init-env.sh 生成 .env。")
+    keys = [k.strip() for k in (settings.DATA_ENCRYPTION_KEYS or "").split(",") if k.strip()]
+    if not keys:
+        raise RuntimeError(
+            "未配置 DATA_ENCRYPTION_KEYS（敏感字段加密密钥），拒绝启动。"
+            "请运行 ./scripts/init-env.sh 生成 .env。"
+        )
+    for key in keys:
+        try:
+            Fernet(key.encode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError("DATA_ENCRYPTION_KEYS 中有无效的 Fernet 密钥") from exc
+    if _is_placeholder(settings.SECRET_KEY):
         # 用公开的默认密钥签名令牌 = 任何人都能伪造管理员令牌。
         raise RuntimeError(
             "SECRET_KEY 仍是占位默认值，拒绝启动。请在 .env 中设置一个随机长密钥"
             "（例如 python -c \"import secrets;print(secrets.token_urlsafe(48))\"）。"
         )
-    if len(settings.SECRET_KEY) < 32 and not settings.DEBUG:
-        logger.error("SECRET_KEY 少于 32 个字符，强度不足，请尽快更换")
+    if len(settings.SECRET_KEY) < 32:
+        raise RuntimeError("SECRET_KEY 少于 32 个字符，强度不足，拒绝启动。")
     if settings.WEB_CONCURRENCY > 1 and not (settings.REDIS_URL or "").strip():
         raise RuntimeError(
             "WEB_CONCURRENCY>1 需要配置 REDIS_URL：验证码、限流、在线状态和 "
