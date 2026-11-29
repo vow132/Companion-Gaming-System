@@ -197,3 +197,44 @@ async def test_admin_publisher_and_disabled_users_do_not_see_broadcast(
     booster.can_accept = False
     await db_session.commit()
     assert await _new_order_items(client, booster_user) == []
+
+
+async def test_deep_pagination_is_complete_and_ordered(
+    client, db_session, admin_user, booster_user
+):
+    """跨越归并段与深页的分页：不重、不漏、按时间倒序（深页直接映射 offset）。"""
+    from app.models.notification import Notification, NotificationType
+
+    publisher_id = admin_user["user"]["id"]
+    booster_id = booster_user["user"]["id"]
+    now = _now()
+    for minutes in (5, 30, 90):
+        await _broadcast(db_session, publisher_id, age_minutes=minutes)
+    # 个人通知：一部分比最老的广播新，大部分更早（最多 20 天前）
+    for index in range(27):
+        db_session.add(
+            Notification(
+                user_id=booster_id,
+                type=NotificationType.ORDER_DELIVERED,
+                title=f"个人{index}",
+                content="x",
+                link="/orders/1",
+                is_read=index % 2 == 0,
+                created_at=now - timedelta(minutes=index * 7 + 1) - timedelta(days=index // 9),
+            )
+        )
+    await db_session.commit()
+
+    seen, stamps = [], []
+    for page in range(1, 8):
+        resp = await client.get(
+            "/notifications",
+            params={"page": page, "page_size": 5},
+            headers=auth_header(booster_user),
+        )
+        body = resp.json()
+        assert body["total"] == 30
+        seen += [item["id"] for item in body["items"]]
+        stamps += [item["created_at"] for item in body["items"]]
+    assert len(seen) == 30 and len(set(seen)) == 30
+    assert stamps == sorted(stamps, reverse=True)

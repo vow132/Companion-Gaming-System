@@ -123,6 +123,7 @@ async def _notification_cleanup_loop() -> None:
         cleanup_old_notifications,
         cleanup_stale_user_sessions,
     )
+    from app.services.email_code_service import cleanup_old_codes
 
     async def _cleanup() -> None:
         async with async_session_factory() as session:
@@ -144,6 +145,8 @@ async def _notification_cleanup_loop() -> None:
                 retention_days=settings.USER_SESSION_RETENTION_DAYS,
                 batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
             )
+        async with async_session_factory() as session:
+            await cleanup_old_codes(session, batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE)
 
     while True:
         await asyncio.sleep(settings.NOTIFICATION_CLEANUP_INTERVAL_SECONDS)
@@ -201,6 +204,17 @@ _PLACEHOLDER_SECRET_KEYS = {
 }
 
 
+def _is_valid_login_email(value: str) -> bool:
+    """与登录/注册接口同一套邮箱校验（pydantic EmailStr）。"""
+    from pydantic import EmailStr, TypeAdapter, ValidationError
+
+    try:
+        TypeAdapter(EmailStr).validate_python(value)
+        return True
+    except ValidationError:
+        return False
+
+
 def _is_placeholder(value: str | None) -> bool:
     text = (value or "").strip()
     return text in _PLACEHOLDER_SECRET_KEYS or text.lower().startswith("change_me")
@@ -237,6 +251,13 @@ def _check_deployment_config() -> None:
         )
     if len(settings.SECRET_KEY) < 32:
         raise RuntimeError("SECRET_KEY 少于 32 个字符，强度不足，拒绝启动。")
+    if not _is_valid_login_email(settings.DEFAULT_ADMIN_EMAIL):
+        # 登录接口对邮箱做严格校验（拒绝 .local/.test 等保留域名）；引导时不校验
+        # 的话会创建一个永远登录不上的管理员。
+        raise RuntimeError(
+            f"DEFAULT_ADMIN_EMAIL={settings.DEFAULT_ADMIN_EMAIL!r} 无法通过登录校验"
+            "（不能用 .local/.test/localhost 等保留域名），请换成真实邮箱。"
+        )
     if settings.WEB_CONCURRENCY > 1 and not (settings.REDIS_URL or "").strip():
         raise RuntimeError(
             "WEB_CONCURRENCY>1 需要配置 REDIS_URL：验证码、限流、在线状态和 "
@@ -302,16 +323,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         upload_dir = Path(settings.UPLOAD_DIR)
         upload_dir.mkdir(parents=True, exist_ok=True)
 
-        try:
+        async def _bootstrap() -> None:
             async with async_session_factory() as session:
                 user_service = get_user_service(session)
                 await user_service.ensure_default_admin()
                 # 首次部署初始化站点设置（仅行不存在时创建，重启不覆盖后台修改）。
-                # 表未迁移时与 admin bootstrap 一样被 SQLAlchemyError 捕获，
-                # 只记录 warning，不阻止应用启动。
                 await ensure_site_settings(session)
                 await session.commit()
+
+        try:
+            # 多个 worker 同时启动：用全局锁排队执行，后到的看到管理员已存在
+            # 直接跳过，不会因唯一键冲突失败（也不会误报「迁移未执行」）。
+            from app.core.singleton import run_exclusive
+
+            await run_exclusive("startup_bootstrap", _bootstrap, wait_seconds=30)
         except SQLAlchemyError:
+            # 表未迁移时只记录 warning，不阻止应用启动。
             logger.warning(
                 "Skip default admin bootstrap before migrations are applied."
             )

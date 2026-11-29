@@ -15,6 +15,7 @@ import {
   WS_CONNECTING_TIMEOUT_MS,
   WS_CLOSE_SESSION_INVALIDATED,
   WS_CLOSE_DEVICE_LIMIT,
+  shouldAutoReconnectAfterClose,
 } from '@/utils/websocketRecovery'
 
 const DEFAULT_MESSAGE_LIMIT = 30
@@ -1095,6 +1096,13 @@ export const useChatStore = defineStore('chat', () => {
       if (event?.code === WS_CLOSE_SESSION_INVALIDATED) {
         shouldReconnect = false
         handleSessionInvalidated(authContext).catch(() => {})
+        return
+      }
+
+      // 4003 = 本账号连接数超限、本标签页被更新的连接挤掉：不自动重连，
+      // 用户切回本标签页时 recoverWebSocketIfStale 会恢复。
+      if (!shouldAutoReconnectAfterClose(event?.code)) {
+        shouldReconnect = false
         return
       }
 

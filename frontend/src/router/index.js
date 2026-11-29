@@ -60,6 +60,18 @@ const routes = [
     meta: { title: '我的订单', layout: 'boss', requiresAuth: true },
   },
   {
+    path: '/me/coupons',
+    name: 'boss-coupons',
+    component: () => import('@/views/boss/BossCouponsView.vue'),
+    meta: { title: '我的优惠券', layout: 'boss', requiresAuth: true },
+  },
+  {
+    path: '/me/invite',
+    name: 'boss-invite',
+    component: () => import('@/views/boss/BossInviteView.vue'),
+    meta: { title: '邀请好友', layout: 'boss', requiresAuth: true },
+  },
+  {
     path: '/apply',
     name: 'boss-apply',
     component: () => import('@/views/boss/BossApplyView.vue'),
@@ -289,6 +301,10 @@ router.beforeEach(async (to, from, next) => {
   }
   setDocTitle()
   siteStore.fetchSettings().then(setDocTitle)
+
+  // 新标签页：向以「未勾选免登录」方式登录的其他标签页借令牌（有令牌或
+  // 从未这样登录过时立即返回，否则最多等约 300ms，每个页面只做一次）
+  await authStore.hydrateFromOtherTabs()
 
   // 记录本次导航内是否已经强制刷新过 /auth/me：冷加载分支刚拉过时，
   // 发单权限判定直接复用，避免同一导航重复请求。

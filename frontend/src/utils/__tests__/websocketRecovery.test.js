@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   getWebSocketHealthAction,
   getWebSocketReconnectDelay,
+  shouldAutoReconnectAfterClose,
+  WS_CLOSE_TOO_MANY_CONNECTIONS,
   WS_CONNECTING_TIMEOUT_MS,
   WS_IMMEDIATE_RECONNECT_DELAY_MS,
   WS_MAX_RECONNECT_DELAY_MS,
@@ -75,5 +77,15 @@ describe('WebSocket reconnect backoff', () => {
   it('uses one short delay for a confirmed stale socket recovery', () => {
     expect(getWebSocketReconnectDelay(6, { immediate: true }))
       .toBe(WS_IMMEDIATE_RECONNECT_DELAY_MS)
+  })
+})
+
+
+describe('connection-limit eviction', () => {
+  it('does not auto-reconnect a tab evicted for exceeding the per-user connection cap', () => {
+    expect(WS_CLOSE_TOO_MANY_CONNECTIONS).toBe(4003)
+    expect(shouldAutoReconnectAfterClose(4003)).toBe(false)
+    expect(shouldAutoReconnectAfterClose(1006)).toBe(true)
+    expect(shouldAutoReconnectAfterClose(undefined)).toBe(true)
   })
 })

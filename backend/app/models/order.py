@@ -234,6 +234,19 @@ class Order(Base):
     service_fee_rate: Mapped[Decimal | None] = mapped_column(
         Numeric(precision=5, scale=2), nullable=True
     )
+    # 费率来源（2026-11-29）：GLOBAL = 按全局费率烙盘（开启分成档位时结算改用
+    # 打手档位费率）；CUSTOM = 发布人逐单自定义；OFF = 发布人关闭服务费。
+    # 历史订单为 NULL，按原费率结算，不套档位。
+    service_fee_source: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    # 优惠券（2026-11-29）：使用的用户券与平台补贴金额；老板实付 = 托管总额 - 优惠
+    # use_alter：orders ⇄ user_coupons 互相引用，建表时先建表、后加外键
+    coupon_id: Mapped[int | None] = mapped_column(
+        ForeignKey("user_coupons.id", ondelete="SET NULL", use_alter=True, name="fk_orders_coupon_id"),
+        nullable=True,
+    )
+    coupon_discount: Mapped[Decimal] = mapped_column(
+        Numeric(precision=10, scale=2), nullable=False, default=Decimal("0.00"), server_default="0.00"
+    )
 
     # Dispatch controls (legacy status remains the workflow status)
     max_claims: Mapped[int] = mapped_column(default=1, server_default="1", nullable=False)

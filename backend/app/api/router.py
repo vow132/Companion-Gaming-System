@@ -57,6 +57,14 @@ from app.api.endpoints.admin_order_analytics import (
 from app.api.endpoints.designation import router as designation_router
 from app.api.endpoints.admin_storage import router as admin_storage_router
 from app.api.endpoints.admin_backup import router as admin_backup_router
+# 邮件设置（SMTP）+ 注册/登录邮箱验证码开关
+from app.api.endpoints.admin_mail import router as admin_mail_router
+# 打手分成档位 / 收入月报 + 后台财务报表
+from app.api.endpoints.finance import admin_router as admin_finance_router
+from app.api.endpoints.finance import router as finance_router
+# 营销：优惠券 / 新人首单券 / 邀请返利
+from app.api.endpoints.marketing import admin_router as admin_marketing_router
+from app.api.endpoints.marketing import router as marketing_router
 # 登录用户的图片重新签发：预签名 URL 过期（403）后由前端 SignedImage 调用
 from app.api.endpoints.storage import router as storage_router
 # 通知音频自定义（四个槽位：来单/被接手/取消申请/聊天）
@@ -95,6 +103,11 @@ api_router.include_router(admin_site_router)
 api_router.include_router(admin_storage_router)
 # 数据库容灾备份设置 / 手动触发 / 历史与下载（仅管理员）
 api_router.include_router(admin_backup_router)
+api_router.include_router(admin_mail_router)
+api_router.include_router(finance_router)
+api_router.include_router(admin_finance_router)
+api_router.include_router(marketing_router)
+api_router.include_router(admin_marketing_router)
 # 预签名 URL 重新签发（登录用户；权限在签发时由服务端判定）
 api_router.include_router(storage_router)
 # 图片直传：浏览器 -> CORS 预签名 PUT + 落地提交；LOCAL 模式前端回退

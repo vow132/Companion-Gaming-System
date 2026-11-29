@@ -26,12 +26,14 @@ const ORDER_TABS = [
 const APP_STATUS = { NONE: '', PENDING: '审核中', APPROVED: '已通过', REJECTED: '未通过' }
 
 const links = computed(() => [
+  { key: 'custom', label: '发布需求', hint: '自定义发单到大厅', icon: 'plus', to: { name: 'order-create' } },
   authStore.isBooster
     ? { key: 'desk', label: '打手工作台', hint: '去大厅接单', icon: 'briefcase', to: { name: 'hall' } }
     : { key: 'apply', label: '申请入驻', hint: APP_STATUS[application.value?.status] || '成为达人赚取收益', icon: 'spark', to: { name: 'boss-apply' } },
   authStore.isBooster && { key: 'profile', label: '达人资料', hint: '接单状态与可接服务', icon: 'user', to: { name: 'booster-desk' } },
   authStore.isAdmin && { key: 'admin', label: '管理后台', hint: '', icon: 'settings', to: { name: 'admin' } },
-  { key: 'custom', label: '自定义发单', hint: '发需求到大厅', icon: 'plus', to: { name: 'order-create' } },
+  { key: 'coupons', label: '我的优惠券', hint: '领券与用券', icon: 'receipt', to: { name: 'boss-coupons' } },
+  { key: 'invite', label: '邀请好友', hint: '好友首单后得返利', icon: 'users', to: { name: 'boss-invite' } },
   { key: 'wallet', label: '我的钱包', hint: '充值与流水', icon: 'wallet', to: { name: 'wallet' } },
   { key: 'rank', label: '排行榜', hint: '', icon: 'trophy', to: { name: 'boss-rank' } },
   { key: 'settings', label: '设置', hint: '', icon: 'settings', to: { name: 'settings' } },

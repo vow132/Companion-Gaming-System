@@ -28,6 +28,11 @@ from prometheus_client import (
 )
 
 _MULTIPROC = bool(os.environ.get("PROMETHEUS_MULTIPROC_DIR"))
+if _MULTIPROC:
+    # 入口脚本会清空并创建该目录；但不走入口脚本的启动方式（开发环境的
+    # uvicorn --reload、docker compose run backend python ...）也必须能用，
+    # 否则下面创建无标签 Gauge 时就会因目录不存在而导入失败。
+    os.makedirs(os.environ["PROMETHEUS_MULTIPROC_DIR"], exist_ok=True)
 
 HTTP_REQUESTS = Counter(
     "http_requests_total", "HTTP requests", ["method", "route", "status"]

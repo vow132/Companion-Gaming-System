@@ -48,13 +48,13 @@ describe('指定接单：发单页 / 大厅 / 我的派单 / 详情页契约', (
       expect(createSource).toMatch(/function setClaimMode\(mode\)[\s\S]{0,260}formData\.value\.max_claims = 1/)
       expect(createSource).toMatch(/watch\(\(\) => formData\.value\.max_claims,[\s\S]{0,220}formData\.value\.max_claims = 1/)
       expect(createSource).toMatch(/id="create-max-claims"[\s\S]{0,400}:disabled="claimMode === 'designated'"/)
-      expect(createSource).toContain('指定单仅 1 人接单，其他打手看不到也接不了')
+      expect(createSource).toContain('指定单仅 1 人接单，其他达人看不到也接不了')
     })
 
     it('canPublish 在指定模式下要求已选人，提交时兜底提示', () => {
       const canPublish = slice(createSource, 'const canPublish = computed', 'function handleGameChange')
       expect(canPublish).toMatch(/claimMode\.value !== 'designated' \|\| Boolean\(designatedUser\.value\)/)
-      expect(createSource).toMatch(/if \(claimMode\.value === 'designated' && !designatedUser\.value\) \{\s*errorMessage\.value = '请选择指定打手'/)
+      expect(createSource).toMatch(/if \(claimMode\.value === 'designated' && !designatedUser\.value\) \{\s*errorMessage\.value = '请选择指定达人'/)
     })
 
     it('payload 带 designated_booster_id，指定模式取指定人 id，公开模式传 null', () => {
@@ -68,8 +68,8 @@ describe('指定接单：发单页 / 大厅 / 我的派单 / 详情页契约', (
       expect(createSource).toMatch(/const designatedPrefill = order\.designated_booster\s*\|\|\s*\(mode === 'repeat' \? order\.booster : null\)/)
       expect(createSource).toMatch(/if \(designatedPrefill\?\.id != null\) \{\s*claimMode\.value = 'designated'/)
       expect(createSource).toMatch(/designatedBoosterName|designatedPrefill\.username/)
-      expect(createSource).toContain('本次续单按公开单发布，所有符合条件的打手都可以看见并接单。')
-      expect(createSource).toContain('仅该打手可见并可接单。')
+      expect(createSource).toContain('本次续单按公开单发布，所有符合条件的达人都可以看见并接单。')
+      expect(createSource).toContain('仅该达人可见并可接单。')
     })
 
     it('续单拿不到打手信息时阻断，绝不静默发成公开单', () => {
@@ -77,8 +77,8 @@ describe('指定接单：发单页 / 大厅 / 我的派单 / 详情页契约', (
       const prefill = slice(createSource, 'const designatedPrefill = order.designated_booster', 'if (individualServiceFeeEnabled.value)')
       expect(prefill).toMatch(/else if \(mode === 'repeat' && order\.booster_id != null\)/)
       expect(prefill).toMatch(/recyclePrefillFailed\.value = true/)
-      expect(prefill).toContain('无法读取原单的接单打手信息')
-      expect(prefill).toMatch(/errorMessage\.value = '无法读取原单的接单打手信息[\s\S]{0,160}return/)
+      expect(prefill).toContain('无法读取原单的接单达人信息')
+      expect(prefill).toMatch(/errorMessage\.value = '无法读取原单的接单达人信息[\s\S]{0,160}return/)
     })
 
     it('续单入口先校验构建版本，旧页面不允许进入续单流程', () => {

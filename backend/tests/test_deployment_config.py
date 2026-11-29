@@ -13,6 +13,7 @@ GOOD = {
     "DB_URL": "mysql+aiomysql://u:Strong-Random-Pw@db:3306/app",
     "WEB_CONCURRENCY": 1,
     "REDIS_URL": "",
+    "DEFAULT_ADMIN_EMAIL": "admin@example.com",
 }
 
 
@@ -40,6 +41,7 @@ def test_good_config_passes(config):
         ({"DATA_ENCRYPTION_KEYS": "change_me_run_init_env"}, "DATA_ENCRYPTION_KEYS"),
         ({"DB_URL": "mysql+aiomysql://u:change_me_db_password@db/app"}, "数据库密码"),
         ({"WEB_CONCURRENCY": 4}, "REDIS_URL"),
+        ({"DEFAULT_ADMIN_EMAIL": "admin@company.local"}, "DEFAULT_ADMIN_EMAIL"),
     ],
 )
 def test_bad_config_refuses_to_start(config, overrides, message):

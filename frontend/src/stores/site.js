@@ -27,6 +27,9 @@ export const useSiteStore = defineStore('site', () => {
     max_online_devices: 2,
     // 登录保持天数（刷新令牌/设备会话有效期），与后端默认值一致
     login_session_days: 7,
+    // 邮箱验证码是否生效（后台开关打开且 SMTP 已测试成功），默认不需要
+    register_email_code_required: false,
+    login_email_code_required: false,
     order_title_replacements: [
       { original: '名牌', replacement: '【MP】' },
       { original: '明牌', replacement: '【MP】' },

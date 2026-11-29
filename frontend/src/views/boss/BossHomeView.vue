@@ -37,13 +37,15 @@ const isDark = computed(() => settingsStore.resolvedTheme === 'dark')
 const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
 const notice = computed(() => siteStore.settings.announcement || '下单后资金由平台托管，完成确认后才结算给打手')
 
+// 老板最常用的是「发需求」，放第一位（原来只能在「我的」列表里找到）；
+// 客户点单榜仍可在排行榜页切换查看。
 const entries = computed(() => [
+  { key: 'publish', title: '发布需求', sub: '写需求定价格，达人来接', icon: 'plus', to: { name: 'order-create' } },
+  { key: 'boosters', title: '找达人', sub: '按状态与等级挑选', icon: 'users', to: { name: 'boss-boosters' } },
+  { key: 'rank-b', title: '陪玩榜', sub: '本周人气 TOP', icon: 'trophy', to: { name: 'boss-rank', query: { tab: 'booster' } } },
   authStore.isBooster
     ? { key: 'desk', title: '打手工作台', sub: '去大厅接单', icon: 'briefcase', to: { name: 'hall' } }
     : { key: 'apply', title: '陪玩入驻', sub: '成为大神赚取收益', icon: 'spark', to: { name: 'boss-apply' } },
-  { key: 'rank-b', title: '陪玩榜', sub: '本周人气 TOP', icon: 'trophy', to: { name: 'boss-rank', query: { tab: 'booster' } } },
-  { key: 'rank-c', title: '客户点单榜', sub: '点单贡献 TOP', icon: 'crown', to: { name: 'boss-rank', query: { tab: 'customer' } } },
-  { key: 'boosters', title: '找达人', sub: '按状态与等级挑选', icon: 'users', to: { name: 'boss-boosters' } },
 ])
 
 async function loadProducts(reset = true) {

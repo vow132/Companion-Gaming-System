@@ -7,7 +7,7 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -80,7 +80,20 @@ async def run_async_migrations() -> None:
     )
 
     async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations)
+        # 多个后端容器同时启动（扩容 / 滚动发布）时，入口脚本会并发执行迁移；
+        # 用 MySQL 命名锁串行化，后到的等前一个完成后发现已是 head 直接退出。
+        # GET_LOCK 是会话级的，commit 不会释放它。
+        acquired = (
+            await connection.execute(text("SELECT GET_LOCK('gbp:alembic_migrate', 600)"))
+        ).scalar()
+        await connection.commit()
+        if acquired != 1:
+            raise RuntimeError("另一个进程正在执行数据库迁移且超过 10 分钟未完成")
+        try:
+            await connection.run_sync(do_run_migrations)
+        finally:
+            await connection.execute(text("SELECT RELEASE_LOCK('gbp:alembic_migrate')"))
+            await connection.commit()
 
     await connectable.dispose()
 

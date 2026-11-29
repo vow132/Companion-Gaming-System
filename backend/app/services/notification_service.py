@@ -84,15 +84,17 @@ class NotificationService:
         return await order_broadcast_service.load_viewer(self.db, viewer)
 
     async def _list_with_broadcasts(self, user_id, ctx, *, page, page_size, unread_only):
+        """个人通知与新单广播按时间归并分页，读取量与页码深度无关。
+
+        广播只存在于保留期（默认 2 天）内，总数 B 很小，且都比更早的个人通知新：
+        - 归并后的前 ``personal_newer + B`` 条覆盖了全部广播（personal_newer =
+          不早于最老广播的个人通知数），这一段在内存里归并；
+        - 更深的页里已经没有广播，直接映射到个人通知的 offset（减去 B）。
+        """
         from app.services import order_broadcast_service
 
-        window = page * page_size
-        personal_items, personal_total, personal_unread = await self._list_personal(
-            user_id, page=1, page_size=window, unread_only=unread_only
-        )
-        broadcasts = await order_broadcast_service.list_visible(
-            self.db, ctx, limit=window, unread_only=unread_only
-        )
+        start = (page - 1) * page_size
+        personal_total, personal_unread = await self._personal_counts(user_id, unread_only)
         broadcast_total = await order_broadcast_service.count_visible(
             self.db, ctx, unread_only=unread_only
         )
@@ -100,6 +102,31 @@ class NotificationService:
             broadcast_total
             if unread_only
             else await order_broadcast_service.count_visible(self.db, ctx, unread_only=True)
+        )
+        totals = (personal_total + broadcast_total, personal_unread + broadcast_unread)
+        if broadcast_total == 0:
+            items = await self._personal_slice(user_id, start, page_size, unread_only)
+            return items, *totals
+
+        oldest = await order_broadcast_service.oldest_visible_created_at(
+            self.db, ctx, unread_only=unread_only
+        )
+        newer_filters = [Notification.user_id == user_id, Notification.created_at >= oldest]
+        if unread_only:
+            newer_filters.append(Notification.is_read.is_(False))
+        personal_newer = int(
+            (await self.db.execute(select(func.count()).where(*newer_filters))).scalar_one()
+        )
+        if start >= personal_newer + broadcast_total:
+            items = await self._personal_slice(
+                user_id, start - broadcast_total, page_size, unread_only
+            )
+            return items, *totals
+
+        window = start + page_size
+        personal_items = await self._personal_slice(user_id, 0, window, unread_only)
+        broadcasts = await order_broadcast_service.list_visible(
+            self.db, ctx, limit=window, unread_only=unread_only
         )
 
         def _key(item):
@@ -109,12 +136,37 @@ class NotificationService:
             return (created or datetime.min, item.id)
 
         merged = sorted([*personal_items, *broadcasts], key=_key, reverse=True)
-        start = (page - 1) * page_size
-        return (
-            merged[start:start + page_size],
-            personal_total + broadcast_total,
-            personal_unread + broadcast_unread,
+        return merged[start:start + page_size], *totals
+
+    async def _personal_counts(self, user_id: int, unread_only: bool) -> tuple[int, int]:
+        unread = (
+            await self.db.execute(
+                select(func.count()).where(
+                    Notification.user_id == user_id, Notification.is_read.is_(False)
+                )
+            )
+        ).scalar_one()
+        if unread_only:
+            return unread, unread
+        total = (
+            await self.db.execute(
+                select(func.count()).where(Notification.user_id == user_id)
+            )
+        ).scalar_one()
+        return total, unread
+
+    async def _personal_slice(
+        self, user_id: int, offset: int, limit: int, unread_only: bool
+    ) -> list[Notification]:
+        query = select(Notification).where(Notification.user_id == user_id)
+        if unread_only:
+            query = query.where(Notification.is_read.is_(False))
+        query = (
+            query.order_by(Notification.created_at.desc(), Notification.id.desc())
+            .offset(max(0, offset))
+            .limit(limit)
         )
+        return list((await self.db.execute(query)).scalars().all())
 
     async def _list_personal(
         self,
@@ -145,7 +197,7 @@ class NotificationService:
 
         # paginated items
         query = (
-            base.order_by(Notification.created_at.desc())
+            base.order_by(Notification.created_at.desc(), Notification.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )

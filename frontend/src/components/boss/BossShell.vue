@@ -44,7 +44,7 @@ const tabs = computed(() => [
     icon: 'user',
     to: { name: 'boss-me' },
     // 包进老板端外壳的旧页面（订单详情、钱包、设置等）都归在「我的」下
-    match: ['boss-me', 'boss-orders', 'boss-apply', 'orders', 'order-detail', 'afterSaleApply', 'order-create', 'publish-permission', 'wallet', 'settings', 'profile'],
+    match: ['boss-me', 'boss-orders', 'boss-coupons', 'boss-invite', 'boss-apply', 'orders', 'order-detail', 'afterSaleApply', 'order-create', 'publish-permission', 'wallet', 'settings', 'profile'],
   },
 ])
 const desktopNav = computed(() => [

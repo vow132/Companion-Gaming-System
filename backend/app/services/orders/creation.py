@@ -265,15 +265,34 @@ class OrderCreationMixin:
         # 不足直接 400（不产生订单残留）。
         escrow_required: Decimal | None = None
         publisher_wallet = None
+        # 优惠券：平台补贴优惠部分，老板只冻结差价（见 marketing_service）
+        coupon = None
+        coupon_discount = Decimal("0.00")
+        coupon_id = getattr(order_data, "coupon_id", None)
         if user.role != UserRole.ADMIN:
             escrow_required = _to_decimal(order_data.price) * int(max_claims)
+            if coupon_id is not None:
+                from app.services import marketing_service
+
+                coupon, coupon_discount = await marketing_service.reserve_for_order(
+                    self._db,
+                    user,
+                    coupon_id,
+                    scope=marketing_service.scope_for_source((source_fields or {}).get("order_source")),
+                    total=escrow_required,
+                )
+            payable = escrow_required - coupon_discount
             wallet_service = get_wallet_service(self._db)
             publisher_wallet = await wallet_service.get_or_create_wallet(user.id)
-            if _to_decimal(publisher_wallet.available_balance) < escrow_required:
+            if _to_decimal(publisher_wallet.available_balance) < payable:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"余额不足以托管该订单（需 ¥{escrow_required}）",
+                    detail=f"余额不足以托管该订单（需 ¥{payable}）",
                 )
+        elif coupon_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="管理员发单不走托管，不能使用优惠券"
+            )
 
         title_rules = normalize_rules(setting.order_title_replacements)
         order = Order(
@@ -320,6 +339,9 @@ class OrderCreationMixin:
             service_fee_rate=await self._resolve_order_service_fee(
                 order_data.service_fee_enabled, order_data.service_fee_rate
             ),
+            service_fee_source=await self._resolve_order_service_fee_source(
+                order_data.service_fee_enabled, order_data.service_fee_rate
+            ),
             status=OrderStatus.PENDING,
         )
         # 订单来源字段（平台商品 / 服务卡）：order_source、product_id、sku_id、sku_snapshot
@@ -329,11 +351,18 @@ class OrderCreationMixin:
         self._db.add(order)
         await self._db.flush()
 
-        # 托管冻结（非管理员发布人）；hold_escrow 内部带行锁二次校验
+        # 托管冻结（非管理员发布人）；hold_escrow 内部带行锁二次校验。
+        # 用券时老板只冻结差价，优惠部分由平台补贴进同一单的托管。
         if escrow_required is not None:
-            await wallet_service.hold_escrow(
-                publisher_wallet, amount=escrow_required, order_id=order.id
-            )
+            payable = escrow_required - coupon_discount
+            if payable > Decimal("0"):
+                await wallet_service.hold_escrow(
+                    publisher_wallet, amount=payable, order_id=order.id
+                )
+            if coupon is not None:
+                from app.services import marketing_service
+
+                await marketing_service.attach_to_order(self._db, coupon, order, coupon_discount)
 
         await self._db.refresh(order)
 
@@ -480,6 +509,7 @@ class OrderCreationMixin:
             # 费率解析，服务卡订单从不收服务费）。服务卡没有逐单字段，
             # 总开关开/关都一律沿用全局费率。
             service_fee_rate=await self._resolve_order_service_fee(None, None),
+            service_fee_source=await self._resolve_order_service_fee_source(None, None),
             max_claims=1,
             claimed_count=1,
             locked_at=datetime.now(timezone.utc),

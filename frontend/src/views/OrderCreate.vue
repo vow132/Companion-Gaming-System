@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useGamesStore } from '@/stores/games'
@@ -9,9 +9,14 @@ import { useServiceFeeStore } from '@/stores/serviceFee'
 import { useAuthStore } from '@/stores/auth'
 import { useAppUpdateStore } from '@/stores/appUpdate'
 import { useSiteStore } from '@/stores/site'
+import BottomSheet from '@/components/boss/BottomSheet.vue'
+import BxIcon from '@/components/boss/BxIcon.vue'
+import CouponPicker from '@/components/boss/CouponPicker.vue'
 import DesignationPicker from '@/components/order/DesignationPicker.vue'
+import SignedImage from '@/components/SignedImage.vue'
 import api from '@/utils/api'
 import { DEFAULT_PAYOUT_DELAY_DAYS, formatFeeRate, formatMoneyFixed, parsePayoutDelay, serviceFeeBreakdown } from '@/utils/display'
+import { resolveGameVisual } from '@/utils/gameCatalog'
 import { getPublishButtonLabel } from '@/utils/humanCopy'
 import { cleanTemplatePayload, resetOrderForm } from '@/utils/orderTemplates'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
@@ -88,6 +93,60 @@ const uploadProgress = ref('')
 function isUploadFile(item) {
   return typeof File !== 'undefined' && item instanceof File
 }
+
+// 选图：追加到已有图片后面（原单带入的图片也算名额），不合规的逐张拒绝并提示
+function onPickFiles(event) {
+  const picked = Array.from(event.target.files || [])
+  event.target.value = ''
+  if (!picked.length) return
+  const current = Array.from(formData.value.attachments || [])
+  const room = maxAttachmentCount - current.length
+  if (room <= 0) {
+    attachmentNotice.value = `最多 ${maxAttachmentCount} 张图片，先删掉一张再添加`
+    return
+  }
+  const accepted = []
+  let notice = picked.length > room ? `最多 ${maxAttachmentCount} 张图片，多出的已忽略` : ''
+  for (const file of picked.slice(0, room)) {
+    const error = validateAttachments([file])
+    if (error) notice = error
+    else accepted.push(file)
+  }
+  attachmentNotice.value = notice
+  formData.value.attachments = [...current, ...accepted]
+}
+
+function removeAttachment(index) {
+  const next = Array.from(formData.value.attachments || [])
+  const [removed] = next.splice(index, 1)
+  if (removed && previewUrls.has(removed)) {
+    URL.revokeObjectURL(previewUrls.get(removed))
+    previewUrls.delete(removed)
+  }
+  formData.value.attachments = next
+  attachmentNotice.value = ''
+}
+
+// File -> 本地预览地址；删除或离开页面时释放
+const previewUrls = new Map()
+function previewUrlFor(file) {
+  if (!previewUrls.has(file) && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    previewUrls.set(file, URL.createObjectURL(file))
+  }
+  return previewUrls.get(file) || ''
+}
+const attachmentNotice = ref('')
+const attachmentItems = computed(() => Array.from(formData.value.attachments || [])
+  .map((item, index) => {
+    if (isUploadFile(item)) return { index, local: true, url: previewUrlFor(item), name: item.name }
+    if (item && typeof item === 'object' && typeof item.url === 'string') return { index, local: false, url: item.url, name: item.name || '' }
+    return null
+  })
+  .filter(Boolean))
+onBeforeUnmount(() => {
+  previewUrls.forEach((url) => URL.revokeObjectURL(url))
+  previewUrls.clear()
+})
 
 function validateAttachments(files) {
   const selected = Array.from(files || []).filter(isUploadFile)
@@ -202,15 +261,129 @@ const submitStage = ref('')
 const createdOrderUploadFailed = ref(false)
 const createdOrderId = ref(null)
 
-// 余额托管提示：发布后冻结 ¥price × max_claims，完结后结算给打手
-const escrowHint = computed(() => {
-  const price = Number(formData.value.price)
-  const maxClaims = Number(formData.value.max_claims) || 1
-  if (Number.isFinite(price) && price > 0) {
-    return `发布后将冻结 ¥${(price * maxClaims).toFixed(2)} 托管，完结后结算给打手`
+// ── 费用：发布后冻结 单价 × 接单人数 托管，达人完成、发单人确认后结算 ──
+// 管理员发单不冻结余额（后端同口径），不显示余额。
+const isAdminPublisher = computed(() => authStore.isAdmin)
+const walletBalance = ref(null)
+async function loadBalance() {
+  if (isAdminPublisher.value) return
+  try {
+    const response = await api.get('/wallet')
+    walletBalance.value = Number(response.data?.available_balance ?? 0)
+  } catch {
+    // 读不到余额不拦发布：后端发单时仍会校验余额
   }
-  return '发布后将冻结 ¥发单价格 × 接单人数 的托管金额，完结后结算给打手'
+}
+const unitPrice = computed(() => {
+  const price = Number(formData.value.price)
+  return Number.isFinite(price) && price > 0 ? price : 0
 })
+const effectiveClaims = computed(() => (
+  claimMode.value === 'designated' ? 1 : Math.max(1, Math.trunc(Number(formData.value.max_claims) || 1))
+))
+const escrowTotal = computed(() => Math.round(unitPrice.value * effectiveClaims.value * 100) / 100)
+// 优惠券（自定义发单范围）：平台补贴优惠部分，老板只冻结差价；管理员发单不能用券
+const coupon = ref(null)
+const couponDiscount = computed(() => (
+  isAdminPublisher.value ? 0 : Math.min(Number(coupon.value?.discount || 0), escrowTotal.value)
+))
+const payableTotal = computed(() => Math.max(0, Math.round((escrowTotal.value - couponDiscount.value) * 100) / 100))
+const balanceShortfall = computed(() => {
+  if (isAdminPublisher.value || walletBalance.value == null) return 0
+  return Math.max(0, Math.round((payableTotal.value - walletBalance.value) * 100) / 100)
+})
+// 本单实际服务费率（%）：逐单开关开启时看本单设置，否则按全局费率
+const effectiveFeeRate = computed(() => {
+  if (!individualServiceFeeEnabled.value) return globalServiceFeeRate.value
+  if (!formData.value.service_fee_enabled) return 0
+  const typed = Number(formData.value.service_fee_rate)
+  return formData.value.service_fee_rate === '' || formData.value.service_fee_rate == null || !Number.isFinite(typed)
+    ? globalServiceFeeRate.value
+    : typed
+})
+const talentNet = computed(() => (
+  unitPrice.value > 0 && effectiveFeeRate.value > 0
+    ? serviceFeeBreakdown(unitPrice.value, effectiveFeeRate.value).net
+    : null
+))
+
+// 「更多设置」默认收起，折叠时用一行摘要说明当前取值
+const advancedOpen = ref(false)
+const advancedSummary = computed(() => {
+  const parts = []
+  const days = Number(formData.value.payout_delay_days)
+  const hours = Number(formData.value.payout_delay_hours)
+  const delayUnset = (formData.value.payout_delay_days === '' || formData.value.payout_delay_days == null)
+    && (formData.value.payout_delay_hours === '' || formData.value.payout_delay_hours == null)
+  if (delayUnset) {
+    parts.push(`${DEFAULT_PAYOUT_DELAY_DAYS} 天到账`)
+  } else {
+    const text = `${days > 0 ? `${days}天` : ''}${hours > 0 ? `${hours}小时` : ''}`
+    // 后端不接受 0 天 0 小时：摘要直接提示，不要写成「完结即到账」误导发单人
+    parts.push(text ? `${text}到账` : '到账时效不能为 0')
+  }
+  parts.push(formData.value.require_delivery_image ? '结单需截图' : '结单不强制截图')
+  const compensation = Number(formData.value.compensation_amount)
+  parts.push(formData.value.compensation_enabled && compensation > 0 ? `炸单赔偿 ¥${compensation}` : '无炸单赔偿')
+  if (effectiveFeeRate.value > 0) parts.push(`服务费 ${formatFeeRate(effectiveFeeRate.value)}`)
+  if (formData.value.notes.trim()) parts.push('有备注')
+  return parts.join(' · ')
+})
+
+// 发布按钮置灰时告诉用户还差什么（比报错更早、更具体）
+const missingItems = computed(() => {
+  const items = []
+  if (!selectedGame.value || gameOffline.value) items.push('选择游戏')
+  if (!formData.value.title.trim()) items.push('填写标题')
+  if (!(Number(formData.value.price) > 0)) items.push('填写价格')
+  if (claimMode.value === 'designated' && !designatedUser.value) items.push('选择指定达人')
+  if (!formData.value.boss_contact.trim()) items.push('填写老板ID')
+  return items
+})
+
+// 老板ID记在本机（按账号区分），下次发单自动带出
+function bossContactKey() {
+  return `publish_boss_contact:${authStore.user?.id ?? 'anon'}`
+}
+function readSavedBossContact() {
+  try { return localStorage.getItem(bossContactKey()) || '' } catch { return '' }
+}
+function saveBossContact(value) {
+  try { localStorage.setItem(bossContactKey(), value) } catch { /* 隐私模式忽略 */ }
+}
+const bossContactRemembered = ref(false)
+
+// 老板端外壳（App.vue 同口径：非打手、非管理员）：底部 Tab 高度不同，操作栏抬高的距离不同
+const inBossShell = computed(() => !authStore.isBooster && !authStore.isAdmin)
+
+// ── 游戏选择：常用的直接点，其余在弹层里搜索 ──
+const gamePickerOpen = ref(false)
+const gameQuery = ref('')
+const featuredGames = computed(() => {
+  const list = catalogGames.value.slice(0, 8)
+  const selected = selectedGame.value
+  if (selected && !list.some((game) => Number(game.id) === Number(selected.id))) {
+    return [selected, ...list.slice(0, 7)]
+  }
+  return list
+})
+const filteredGames = computed(() => {
+  const query = gameQuery.value.trim().toLowerCase()
+  if (!query) return catalogGames.value
+  return catalogGames.value.filter((game) => String(game.name || '').toLowerCase().includes(query))
+})
+function selectGame(game) {
+  formData.value.game_id = game.id
+  handleGameChange()
+  gamePickerOpen.value = false
+  gameQuery.value = ''
+}
+function gameIcon(game) {
+  return resolveGameVisual(game).icon
+}
+const titlePlaceholder = computed(() => (
+  selectedGame.value ? `例如：${selectedGame.value.name} 上分单` : '例如：三角洲烽火地带上分单'
+))
 
 // 接单方式：公开（默认）/ 指定（只有一名指定打手可见可接）。
 // 指定人状态独立于 formData，避免被模板/租户字段影响；max_claims 在指定模式下锁定为 1。
@@ -238,6 +411,8 @@ const canPublish = computed(() => {
     && formData.value.title.trim()
     && Number(formData.value.price) > 0
     && (claimMode.value !== 'designated' || Boolean(designatedUser.value))
+    && formData.value.boss_contact.trim()
+    && balanceShortfall.value === 0
   )
 })
 
@@ -262,13 +437,13 @@ const repeatSourceTargetId = ref(null)
 const repeatDispatchHint = computed(() => {
   if (recycleMode.value !== 'repeat') return ''
   if (claimMode.value !== 'designated') {
-    return '本次续单按公开单发布，所有符合条件的打手都可以看见并接单。'
+    return '本次续单按公开单发布，所有符合条件的达人都可以看见并接单。'
   }
   if (!designatedUser.value) {
-    return '本次续单为指定接单，请先选择打手；发布后仅指定打手可见并可接单。'
+    return '本次续单为指定接单，请先选择达人；发布后仅指定达人可见并可接单。'
   }
-  const username = designatedUser.value.username || '原接单打手'
-  return `本次续单指定给 ${username}，仅该打手可见并可接单。`
+  const username = designatedUser.value.username || '原接单达人'
+  return `本次续单指定给 ${username}，仅该达人可见并可接单。`
 })
 // 预填原单期间的页面本地锁：详情请求现在不写 store 的全局 loading（它归列表
 // 请求所有），预填要不要禁用发布栏由本页自己的请求状态决定，互不牵连。
@@ -340,7 +515,7 @@ async function prefillFromOrder(orderId, mode) {
       // 异常，绝不能悄悄按公开单发布（否则全站打手都可见，正是 2026-11-24
       // 反馈的 bug）。直接阻断，让用户重试或改用重建。
       recyclePrefillFailed.value = true
-      errorMessage.value = '无法读取原单的接单打手信息，续单可能变成公开单；请重新打开续单或改用「重建订单」'
+      errorMessage.value = '无法读取原单的接单达人信息，续单可能变成公开单；请重新打开续单或改用「重建订单」'
       claimMode.value = 'public'
       designatedUser.value = null
       return
@@ -375,19 +550,21 @@ async function publishOrder() {
   }
   // 续单必须确认原单/指定人：预填失败时默认 public 会悄悄把指定单发成公开单。
   if (recycleMode.value === 'repeat' && recyclePrefillFailed.value) {
-    errorMessage.value = '原订单读取失败，无法确认指定打手；请重新打开续单或改用重建订单'
+    errorMessage.value = '原订单读取失败，无法确认指定达人；请重新打开续单或改用重建订单'
     return
   }
   if (recycleMode.value === 'repeat' && repeatSourceTargetId.value && claimMode.value !== 'designated') {
-    errorMessage.value = '原单有接单打手，续单默认指定该打手；如确需公开，请改用「重建订单」'
+    errorMessage.value = '原单有接单达人，续单默认指定该达人；如确需公开，请改用「重建订单」'
     return
   }
   if (claimMode.value === 'designated' && !designatedUser.value) {
-    errorMessage.value = '请选择指定打手'
+    errorMessage.value = '请选择指定达人'
     return
   }
   if (!canPublish.value) {
-    errorMessage.value = '游戏、标题和价格都是必填项。'
+    errorMessage.value = balanceShortfall.value > 0
+      ? `余额还差 ${formatMoneyFixed(balanceShortfall.value)}，充值后再发布`
+      : `还差：${missingItems.value.join('、') || '必填项'}`
     return
   }
 
@@ -421,6 +598,7 @@ async function publishOrder() {
         compensationAmount = Number(formData.value.compensation_amount)
         if (!Number.isFinite(compensationAmount) || compensationAmount <= 0) {
           errorMessage.value = '炸单赔偿金需为大于 0 的金额'
+          advancedOpen.value = true
           return
         }
       }
@@ -428,6 +606,7 @@ async function publishOrder() {
       const payoutDelay = parsePayoutDelay(formData.value.payout_delay_days, formData.value.payout_delay_hours)
       if (payoutDelay.error) {
         errorMessage.value = payoutDelay.error
+        advancedOpen.value = true
         return
       }
 
@@ -446,6 +625,7 @@ async function publishOrder() {
         serviceFeeRate = Number(formData.value.service_fee_rate)
         if (!Number.isFinite(serviceFeeRate) || serviceFeeRate < 0 || serviceFeeRate > 100) {
           errorMessage.value = '服务费费率需为 0-100 之间的数值'
+          advancedOpen.value = true
           return
         }
       }
@@ -483,6 +663,9 @@ async function publishOrder() {
         payload.service_fee_enabled = formData.value.service_fee_enabled
         if (serviceFeeRate != null) payload.service_fee_rate = serviceFeeRate
       }
+      if (!isAdminPublisher.value && coupon.value?.id) {
+        payload.coupon_id = coupon.value.id
+      }
       const keptAttachments = carriedAttachments()
       if (keptAttachments.length) {
         payload.attachments = keptAttachments
@@ -500,6 +683,7 @@ async function publishOrder() {
         return
       }
       createdOrderId.value = result.data.id
+      saveBossContact(bossContact)
 
       try {
         await measureOrderFlowStage(
@@ -515,10 +699,12 @@ async function publishOrder() {
         return
       }
 
-      successMessage.value = '需求发出去了，等陪玩接单。'
+      successMessage.value = '需求发出去了，等达人接单。'
       submitStage.value = '即将跳转'
       await new Promise((resolve) => window.setTimeout(resolve, 900))
-      await router.push({ name: 'orders' })
+      await router.push(inBossShell.value
+        ? { name: 'order-detail', params: { id: result.data.id } }
+        : { name: 'orders' })
     }, attachmentCount)
   } finally {
     submitting.value = false
@@ -540,7 +726,8 @@ watch(
 onMounted(async () => {
   // 无发单权限：不请求游戏目录/模板/服务费，也不处理 recycle 预填，直接展示阻止卡片
   if (!hasPublishPermission.value) return
-  await Promise.all([gamesStore.ensureCatalog(), templatesStore.fetchTemplates()])
+  window.addEventListener('focus', loadBalance)
+  await Promise.all([gamesStore.ensureCatalog(), templatesStore.fetchTemplates(), loadBalance()])
   // 全局服务费设置任何发布者都要读：总开关关闭时本单按全局费率烙盘
   // （表单给一句说明），开启时才渲染逐单「本单服务费」区块。
   const feeResult = await serviceFeeStore.fetchSettings(true)
@@ -555,6 +742,13 @@ onMounted(async () => {
   // 不认识指定派单，会把续单发成公开单（2026-11-24 线上反馈）。
   const recycleId = Number(route.query.recycle)
   const wantsRecycle = Number.isInteger(recycleId) && recycleId > 0
+  if (!wantsRecycle && !formData.value.boss_contact) {
+    const saved = readSavedBossContact()
+    if (saved) {
+      formData.value.boss_contact = saved
+      bossContactRemembered.value = true
+    }
+  }
   if (wantsRecycle) {
     await appUpdateStore.checkNow()
     if (appUpdateStore.available) {
@@ -575,284 +769,651 @@ onMounted(async () => {
     }
   }
 })
+
+// 取消：有站内历史就返回上一页，否则回订单列表（直接打开链接时 back 会离开站点）
+function goBack() {
+  if (window.history.state?.back) router.back()
+  else router.push({ name: 'orders' })
+}
+
+// 去充值后切回本页时刷新余额（focus 监听在 onMounted 里注册）
+onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
 </script>
 
 <template>
-  <div class="page-shell page-shell--create space-y-6">
-    <template v-if="hasPublishPermission">
-    <section class="hero-panel p-6 sm:p-8">
-      <p class="eyebrow">发布订单</p>
-      <h1 class="section-title">填好需求，直接发布</h1>
-      <p class="section-copy max-w-3xl">
-        选游戏、写需求和价格，一键发布到大厅；打手接单后你去审核打款就行。
-      </p>
-      <div class="message-info mt-5 !mb-0">{{ escrowHint }}</div>
-    </section>
+  <div class="create-page" :class="{ bx: !inBossShell, 'create-page--boss': inBossShell }">
+    <div :class="inBossShell ? 'bx-container pb-6 pt-4 md:pb-16 md:pt-10' : 'page-shell page-shell--create'">
+      <template v-if="hasPublishPermission">
+        <header class="max-w-3xl">
+          <p class="bx-eyebrow">自定义发单</p>
+          <h1 class="bx-display mt-2 text-4xl md:text-5xl">发布需求</h1>
+          <p class="mt-3 text-sm leading-6 bx-muted md:text-[15px]">
+            写清楚想要什么、愿意出多少钱，发布后达人在大厅接单。钱先托管在平台，达人完成、你确认后才结算。
+          </p>
+        </header>
 
-    <!-- 重建 / 续单：按原单预填后的提示横幅 -->
-    <div v-if="recycleOrderId" class="message-info">
-      <p>已根据订单 #{{ recycleOrderId }} 预填（{{ recycleMode === 'repeat' ? '续单' : '重建' }}），可修改后发布</p>
-      <p v-if="repeatDispatchHint" class="mt-1 text-sm leading-5">{{ repeatDispatchHint }}</p>
-    </div>
+        <!-- 重建 / 续单：按原单预填后的提示横幅 -->
+        <div v-if="recycleOrderId" class="notice mt-5">
+          <p>已根据订单 #{{ recycleOrderId }} 预填（{{ recycleMode === 'repeat' ? '续单' : '重建' }}），可修改后发布</p>
+          <p v-if="repeatDispatchHint" class="mt-1">{{ repeatDispatchHint }}</p>
+        </div>
 
-    <div v-if="errorMessage" class="message-error">{{ errorMessage }}</div>
-    <div v-if="successMessage" class="message-success">{{ successMessage }}</div>
+        <div class="create-grid mt-6">
+          <div class="min-w-0 space-y-3">
+            <!-- 模板 -->
+            <section class="panel panel--compact">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="mr-1 text-sm font-semibold">常用模板</span>
+                <button
+                  v-for="template in templatesStore.templates.slice(0, 6)"
+                  :key="template.id"
+                  type="button"
+                  class="bx-chip"
+                  @click="applyTemplate(template)"
+                >{{ template.name }}</button>
+                <span v-if="!templatesStore.hasTemplates" class="hidden text-xs bx-faint sm:inline">把常发的订单存成模板，下次一键带出</span>
+                <span class="ml-auto flex gap-2">
+                  <button v-if="templatesStore.hasTemplates" type="button" class="bx-btn bx-btn-ghost bx-btn-sm" @click="templateSheetOpen = true">管理</button>
+                  <button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" @click="saveTemplateOpen = true; templateMessage = ''">存为模板</button>
+                </span>
+              </div>
+              <p v-if="templateMessage" class="mt-2 text-xs bx-muted">{{ templateMessage }}</p>
+            </section>
 
-    <div v-if="templateMessage" class="message-info">{{ templateMessage }}</div>
+            <!-- 1. 游戏 -->
+            <section class="panel">
+              <p class="bx-eyebrow">游戏 <span class="req">*</span></p>
+              <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label="选择游戏">
+                <button
+                  v-for="game in featuredGames"
+                  :key="game.id"
+                  type="button"
+                  class="game-chip"
+                  :class="{ 'game-chip--active': Number(formData.game_id) === Number(game.id), 'game-chip--plain': !gameIcon(game) }"
+                  :aria-pressed="Number(formData.game_id) === Number(game.id)"
+                  @click="selectGame(game)"
+                >
+                  <img v-if="gameIcon(game)" :src="gameIcon(game)" alt="" class="game-chip__icon" loading="lazy" />
+                  <span class="truncate">{{ game.name }}</span>
+                </button>
+                <button
+                  v-if="catalogGames.length > featuredGames.length"
+                  type="button"
+                  class="game-chip game-chip--more"
+                  @click="gamePickerOpen = true"
+                >
+                  <BxIcon name="search" :size="15" />全部 {{ catalogGames.length }} 款
+                </button>
+              </div>
+              <p v-if="!catalogGames.length" class="mt-2 text-xs bx-faint">暂无可选游戏，请联系管理员上架</p>
+              <!-- 原单游戏已被下架：保留原值但禁止发布，逼用户重新选 -->
+              <p v-if="gameOffline" class="mt-2 text-xs font-semibold warn-text">原游戏「{{ formData.game_name }}」已下架，请重新选择</p>
+            </section>
 
-    <section class="surface-card flex flex-wrap items-center justify-between gap-3 p-4">
-      <div><p class="text-sm font-semibold text-ink-1">订单模板</p><p class="text-xs text-ink-3">保存常用订单字段，附件不会保存</p></div>
-      <div class="flex gap-2">
-        <button type="button" class="filter-pill" @click="templateSheetOpen = true">选择模板</button>
-        <button type="button" class="filter-pill-active" @click="saveTemplateOpen = true">保存为模板</button>
-      </div>
-    </section>
+            <!-- 2. 需求 -->
+            <section class="panel space-y-4">
+              <p class="bx-eyebrow">需求</p>
+              <div>
+                <label class="bx-field-label" for="create-title">订单标题 <span class="req">*</span></label>
+                <input id="create-title" v-model="formData.title" type="text" maxlength="200" class="bx-input" :placeholder="titlePlaceholder" />
+              </div>
+              <div>
+                <label class="bx-field-label" for="create-description">需求描述（可选）</label>
+                <textarea
+                  id="create-description"
+                  v-model="formData.description_raw"
+                  rows="4"
+                  class="bx-input resize-none"
+                  placeholder="段位、目标、时间安排、位置要求……写得越清楚，接单越快"
+                ></textarea>
+              </div>
+              <div>
+                <p class="bx-field-label">图片（可选，最多 {{ maxAttachmentCount }} 张）</p>
+                <div class="flex flex-wrap gap-2">
+                  <div v-for="item in attachmentItems" :key="`${item.local ? 'f' : 'u'}-${item.index}`" class="thumb">
+                    <img v-if="item.local" :src="item.url" :alt="item.name || '订单图片'" class="h-full w-full object-cover" />
+                    <SignedImage v-else :raw-url="item.url" :alt="item.name || '订单图片'" class="h-full w-full object-cover" />
+                    <button type="button" class="thumb__remove" :aria-label="`删除图片 ${item.name || ''}`" @click="removeAttachment(item.index)">
+                      <BxIcon name="close" :size="12" />
+                    </button>
+                  </div>
+                  <label v-if="attachmentItems.length < maxAttachmentCount" class="thumb thumb--add" for="create-attachments">
+                    <BxIcon name="plus" :size="20" />
+                    <span class="text-[11px]">添加图片</span>
+                  </label>
+                  <input id="create-attachments" type="file" accept="image/png,image/jpeg,image/webp" multiple class="sr-only" @change="onPickFiles" />
+                </div>
+                <p class="mt-2 text-xs bx-faint">支持 PNG、JPEG、WebP，单张不超过 10MB；可放段位截图、战绩等。</p>
+                <p v-if="attachmentNotice" class="mt-1 text-xs warn-text">{{ attachmentNotice }}</p>
+                <p v-if="uploadProgress" class="mt-1 text-xs bx-muted">图片上传中：{{ uploadProgress }}</p>
+              </div>
+            </section>
 
-      <div v-if="templateSheetOpen" class="modal-scrim modal-scrim--sheet" @click.self="templateSheetOpen = false">
-      <section class="modal-card modal-sheet mx-auto max-w-lg" role="dialog" aria-modal="true" aria-label="选择订单模板">
-        <div class="mb-4 flex items-center justify-between"><h2 class="text-lg font-semibold">选择订单模板</h2><button type="button" class="filter-pill" @click="templateSheetOpen = false">关闭</button></div>
-        <p v-if="!templatesStore.hasTemplates" class="text-sm text-ink-3">暂无模板</p>
-        <div v-for="template in templatesStore.templates" :key="template.id" class="flex items-center justify-between border-b border-line-1 py-3">
-          <button type="button" class="text-left text-sm font-semibold text-primary" @click="applyTemplate(template)">{{ template.name }}</button>
-          <button type="button" class="text-xs text-danger" @click="removeTemplate(template)">删除</button>
+            <!-- 3. 价格与接单 -->
+            <section class="panel space-y-4">
+              <p class="bx-eyebrow">价格与接单</p>
+              <div class="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label class="bx-field-label" for="create-price">每人价格 <span class="req">*</span></label>
+                  <div class="price-input">
+                    <span class="price-input__unit">¥</span>
+                    <input id="create-price" v-model="formData.price" type="number" inputmode="decimal" min="1" step="0.01" class="bx-input bx-num" placeholder="例如：88" />
+                  </div>
+                </div>
+                <div>
+                  <label class="bx-field-label" for="create-max-claims">需要几位达人</label>
+                  <div class="stepper" :class="{ 'stepper--disabled': claimMode === 'designated' }">
+                    <button type="button" aria-label="减少" :disabled="claimMode === 'designated' || effectiveClaims <= 1" @click="formData.max_claims = effectiveClaims - 1">−</button>
+                    <input
+                      id="create-max-claims"
+                      v-model="formData.max_claims"
+                      type="number"
+                      min="1"
+                      max="100"
+                      step="1"
+                      class="stepper__input bx-num"
+                      placeholder="1"
+                      :disabled="claimMode === 'designated'"
+                    />
+                    <button type="button" aria-label="增加" :disabled="claimMode === 'designated' || effectiveClaims >= 100" @click="formData.max_claims = effectiveClaims + 1">+</button>
+                  </div>
+                  <p class="mt-1 text-xs bx-faint">{{ claimMode === 'designated' ? '指定单固定 1 人接单' : '每位达人都按上面的价格结算' }}</p>
+                </div>
+              </div>
+
+              <!-- 接单方式：公开 → 全大厅可接；指定 → 仅指定达人可见可接（固定 1 人） -->
+              <div>
+                <p class="bx-field-label">接单方式</p>
+                <div class="seg" role="group" aria-label="接单方式">
+                  <button
+                    type="button"
+                    class="seg__item"
+                    :class="{ 'seg__item--active': claimMode === 'public' }"
+                    :aria-pressed="claimMode === 'public'"
+                    @click="setClaimMode('public')"
+                  >
+                    <span class="font-semibold">公开接单</span>
+                    <span class="text-xs bx-muted">大厅里符合条件的达人都能接</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="seg__item"
+                    :class="{ 'seg__item--active': claimMode === 'designated' }"
+                    :aria-pressed="claimMode === 'designated'"
+                    @click="setClaimMode('designated')"
+                  >
+                    <span class="font-semibold">指定接单</span>
+                    <span class="text-xs bx-muted">只给你选的那位达人</span>
+                  </button>
+                </div>
+                <template v-if="claimMode === 'designated'">
+                  <p class="mt-3 text-xs font-semibold accent-text">指定单仅 1 人接单，其他达人看不到也接不了</p>
+                  <div class="mt-3">
+                    <DesignationPicker v-model="designatedUser" />
+                  </div>
+                </template>
+              </div>
+            </section>
+
+            <!-- 4. 联系方式 -->
+            <section class="panel">
+              <p class="bx-eyebrow">联系方式</p>
+              <label class="bx-field-label mt-3" for="create-boss-contact">老板ID <span class="req">*</span></label>
+              <input
+                id="create-boss-contact"
+                v-model="formData.boss_contact"
+                type="text"
+                class="bx-input"
+                maxlength="64"
+                placeholder="游戏 ID / 微信号，达人接单后加你好友"
+                @input="bossContactRemembered = false"
+              />
+              <p class="mt-1 text-xs bx-faint">
+                {{ bossContactRemembered ? '已自动填入你上次用的老板ID' : '只有接单的达人能看到' }}
+              </p>
+            </section>
+
+            <!-- 5. 更多设置（默认收起） -->
+            <section class="panel panel--compact">
+              <button
+                type="button"
+                class="flex w-full items-center justify-between gap-3 text-left"
+                :aria-expanded="advancedOpen"
+                aria-controls="create-advanced"
+                @click="advancedOpen = !advancedOpen"
+              >
+                <span class="min-w-0">
+                  <span class="block text-sm font-semibold">更多设置</span>
+                  <span class="mt-0.5 block truncate text-xs bx-muted">{{ advancedSummary }}</span>
+                </span>
+                <span class="chev" :class="{ 'chev--open': advancedOpen }"><BxIcon name="chevron" :size="16" /></span>
+              </button>
+
+              <div v-show="advancedOpen" id="create-advanced" class="mt-4 space-y-5 border-t pt-4 line-top">
+                <div>
+                  <label class="bx-field-label" for="create-payout-delay-days">到账时效（不填按默认 {{ DEFAULT_PAYOUT_DELAY_DAYS }} 天）</label>
+                  <p class="-mt-1 mb-2 text-xs bx-faint">你确认完成后，过多久把钱结算给达人；期间可发起售后。</p>
+                  <div class="flex items-center gap-2">
+                    <input id="create-payout-delay-days" v-model="formData.payout_delay_days" type="number" min="0" max="30" step="1" class="bx-input" placeholder="天（0-30）" />
+                    <span class="shrink-0 text-sm bx-muted">天</span>
+                    <input id="create-payout-delay-hours" v-model="formData.payout_delay_hours" type="number" min="0" max="23" step="1" class="bx-input" placeholder="小时（0-23）" />
+                    <span class="shrink-0 text-sm bx-muted">小时</span>
+                  </div>
+                  <div class="mt-2 flex flex-wrap gap-2">
+                    <button v-for="shortcut in payoutDelayShortcuts" :key="shortcut.label" type="button" class="bx-chip" @click="applyPayoutDelayShortcut(shortcut)">
+                      {{ shortcut.label }}
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 结单必须上传截图：默认开启 -->
+                <div class="toggle-row">
+                  <div>
+                    <p class="text-sm font-semibold">结单必须上传完成截图</p>
+                    <p class="mt-0.5 text-xs leading-5 bx-muted">达人要先上传至少 1 张完成截图才能申请结单，方便你核对。</p>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    role="switch"
+                    :aria-checked="formData.require_delivery_image"
+                    aria-label="结单必须上传完成截图"
+                    @click="formData.require_delivery_image = !formData.require_delivery_image"
+                  ><span /></button>
+                </div>
+
+                <!-- 炸单赔偿金：开关默认关，开启后填写金额（>0） -->
+                <div>
+                  <div class="toggle-row">
+                    <div>
+                      <p class="text-sm font-semibold">炸单赔偿金</p>
+                      <p class="mt-0.5 text-xs leading-5 bx-muted">达人接单时冻结这笔钱，订单完结自动退还；炸单时你可在审核时要求扣除。</p>
+                    </div>
+                    <button
+                      type="button"
+                      class="switch"
+                      role="switch"
+                      :aria-checked="formData.compensation_enabled"
+                      aria-label="炸单赔偿金"
+                      @click="formData.compensation_enabled = !formData.compensation_enabled"
+                    ><span /></button>
+                  </div>
+                  <div v-if="formData.compensation_enabled" class="mt-3">
+                    <label class="bx-field-label" for="create-compensation">赔偿金额（元）</label>
+                    <input id="create-compensation" v-model="formData.compensation_amount" type="number" min="0.01" step="0.01" class="bx-input" placeholder="例如：50" />
+                  </div>
+                </div>
+
+                <!-- 逐单服务费由后台总开关控制（任何发布者一致） -->
+                <div v-if="individualServiceFeeEnabled">
+                  <div class="toggle-row">
+                    <div>
+                      <p class="text-sm font-semibold">本单服务费</p>
+                      <p class="mt-0.5 text-xs leading-5 bx-muted">
+                        从达人收入中扣除，不额外向你收费。<template v-if="globalServiceFeeRate > 0">默认 {{ globalServiceFeeRate }}%，可自定义或关闭。</template><template v-else>后台默认 0%，如需收取请填写费率。</template>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      class="switch"
+                      role="switch"
+                      :aria-checked="formData.service_fee_enabled"
+                      aria-label="本单服务费"
+                      @click="formData.service_fee_enabled = !formData.service_fee_enabled"
+                    ><span /></button>
+                  </div>
+                  <div v-if="formData.service_fee_enabled" class="mt-3">
+                    <label class="bx-field-label" for="create-service-fee-rate">自定义费率（%，留空 = 按默认）</label>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <input id="create-service-fee-rate" v-model="formData.service_fee_rate" type="number" min="0" max="100" step="0.1" class="bx-input max-w-[140px]" placeholder="例如：8" />
+                      <button v-for="shortcut in serviceFeeShortcuts" :key="shortcut.label" type="button" class="bx-chip" @click="formData.service_fee_rate = shortcut.rate">
+                        {{ shortcut.label }}
+                      </button>
+                    </div>
+                    <p v-if="serviceFeePreview" class="mt-2 text-xs leading-5 bx-muted">
+                      每人 {{ formatMoneyFixed(serviceFeePreview.price) }} · 服务费 {{ formatFeeRate(serviceFeePreview.ratePercent) }} -{{ formatMoneyFixed(serviceFeePreview.fee) }} · 达人实得 <span class="font-semibold accent-text">{{ formatMoneyFixed(serviceFeePreview.net) }}</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="bx-field-label" for="create-notes">备注（可选）</label>
+                  <textarea id="create-notes" v-model="formData.notes" rows="3" class="bx-input resize-none" placeholder="例如：希望晚上 8 点后开打，全程语音沟通。"></textarea>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- 费用与发布：桌面右侧吸顶，手机吸底（抬到底部 Tab 上方） -->
+          <aside ref="createActionsBar" class="summary" :class="{ 'summary--boss': inBossShell }">
+            <div class="summary-detail">
+              <p class="bx-eyebrow">费用</p>
+              <div class="mt-3 flex items-center justify-between text-sm">
+                <span class="bx-muted">每人价格</span>
+                <span class="bx-num">{{ unitPrice > 0 ? formatMoneyFixed(unitPrice) : '—' }} × {{ effectiveClaims }} 人</span>
+              </div>
+              <div v-if="talentNet != null" class="mt-2 flex items-center justify-between text-sm">
+                <span class="bx-muted">达人实得（扣 {{ formatFeeRate(effectiveFeeRate) }} 服务费）</span>
+                <span class="bx-num">{{ formatMoneyFixed(talentNet) }} / 人</span>
+              </div>
+              <div v-if="!isAdminPublisher && walletBalance != null" class="mt-2 flex items-center justify-between text-sm">
+                <span class="bx-muted">账户余额</span>
+                <span class="bx-num">{{ formatMoneyFixed(walletBalance) }}</span>
+              </div>
+            </div>
+
+            <div v-if="!isAdminPublisher" class="summary-coupon">
+              <CouponPicker v-model="coupon" scope="CUSTOM" :total="escrowTotal" />
+            </div>
+
+            <div class="summary-total">
+              <div class="min-w-0 flex-1">
+                <p class="text-xs bx-faint">
+                  {{ isAdminPublisher ? '订单金额（管理员发单不冻结余额）' : '实付托管' }}<template v-if="couponDiscount > 0"> · 已优惠 ¥{{ couponDiscount.toFixed(2) }}</template>
+                </p>
+                <p class="flex items-baseline gap-0.5"><span class="bx-price text-lg">¥</span><span class="bx-price text-3xl md:text-4xl">{{ payableTotal.toFixed(2) }}</span></p>
+              </div>
+              <div class="flex shrink-0 gap-2">
+                <button v-if="createdOrderUploadFailed" type="button" class="bx-btn bx-btn-ghost" @click="router.push({ name: 'order-detail', params: { id: createdOrderId } })">查看已创建订单</button>
+                <button v-else type="button" class="bx-btn bx-btn-ghost hidden md:inline-flex" :disabled="isSubmitting" @click="goBack">取消</button>
+                <button type="button" class="bx-btn bx-btn-primary min-w-[128px]" :disabled="isSubmitting || !canPublish || createdOrderUploadFailed" @click="publishOrder">
+                  {{ isSubmitting ? `${submitStage || '正在发布...'}` : (createdOrderUploadFailed ? '订单已创建' : getPublishButtonLabel(formData.service_type)) }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="balanceShortfall > 0" class="warn mt-3">
+              <span>余额还差 {{ formatMoneyFixed(balanceShortfall) }}</span>
+              <router-link :to="{ name: 'wallet', query: { recharge: '1', amount: Math.ceil(balanceShortfall) } }" class="bx-btn bx-btn-accent bx-btn-sm">去充值</router-link>
+            </div>
+            <p v-else-if="missingItems.length && !errorMessage && !successMessage" class="mt-2 text-xs bx-faint">还差：{{ missingItems.join('、') }}</p>
+            <p v-if="errorMessage" class="alert mt-3" role="alert">{{ errorMessage }}</p>
+            <p v-if="successMessage" class="ok mt-3" role="status">{{ successMessage }}</p>
+            <p class="summary-detail mt-3 text-xs leading-5 bx-faint">
+              {{ isAdminPublisher ? '发布后订单进入大厅，达人完成后由你审核。' : '发布即冻结托管金额；达人完成、你确认后才结算，无人接单时可取消退回。' }}
+            </p>
+          </aside>
+        </div>
+
+        <BottomSheet :open="gamePickerOpen" title="选择游戏" @close="gamePickerOpen = false">
+          <input v-model="gameQuery" type="search" class="bx-input" placeholder="搜索游戏名" aria-label="搜索游戏名" />
+          <ul class="mt-3 grid grid-cols-2 gap-2">
+            <li v-for="game in filteredGames" :key="game.id">
+              <button
+                type="button"
+                class="game-chip w-full"
+                :class="{ 'game-chip--active': Number(formData.game_id) === Number(game.id), 'game-chip--plain': !gameIcon(game) }"
+                @click="selectGame(game)"
+              >
+                <img v-if="gameIcon(game)" :src="gameIcon(game)" alt="" class="game-chip__icon" loading="lazy" />
+                <span class="truncate">{{ game.name }}</span>
+              </button>
+            </li>
+          </ul>
+          <p v-if="!filteredGames.length" class="py-8 text-center text-sm bx-muted">没有找到「{{ gameQuery }}」</p>
+        </BottomSheet>
+
+        <BottomSheet :open="templateSheetOpen" title="订单模板" @close="templateSheetOpen = false">
+          <p v-if="!templatesStore.hasTemplates" class="py-8 text-center text-sm bx-muted">暂无模板</p>
+          <ul v-else>
+            <li v-for="template in templatesStore.templates" :key="template.id" class="flex items-center justify-between gap-3 border-b py-3 line-top">
+              <button type="button" class="min-w-0 truncate text-left text-sm font-semibold" @click="applyTemplate(template)">{{ template.name }}</button>
+              <button type="button" class="shrink-0 text-xs danger-text" @click="removeTemplate(template)">删除</button>
+            </li>
+          </ul>
+        </BottomSheet>
+
+        <BottomSheet :open="saveTemplateOpen" title="保存为模板" @close="saveTemplateOpen = false">
+          <p class="mb-3 text-xs bx-muted">保存游戏、标题、价格、接单人数等字段，图片不会保存。</p>
+          <input v-model="templateName" class="bx-input" maxlength="50" placeholder="模板名称，例如：三角洲日常单" aria-label="模板名称" @keyup.enter="saveTemplate" />
+          <p v-if="templateMessage" class="mt-2 text-xs danger-text">{{ templateMessage }}</p>
+          <template #footer>
+            <button type="button" class="bx-btn bx-btn-primary bx-btn-block" @click="saveTemplate">保存</button>
+          </template>
+        </BottomSheet>
+      </template>
+
+      <section v-else class="panel mx-auto max-w-2xl text-center md:mt-10">
+        <!-- 无发单权限：不渲染表单，避免留下任何可用入口；给出申请或联系管理员路径 -->
+        <p class="bx-eyebrow">自定义发单</p>
+        <h1 class="bx-display mt-2 text-4xl">暂无发单权限</h1>
+        <p class="mt-3 text-sm leading-6 bx-muted">
+          当前账号还没有发单权限，暂时不能发布订单。管理员发单不受此限制；如果你需要发单，可按下方方式开通。
+        </p>
+        <div class="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <router-link
+            v-if="publishApplyEnabled"
+            :to="{ name: 'publish-permission' }"
+            class="bx-btn bx-btn-primary"
+          >申请发单权限</router-link>
+          <p v-else class="warn !justify-center">未开启自助申请，请联系管理员开通发单权限。</p>
+          <router-link :to="{ name: 'orders' }" class="bx-btn bx-btn-ghost">查看我的订单</router-link>
         </div>
       </section>
     </div>
-
-    <div v-if="saveTemplateOpen" class="modal-scrim" @click.self="saveTemplateOpen = false">
-      <section class="modal-card max-w-md" role="dialog" aria-modal="true" aria-label="保存订单模板"><h2 class="text-lg font-semibold">保存订单模板</h2><input v-model="templateName" class="input mt-4" maxlength="50" placeholder="模板名称" @keyup.enter="saveTemplate" /><p v-if="templateMessage" class="mt-2 text-sm text-danger">{{ templateMessage }}</p><div class="mt-5 flex justify-end gap-2"><button type="button" class="filter-pill" @click="saveTemplateOpen = false">取消</button><button type="button" class="btn-primary" @click="saveTemplate">保存</button></div></section>
-    </div>
-
-    <section class="surface-card p-6 sm:p-8">
-      <div class="grid gap-5 sm:grid-cols-2">
-        <div>
-          <label class="label" for="create-game">游戏 *</label>
-          <select id="create-game" v-model="formData.game_id" class="input" @change="handleGameChange">
-            <option :value="null" disabled>请选择游戏</option>
-            <option v-for="game in catalogGames" :key="game.id" :value="game.id">{{ game.name }}</option>
-          </select>
-          <p class="mt-1 text-xs text-ink-3">只能选择管理员上架的游戏</p>
-          <!-- 原单游戏已被下架：保留原值但禁止发布，逼用户重新选 -->
-          <p v-if="gameOffline" class="mt-1 text-xs font-semibold text-warning">原游戏已下架，请重新选择</p>
-        </div>
-        <div>
-          <label class="label" for="create-service-type">服务类型</label>
-          <input id="create-service-type" :value="formData.service_type" type="text" class="input" readonly />
-        </div>
-
-        <div class="sm:col-span-2">
-          <label class="label" for="create-title">订单标题 <span class="text-danger">*</span></label>
-          <input id="create-title" v-model="formData.title" type="text" maxlength="200" class="input" placeholder="例如：三角洲烽火地带上分单" />
-        </div>
-
-        <div class="sm:col-span-2">
-          <label class="label" for="create-description">需求描述（可选）</label>
-          <textarea
-            id="create-description"
-            v-model="formData.description_raw"
-            rows="5"
-            class="input resize-none"
-            placeholder="例如：王者荣耀，星耀三上王者，希望晚上开打，要求打野位。"
-          ></textarea>
-        </div>
-
-        <div>
-          <label class="label" for="create-price">发单价格 *</label>
-          <input id="create-price" v-model="formData.price" type="number" min="1" step="0.01" class="input" placeholder="例如：88" />
-        </div>
-        <div>
-          <label class="label" for="create-max-claims">最大接单人数</label>
-          <input
-            id="create-max-claims"
-            v-model="formData.max_claims"
-            type="number"
-            min="1"
-            max="100"
-            step="1"
-            class="input"
-            placeholder="例如：1"
-            :disabled="claimMode === 'designated'"
-          />
-          <p v-if="claimMode === 'designated'" class="helper-text">指定单固定 1 人接单</p>
-        </div>
-
-        <!-- 接单方式：公开 → 全大厅可接；指定 → 仅指定打手可见可接（固定 1 人） -->
-        <div class="sm:col-span-2 rounded-tile border border-line-1 p-4">
-          <p class="label">接单方式</p>
-          <div class="flex flex-wrap gap-2">
-            <button
-              type="button"
-              :class="claimMode === 'public' ? 'filter-pill-active' : 'filter-pill'"
-              :aria-pressed="claimMode === 'public'"
-              @click="setClaimMode('public')"
-            >
-              公开接单
-            </button>
-            <button
-              type="button"
-              :class="claimMode === 'designated' ? 'filter-pill-active' : 'filter-pill'"
-              :aria-pressed="claimMode === 'designated'"
-              @click="setClaimMode('designated')"
-            >
-              指定接单
-            </button>
-          </div>
-          <p class="mt-1 text-xs leading-5 text-ink-3">公开接单：大厅所有打手可见可接；指定接单：只有你指定的打手能看到并接单。</p>
-          <template v-if="claimMode === 'designated'">
-            <p class="mt-2 text-xs font-semibold leading-5 text-primary">指定单仅 1 人接单，其他打手看不到也接不了</p>
-            <div class="mt-3">
-              <DesignationPicker v-model="designatedUser" />
-            </div>
-          </template>
-        </div>
-
-        <div>
-          <label class="label" for="create-boss-contact">老板ID <span class="text-danger">*</span></label>
-          <input id="create-boss-contact" v-model="formData.boss_contact" type="text" class="input" maxlength="64" placeholder="接单后打手可见，用于添加你为好友" />
-        </div>
-        <div>
-          <label class="label" for="create-payout-delay-days">到账时效（不填按默认 {{ DEFAULT_PAYOUT_DELAY_DAYS }} 天）</label>
-          <div class="flex items-center gap-2">
-            <input id="create-payout-delay-days" v-model="formData.payout_delay_days" type="number" min="0" max="30" step="1" class="input" placeholder="天（0-30）" />
-            <span class="text-sm text-ink-3">天</span>
-            <input id="create-payout-delay-hours" v-model="formData.payout_delay_hours" type="number" min="0" max="23" step="1" class="input" placeholder="小时（0-23）" />
-            <span class="text-sm text-ink-3">小时</span>
-          </div>
-          <div class="mt-2 flex flex-wrap gap-2">
-            <button
-              v-for="shortcut in payoutDelayShortcuts"
-              :key="shortcut.label"
-              type="button"
-              class="filter-pill"
-              @click="applyPayoutDelayShortcut(shortcut)"
-            >
-              {{ shortcut.label }}
-            </button>
-          </div>
-        </div>
-
-        <!-- 结单必须上传截图：老板开关，默认开启 -->
-        <div class="sm:col-span-2 rounded-tile border border-line-1 p-4">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p class="text-sm font-semibold text-ink-1">结单必须上传完成截图</p>
-              <p class="mt-1 text-xs leading-5 text-ink-3">开启后，打手必须先上传至少 1 张完成截图才能提交结单申请，避免误点直接结单。</p>
-            </div>
-            <button
-              type="button"
-              :class="formData.require_delivery_image ? 'filter-pill-active' : 'filter-pill'"
-              :aria-pressed="formData.require_delivery_image"
-              @click="formData.require_delivery_image = !formData.require_delivery_image"
-            >
-              {{ formData.require_delivery_image ? '已开启' : '未开启' }}
-            </button>
-          </div>
-        </div>
-
-        <div v-if="!individualServiceFeeEnabled" class="sm:col-span-2 rounded-tile border border-line-1 bg-surface-2 p-4 text-sm text-ink-2">
-          后台已关闭单独服务费设置，本单按全局服务费收取{{ globalServiceFeeRate > 0 ? `（当前 ${globalServiceFeeRate}%）` : '（当前全局为 0%，不收取）' }}。
-        </div>
-
-        <!-- 逐单服务费由后台总开关控制（任何发布者一致） -->
-        <div v-if="individualServiceFeeEnabled" class="sm:col-span-2 rounded-tile border border-line-1 p-4">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p class="text-sm font-semibold text-ink-1">本单服务费</p>
-              <p class="mt-1 text-xs leading-5 text-ink-3">开启后按全局费率收取；也可为本单自定义费率或关闭。</p>
-            </div>
-            <button
-              type="button"
-              :class="formData.service_fee_enabled ? 'filter-pill-active' : 'filter-pill'"
-              :aria-pressed="formData.service_fee_enabled"
-              @click="formData.service_fee_enabled = !formData.service_fee_enabled"
-            >
-              {{ formData.service_fee_enabled ? '已开启' : '未开启' }}
-            </button>
-          </div>
-          <p class="mt-2 text-xs leading-5 text-ink-2">
-            <template v-if="globalServiceFeeRate > 0">当前全局服务费 {{ globalServiceFeeRate }}%；自定义费率留空时按此收取。</template>
-            <template v-else>后台全局服务费为 0%；如需收取，请填写自定义费率。</template>
-          </p>
-          <div v-if="formData.service_fee_enabled" class="mt-3">
-            <label class="label" for="create-service-fee-rate">自定义费率（%，留空 = 按全局）</label>
-            <div class="flex flex-wrap items-center gap-2">
-              <input id="create-service-fee-rate" v-model="formData.service_fee_rate" type="number" min="0" max="100" step="0.1" class="input max-w-[140px]" placeholder="例如：8" />
-              <button v-for="shortcut in serviceFeeShortcuts" :key="shortcut.label" type="button" class="filter-pill" @click="formData.service_fee_rate = shortcut.rate">
-                {{ shortcut.label }}
-              </button>
-            </div>
-            <p v-if="serviceFeePreview" class="mt-2 text-xs leading-5 text-ink-2">
-              订单金额 {{ formatMoneyFixed(serviceFeePreview.price) }} · 服务费 {{ formatFeeRate(serviceFeePreview.ratePercent) }} -{{ formatMoneyFixed(serviceFeePreview.fee) }} · 打手实际到账 <span class="font-semibold text-price">{{ formatMoneyFixed(serviceFeePreview.net) }}</span>
-            </p>
-          </div>
-        </div>
-
-        <!-- 炸单赔偿金：开关默认关，开启后填写金额（>0） -->
-        <div class="sm:col-span-2 rounded-tile border border-line-1 p-4">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p class="text-sm font-semibold text-ink-1">炸单赔偿金</p>
-              <p class="mt-1 text-xs leading-5 text-ink-3">打手接单时冻结，订单完结自动返还；炸单可在审核时扣除。</p>
-            </div>
-            <button
-              type="button"
-              :class="formData.compensation_enabled ? 'filter-pill-active' : 'filter-pill'"
-              :aria-pressed="formData.compensation_enabled"
-              @click="formData.compensation_enabled = !formData.compensation_enabled"
-            >
-              {{ formData.compensation_enabled ? '已开启' : '未开启' }}
-            </button>
-          </div>
-          <div v-if="formData.compensation_enabled" class="mt-3">
-            <label class="label" for="create-compensation">赔偿金额</label>
-            <input id="create-compensation" v-model="formData.compensation_amount" type="number" min="0.01" step="0.01" class="input" placeholder="例如：50" />
-          </div>
-        </div>
-
-        <div class="sm:col-span-2">
-          <label class="label" for="create-attachments">图片附件（可选）</label>
-          <input id="create-attachments" type="file" accept="image/png,image/jpeg,image/webp" multiple class="input min-h-[44px]" @change="formData.attachments = $event.target.files" />
-          <p class="mt-1 text-xs text-ink-3">最多5张，支持 PNG、JPEG、WebP，单张不超过10MB。</p>
-          <!-- 重建/续单带入的原单图片：走 payload.attachments 直接发布，不再重复上传 -->
-          <p v-if="carriedAttachments().length" class="mt-1 text-xs text-ink-2">已带入原单 {{ carriedAttachments().length }} 张图片，可直接发布；重新选择图片会替换它们。</p>
-          <p v-if="uploadProgress" class="mt-2 text-sm text-primary">图片上传中：{{ uploadProgress }}</p>
-        </div>
-
-        <div class="sm:col-span-2">
-          <label class="label" for="create-notes">备注（可选）</label>
-          <textarea id="create-notes" v-model="formData.notes" rows="3" class="input resize-none" placeholder="例如：希望晚上 8 点后开打，全程语音沟通。"></textarea>
-        </div>
-      </div>
-    </section>
-
-    <!-- 底部固定操作栏（sticky）：表单区照常滚动，取消/发布永远可见 -->
-    <div ref="createActionsBar" class="create-actions-bar">
-      <p class="hidden text-xs text-ink-3 sm:block">发布后金额进入托管，打手完结并经你审核后打款</p>
-      <div class="flex w-full gap-3 sm:w-auto">
-        <button v-if="createdOrderUploadFailed" type="button" class="btn-secondary flex-1 sm:flex-none" @click="router.push({ name: 'order-detail', params: { id: createdOrderId } })">查看已创建订单</button>
-        <button v-else type="button" class="btn-secondary flex-1 sm:flex-none" :disabled="isSubmitting" @click="router.push({ name: 'orders' })">取消</button>
-        <button type="button" class="btn-primary flex-1 sm:flex-none" :disabled="isSubmitting || !canPublish || createdOrderUploadFailed" @click="publishOrder">
-          {{ isSubmitting ? `${submitStage || '正在发布...'}` : (createdOrderUploadFailed ? '订单已创建' : getPublishButtonLabel(formData.service_type)) }}
-        </button>
-      </div>
-    </div>
-    </template>
-    <section v-else class="hero-panel p-6 sm:p-8">
-      <!-- 无发单权限：不渲染表单，避免留下任何可用入口；给出申请或联系管理员路径 -->
-      <p class="eyebrow">发布订单</p>
-      <h1 class="section-title">暂无发单权限</h1>
-      <p class="section-copy max-w-3xl">
-        当前账号还没有发单权限，暂时不能发布订单。管理员发单不受此限制；如果你需要发单，可按下方方式开通。
-      </p>
-      <div class="mt-6 flex flex-wrap items-center gap-3">
-        <router-link
-          v-if="publishApplyEnabled"
-          :to="{ name: 'publish-permission' }"
-          class="btn-primary min-h-[44px] !px-5"
-        >申请发单权限</router-link>
-        <p v-else class="message-warning !my-0 text-sm leading-6">未开启自助申请，请联系管理员开通发单权限。</p>
-        <router-link :to="{ name: 'orders' }" class="btn-secondary min-h-[44px] !px-5">查看我的订单</router-link>
-      </div>
-    </section>
   </div>
 </template>
+
+<style scoped>
+/* 打手 / 管理员在工作台外壳里打开时根节点自带 .bx：只借用设计变量，不要整页底色和最小高度 */
+.create-page.bx { min-height: 0; background: transparent; }
+
+.create-grid { display: grid; gap: 12px; }
+@media (min-width: 1024px) {
+  .create-grid { grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
+}
+
+.panel {
+  padding: 20px;
+  border-radius: 22px;
+  background: var(--bx-surface);
+  border: 1px solid var(--bx-line);
+}
+.panel--compact { padding: 14px 20px; }
+.req { color: var(--bx-accent); }
+.line-top { border-color: var(--bx-line); }
+.accent-text { color: var(--bx-accent); }
+.warn-text { color: var(--bx-busy); }
+.danger-text { color: var(--bx-danger); }
+
+.notice {
+  padding: 12px 16px;
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--bx-ink-2);
+  background: var(--bx-surface-2);
+  border: 1px solid var(--bx-line);
+}
+
+.game-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 14px 0 6px;
+  border-radius: 14px;
+  border: 1px solid var(--bx-line-strong);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--bx-ink);
+  transition: border-color 0.2s, background 0.2s;
+}
+.game-chip:hover { border-color: var(--bx-ink-3); }
+.game-chip--active { border-color: var(--bx-accent); background: var(--bx-accent-soft); }
+.game-chip--plain { padding: 0 14px; }
+.game-chip--more { padding: 0 14px; gap: 6px; color: var(--bx-ink-2); border-style: dashed; }
+.game-chip__icon { width: 32px; height: 32px; flex-shrink: 0; border-radius: 9px; object-fit: cover; }
+
+.thumb {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--bx-line);
+  background: var(--bx-surface-2);
+}
+.thumb--add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  color: var(--bx-ink-2);
+  border: 1px dashed var(--bx-line-strong);
+}
+.thumb--add:hover { color: var(--bx-ink); border-color: var(--bx-ink-3); }
+.thumb__remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: #fff;
+  background: rgba(10, 10, 12, 0.6);
+}
+
+.price-input { position: relative; }
+.price-input__unit {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-weight: 600;
+  color: var(--bx-ink-2);
+  pointer-events: none;
+}
+.price-input .bx-input { padding-left: 34px; font-size: 18px; font-weight: 600; }
+
+.stepper {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  border-radius: 14px;
+  border: 1px solid var(--bx-line-strong);
+  background: var(--bx-surface-2);
+}
+.stepper button { width: 48px; height: 46px; flex-shrink: 0; font-size: 20px; color: var(--bx-ink-2); }
+.stepper button:disabled { opacity: 0.3; }
+.stepper__input {
+  min-width: 0;
+  flex: 1;
+  height: 46px;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+  background: transparent;
+  color: var(--bx-ink);
+  -moz-appearance: textfield;
+}
+.stepper__input::-webkit-outer-spin-button,
+.stepper__input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.stepper--disabled { opacity: 0.6; }
+
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.seg__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--bx-line-strong);
+  text-align: left;
+  font-size: 14px;
+  transition: border-color 0.2s, background 0.2s;
+}
+.seg__item--active { border-color: var(--bx-accent); background: var(--bx-accent-soft); }
+
+.chev { color: var(--bx-ink-3); transition: transform 0.2s var(--bx-ease); }
+.chev--open { transform: rotate(90deg); }
+
+.toggle-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.switch {
+  position: relative;
+  width: 46px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--bx-line-strong);
+  transition: background 0.2s;
+}
+.switch span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s var(--bx-ease);
+}
+.switch[aria-checked='true'] { background: var(--bx-accent); }
+.switch[aria-checked='true'] span { transform: translateX(18px); }
+
+.summary {
+  position: sticky;
+  z-index: 30;
+  /* 手机：吸底并抬到底部 Tab 上方（工作台 Tab 56px；老板端 Tab 约 64px） */
+  bottom: calc(56px + env(safe-area-inset-bottom));
+  margin: 0 -16px;
+  padding: 12px 16px;
+  background: var(--bx-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-top: 1px solid var(--bx-line);
+}
+.summary--boss { bottom: calc(64px + env(safe-area-inset-bottom)); }
+.summary-total { display: flex; align-items: center; gap: 12px; }
+.summary-coupon { margin-bottom: 8px; }
+@media (min-width: 1024px) {
+  .summary-coupon { margin: 12px 0 0; }
+}
+.summary-detail { display: none; }
+@media (min-width: 768px) {
+  .summary { bottom: 16px; margin: 0; padding: 20px; border-radius: 22px; border: 1px solid var(--bx-line); }
+  .summary--boss { bottom: 16px; }
+}
+@media (min-width: 1024px) {
+  .summary { top: 88px; bottom: auto; background: var(--bx-surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .summary-detail { display: block; }
+  .summary-total { flex-wrap: wrap; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--bx-line); }
+  .summary-total > div:last-child { width: 100%; }
+  .summary-total > div:last-child .bx-btn { flex: 1; }
+}
+
+.warn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  color: var(--bx-accent);
+  background: var(--bx-accent-soft);
+}
+.alert {
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--bx-danger);
+  background: var(--bx-accent-soft);
+}
+.ok {
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  color: var(--bx-ok);
+  background: var(--bx-ok-soft);
+}
+</style>

@@ -144,6 +144,12 @@ class User(Base):
         nullable=False,
     )
 
+    # 邀请（2026-11-29）：邀请码懒生成；被邀请人记录邀请人，用于首单返利
+    invite_code: Mapped[str | None] = mapped_column(String(16), nullable=True, unique=True)
+    invited_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
     # Optional profile fields
     avatar_url: Mapped[str | None] = mapped_column(
         String(500),

@@ -63,6 +63,11 @@ class WalletTransactionType(str, PyEnum):
     # platform_income。修复「发单按毛额冻结、结单只扣打手净额」导致服务费
     # 永久滞留在发布人冻结余额里的历史 bug。
     SERVICE_FEE_SETTLE = "SERVICE_FEE_SETTLE"
+    # 优惠券补贴（2026-11-29，发布人侧）：平台替老板垫付的优惠金额进入该单托管，
+    # 只增加冻结、不动可用；取消/退款时按比例收回（COUPON_SUBSIDY_REVERSAL，
+    # 只减冻结），保证补贴永远不会变成老板可提现的余额。
+    COUPON_SUBSIDY = "COUPON_SUBSIDY"
+    COUPON_SUBSIDY_REVERSAL = "COUPON_SUBSIDY_REVERSAL"
 
 
 class Wallet(Base):

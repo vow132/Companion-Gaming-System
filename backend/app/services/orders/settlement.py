@@ -230,11 +230,18 @@ class OrderSettlementMixin:
             实际入账金额 P；该打手已结算过（幂等命中）时返回 None。
         """
         wallet_service = get_wallet_service(self._db)
+        # 分成档位：只影响「按费率计算」的默认打款；显式打款金额本来就不计服务费
+        tier_rate = None
+        if payout_amount is None:
+            from app.services import commission_service
+
+            tier_rate = await commission_service.booster_fee_rate(self._db, order, booster_id)
         income_tx = await wallet_service.settle_order_income(
             order,
             payout_amount=payout_amount,
             note=note,
             booster_id=booster_id,
+            fee_rate=tier_rate,
         )
         if income_tx is None:
             return None
@@ -299,7 +306,9 @@ class OrderSettlementMixin:
                         settled_fee = abs(_to_decimal(fee_tx.amount))
                         # 费率按订单烙盘的百分数留痕（8.00 = 8%）
                         rate = (
-                            resolve_service_fee_rate(order.service_fee_rate)
+                            resolve_service_fee_rate(
+                                tier_rate if tier_rate is not None else order.service_fee_rate
+                            )
                             * Decimal("100")
                         ).quantize(Decimal("0.01"))
                         await platform_income_service.record_order_service_fee(
@@ -442,6 +451,10 @@ class OrderSettlementMixin:
         if order.claimed_count >= order.max_claims or order.claim_status == ClaimStatus.CLOSED:
             order.status = OrderStatus.COMPLETED
             order.completed_at = datetime.now(timezone.utc)
+            # 邀请返利：被邀请人的第一张完成订单给邀请人发券（幂等）
+            from app.services import marketing_service
+
+            await marketing_service.on_order_completed(self._db, order)
             if order.service_id is not None:
                 await self._db.execute(
                     update(BoosterService)
@@ -484,6 +497,8 @@ class OrderSettlementMixin:
                     WalletTransactionType.ESCROW_RELEASE,
                     WalletTransactionType.ORDER_PAYMENT,
                     WalletTransactionType.SERVICE_FEE_SETTLE,
+                    WalletTransactionType.COUPON_SUBSIDY,
+                    WalletTransactionType.COUPON_SUBSIDY_REVERSAL,
                 )),
             )
             .group_by(WalletTransaction.type)
@@ -495,8 +510,10 @@ class OrderSettlementMixin:
                 held -= total          # HOLD 为负数 → 增加持有
             elif tx_type == WalletTransactionType.ESCROW_RELEASE:
                 held -= total          # RELEASE 为正数 → 减少持有
-            else:                      # ORDER_PAYMENT / SERVICE_FEE_SETTLE
-                held += total          # 均为负数 → 减少持有
+            else:
+                # ORDER_PAYMENT / SERVICE_FEE_SETTLE / 补贴收回为负数 → 减少持有；
+                # 优惠券补贴为正数 → 增加持有（平台补进托管的部分）
+                held += total
         return held
 
     async def release_escrow(
@@ -511,17 +528,28 @@ class OrderSettlementMixin:
         actual = min(_to_decimal(requested), held)
         if actual <= _ZERO:
             return _ZERO
-        wallet_service = get_wallet_service(self._db)
-        wallet = await wallet_service.get_or_create_wallet(order.user_id)
-        transaction = await wallet_service.release_escrow(
-            wallet,
-            amount=actual,
-            order_id=order.id,
-            remark=f"订单 #{order.id} {reason}",
-        )
-        if transaction is None:
-            return _ZERO
-        return _to_decimal(transaction.amount)
+        # 用过优惠券的订单：先按比例收回平台补贴，剩下的才退回老板可用余额
+        from app.services import marketing_service
+
+        reclaimed = await marketing_service.reclaim_subsidy(self._db, order, release=actual)
+        refund = actual - reclaimed
+        returned = _ZERO
+        if refund > _ZERO:
+            wallet_service = get_wallet_service(self._db)
+            wallet = await wallet_service.get_or_create_wallet(order.user_id)
+            transaction = await wallet_service.release_escrow(
+                wallet,
+                amount=refund,
+                order_id=order.id,
+                remark=f"订单 #{order.id} {reason}",
+            )
+            if transaction is not None:
+                returned = _to_decimal(transaction.amount)
+        if order.coupon_id:
+            await marketing_service.restore_coupon_if_unserved(
+                self._db, order, held_after=held - actual
+            )
+        return returned
 
     async def release_all_escrow(self, order: Order, reason: str) -> Decimal:
         """释放发布人在本订单当前持有的全部托管（取消/删除/退款场景）。"""
@@ -739,8 +767,15 @@ class OrderSettlementMixin:
         if await self._holds_after_approval(claim):
             approved_at = datetime.now(timezone.utc)
             claim.approved_at = approved_at
+            tier_rate = None
+            if payout_amount is None:
+                from app.services import commission_service
+
+                tier_rate = await commission_service.booster_fee_rate(
+                    self._db, order, claim.booster_id
+                )
             claim.approved_payout_amount = calculate_order_income(
-                order, payout_amount
+                order, payout_amount, fee_rate=tier_rate
             )
             claim.approved_deduction = _to_decimal(deduction) if deduction is not None else _ZERO
             claim.approved_note = note.strip() if note and note.strip() else None

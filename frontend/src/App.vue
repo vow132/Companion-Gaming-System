@@ -565,12 +565,13 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="flex items-center justify-end gap-2 sm:gap-3">
-          <button type="button" class="app-command hidden xl:inline-flex" @click="openSearch">
+          <!-- 宽搜索框只在 2xl 显示：1280–1535px 下管理员导航 + 用户区放不下，会把它挤成竖排 -->
+          <button type="button" class="app-command hidden shrink-0 whitespace-nowrap 2xl:inline-flex" @click="openSearch">
             {{ copy.searchOrders }}
           </button>
           <button
             type="button"
-            class="app-command h-11 w-11 !p-0 xl:hidden"
+            class="app-command h-11 w-11 shrink-0 !p-0 2xl:hidden"
             title="搜索"
             aria-label="搜索"
             @click="openSearch"
@@ -585,13 +586,13 @@ onBeforeUnmount(() => {
 
           <template v-if="isAuthenticated">
             <span :class="[roleMeta.badgeClass, 'hidden shrink-0 whitespace-nowrap lg:inline-flex']">{{ roleMeta.label }}</span>
-            <router-link to="/profile" class="btn-secondary !px-4 hidden lg:inline-flex">{{ user?.username || copy.profile }}</router-link>
+            <router-link to="/profile" class="btn-secondary !px-4 hidden max-w-[140px] truncate whitespace-nowrap lg:inline-flex">{{ user?.username || copy.profile }}</router-link>
             <router-link to="/settings" class="btn-ghost !px-3 hidden lg:inline-flex" title="设置">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
                 <path fill-rule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clip-rule="evenodd" />
               </svg>
             </router-link>
-            <button class="btn-ghost !px-4 hidden lg:inline-flex" @click="handleLogout">{{ copy.logout }}</button>
+            <button class="btn-ghost !px-4 hidden shrink-0 whitespace-nowrap lg:inline-flex" @click="handleLogout">{{ copy.logout }}</button>
             <!-- md–lg 折叠为头像（完整用户区在 lg+ 展开；退出/设置在“我的”页可达） -->
             <router-link
               to="/profile"

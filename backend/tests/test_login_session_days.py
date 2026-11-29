@@ -5,8 +5,10 @@
 2. 管理员改成 30 天后，**新登录**的 refresh token exp 与设备会话
    expires_at 都约等于 30 天；
 3. 越界值（<1 / >365）在 schema 层被拒绝；
-4. 刷新令牌续签、改密码返回的新 refresh 都使用当前设置；
-5. 未传字段保持原值，不会被全量保存表单重置。
+4. 未勾选「N 天内免登录」的登录最多 24 小时；
+5. 刷新令牌续签、改密码返回的新 refresh 与设备会话同时到期，不会比会话
+   活得更久（会话有效期在登录时确定，后台改天数只影响之后的登录）；
+6. 未传字段保持原值，不会被全量保存表单重置。
 """
 
 from datetime import datetime, timedelta, timezone
@@ -92,6 +94,7 @@ async def test_admin_setting_30_applies_to_new_login(
             "email": registered_user["user"]["email"],
             "password": REGISTER_PASSWORD,
             "device_id": "days-30-device",
+            "remember_device": True,
         },
     )
     assert login.status_code == 200, login.text
@@ -113,6 +116,37 @@ async def test_admin_setting_30_applies_to_new_login(
         row.expires_at - _naive_utc_now()
     ).total_seconds() / 86400
     assert remaining_days == pytest.approx(30, abs=0.01)
+
+
+async def test_login_without_remember_is_capped_at_one_day(
+    client: AsyncClient,
+    admin_user: dict,
+    registered_user: dict,
+    db_session,
+):
+    await _set_days(client, admin_user, 30)
+    login = await client.post(
+        "/auth/login",
+        json={
+            "email": registered_user["user"]["email"],
+            "password": REGISTER_PASSWORD,
+            "device_id": "short-device",
+        },
+    )
+    assert login.status_code == 200, login.text
+    assert _refresh_expires_in_days(login.json()["refresh_token"]) == pytest.approx(1, abs=0.01)
+
+    await db_session.commit()
+    row = (
+        await db_session.execute(
+            select(UserSession).where(
+                UserSession.user_id == registered_user["user"]["id"],
+                UserSession.device_id == "short-device",
+            )
+        )
+    ).scalar_one()
+    remaining_days = (row.expires_at - _naive_utc_now()).total_seconds() / 86400
+    assert remaining_days == pytest.approx(1, abs=0.01)
 
 
 async def test_omitting_field_keeps_existing_value(
@@ -152,29 +186,46 @@ async def test_login_session_days_out_of_range_rejected(
 
 
 # ---------------------------------------------------------------------------
-# 续签与改密码也使用当前设置
+# 续签与改密码：refresh 与设备会话同时到期
 # ---------------------------------------------------------------------------
 
 
-async def test_refresh_issues_new_refresh_with_current_setting(
+async def _login_remembered(client: AsyncClient, user: dict, device: str) -> dict:
+    response = await client.post(
+        "/auth/login",
+        json={
+            "email": user["user"]["email"],
+            "password": REGISTER_PASSWORD,
+            "device_id": device,
+            "remember_device": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_refresh_never_outlives_session(
     client: AsyncClient, admin_user: dict, registered_user: dict
 ):
+    tokens = await _login_remembered(client, registered_user, "refresh-device")
+    # 会话按登录时的 7 天确定；之后改成 30 天不会把已有会话续长
     await _set_days(client, admin_user, 30)
 
     response = await client.post(
         "/auth/refresh",
-        json={"refresh_token": registered_user["refresh_token"]},
+        json={"refresh_token": tokens["refresh_token"]},
     )
     assert response.status_code == 200, response.text
     assert _refresh_expires_in_days(response.json()["refresh_token"]) == pytest.approx(
-        30, abs=0.01
+        7, abs=0.01
     )
 
 
-async def test_change_password_returns_refresh_with_current_setting(
+async def test_change_password_refresh_matches_current_session(
     client: AsyncClient, admin_user: dict, registered_user: dict
 ):
     await _set_days(client, admin_user, 30)
+    tokens = await _login_remembered(client, registered_user, "pw-device")
 
     response = await client.post(
         "/auth/change-password",
@@ -182,7 +233,7 @@ async def test_change_password_returns_refresh_with_current_setting(
             "current_password": REGISTER_PASSWORD,
             "new_password": "BrandNewPass9",
         },
-        headers=auth_header(registered_user),
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
     )
     assert response.status_code == 200, response.text
     assert _refresh_expires_in_days(response.json()["refresh_token"]) == pytest.approx(

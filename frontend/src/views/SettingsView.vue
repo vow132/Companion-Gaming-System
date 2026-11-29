@@ -131,9 +131,11 @@ function clearAllLocalData() {
   try {
     const token = authStore.accessToken
     const refreshToken = authStore.refreshToken
+    const deviceId = localStorage.getItem('device_id')
     localStorage.clear()
-    if (token) localStorage.setItem('access_token', token)
-    if (refreshToken) localStorage.setItem('refresh_token', refreshToken)
+    // 设备标识与登录令牌保留（令牌按「免登录」选择写回原来的位置）
+    if (deviceId) localStorage.setItem('device_id', deviceId)
+    if (token && refreshToken) authStore.setTokens(token, refreshToken)
     message.value = { type: 'success', text: '本地数据已清除（保留了登录状态）' }
   } catch {
     message.value = { type: 'error', text: '清除失败' }

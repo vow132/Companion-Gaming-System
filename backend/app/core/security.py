@@ -5,6 +5,7 @@ Handles password hashing and JWT token generation/verification.
 
 import base64
 import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
@@ -306,6 +307,40 @@ def is_token_expired(token: str, token_type: str = "access") -> bool:
         return int(payload.get("exp")) <= int(datetime.now(timezone.utc).timestamp())
     except (TypeError, ValueError):
         return False
+
+
+LOGIN_CHALLENGE_TTL = timedelta(minutes=10)
+
+
+def create_login_challenge(
+    user_id: int,
+    *,
+    remember: bool,
+    session_version: int,
+    challenge_id: str | None = None,
+) -> tuple[str, str]:
+    """密码已验证、等待邮箱验证码时签发的短期挑战令牌。
+
+    类型是 ``login_challenge``，鉴权与刷新只认 access/refresh，挑战令牌
+    不能当登录态使用。``cid`` 绑定这一轮的邮箱验证码；``ver`` 绑定账号会话
+    版本，期间改了密码则挑战作废。返回 ``(token, challenge_id)``。
+    """
+    cid = challenge_id or secrets.token_hex(16)
+    now = datetime.now(timezone.utc)
+    token = jwt.encode(
+        {
+            "sub": str(user_id),
+            "type": "login_challenge",
+            "cid": cid,
+            "rem": bool(remember),
+            "ver": int(session_version or 0),
+            "iat": now,
+            "exp": now + LOGIN_CHALLENGE_TTL,
+        },
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    return token, cid
 
 
 def token_session_version(payload: dict[str, Any]) -> int:

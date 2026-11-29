@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
 from app.models.base import Base
+from app.models.types import EncryptedString
 
 if TYPE_CHECKING:
     from app.models.user import User
@@ -45,6 +46,41 @@ class SiteSetting(Base):
     login_session_days: Mapped[int] = mapped_column(
         Integer(), nullable=False, default=7, server_default="7"
     )
+
+    # ── 邮件（SMTP）与邮箱验证码（2026-11-29）────────────────────────────
+    smtp_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    smtp_port: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    # ssl = 465 隐式 TLS；starttls = 587 显式 TLS；none = 明文（仅内网中继）
+    smtp_security: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="ssl", server_default="ssl"
+    )
+    smtp_username: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 落库加密（EncryptedString），读出为明文；任何接口都不回传明文
+    smtp_password: Mapped[str | None] = mapped_column(EncryptedString(512), nullable=True)
+    smtp_from_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    smtp_from_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # 最近一次「测试发信成功」的时间。修改任何 SMTP 字段都会清空它；只有测试
+    # 发信成功后邮箱验证码才真正生效——配置写错不会把所有人（含管理员）锁在外面。
+    smtp_verified_at: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
+    register_email_code_enabled: Mapped[bool] = mapped_column(
+        Boolean(), nullable=False, default=True, server_default="1"
+    )
+    login_email_code_enabled: Mapped[bool] = mapped_column(
+        Boolean(), nullable=False, default=True, server_default="1"
+    )
+
+    @property
+    def smtp_ready(self) -> bool:
+        """SMTP 已配置且测试发信成功过（之后未再改动）。"""
+        return bool(self.smtp_host and self.smtp_from_email and self.smtp_verified_at)
+
+    @property
+    def register_email_code_required(self) -> bool:
+        return bool(self.register_email_code_enabled) and self.smtp_ready
+
+    @property
+    def login_email_code_required(self) -> bool:
+        return bool(self.login_email_code_enabled) and self.smtp_ready
     # 订单标题关键词替换规则（2026-11-02）：JSON 数组，元素
     # {"original": "名牌", "replacement": "【MP】"}；NULL=默认规则。
     # 发单/改单时由 order_service 按此规则替换标题，聊天订单卡片同步。

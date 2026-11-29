@@ -150,6 +150,18 @@ async def count_visible(db: AsyncSession, viewer: Viewer, *, unread_only: bool =
     )
 
 
+async def oldest_visible_created_at(
+    db: AsyncSession, viewer: Viewer, *, unread_only: bool = False
+) -> datetime | None:
+    now = _utcnow()
+    filters = _visibility_filters(viewer, now)
+    if unread_only:
+        filters += _unread_filters(viewer, now)
+    return (
+        await db.execute(select(func.min(OrderBroadcast.created_at)).where(*filters))
+    ).scalar()
+
+
 async def list_visible(
     db: AsyncSession, viewer: Viewer, *, limit: int, unread_only: bool = False
 ) -> list[NotificationResponse]:

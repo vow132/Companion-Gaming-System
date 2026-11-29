@@ -15,6 +15,16 @@ export const WS_CLOSE_SESSION_INVALIDATED = 4001
 // "本设备被新登录挤掉"，无需再验证会话，直接登出并提示。
 export const WS_CLOSE_DEVICE_LIMIT = 4002
 
+// 同一账号打开的连接（标签页）超过服务端上限时，最早的连接被关闭并收到
+// 4003。这个标签页不能立刻重连——否则会再挤掉另一个标签页，形成无休止的
+// 互踢。它停止自动重连，等用户切回该标签页（visibility/focus/online）时
+// 再由 recoverWebSocketIfStale 恢复：最近使用的标签页始终保持在线。
+export const WS_CLOSE_TOO_MANY_CONNECTIONS = 4003
+
+export function shouldAutoReconnectAfterClose(code) {
+  return code !== WS_CLOSE_TOO_MANY_CONNECTIONS
+}
+
 export function getWebSocketHealthAction({
   readyState,
   openState,

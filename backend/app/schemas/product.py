@@ -253,6 +253,7 @@ class ProductOrderCreate(BaseModel):
     # 老板联系 ID（游戏 ID / 微信等），打手接单后用来联系老板；与自定义发单一样必填
     boss_contact: str = Field(min_length=1, max_length=64)
     notes: str | None = Field(default=None, max_length=1000)
+    coupon_id: int | None = Field(default=None, ge=1, description="使用的优惠券（用户券 ID）")
 
     model_config = ConfigDict(extra="forbid")
 
