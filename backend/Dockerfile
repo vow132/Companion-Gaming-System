@@ -1,9 +1,9 @@
 # =============================================================================
 # Backend Dockerfile - Game Boosting Platform
-# Base: python:3.10-slim
+# Base: python:3.12-slim
 # =============================================================================
 
-FROM python:3.10-slim AS builder
+FROM python:3.12-slim AS builder
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -22,7 +22,7 @@ RUN pip install --user -r requirements.txt
 # Production Stage
 # =============================================================================
 
-FROM python:3.10-slim AS production
+FROM python:3.12-slim AS production
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \

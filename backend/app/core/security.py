@@ -6,33 +6,57 @@ Handles password hashing and JWT token generation/verification.
 import base64
 import hashlib
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any
 
 import anyio
-from cryptography.fernet import Fernet, InvalidToken
-from jose import JWTError, jwt
-from passlib.context import CryptContext
+import bcrypt
+import jwt
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from app.core.config import settings
 
-# Password hashing context using bcrypt
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# bcrypt 只使用前 72 字节；passlib 时代是静默截断，这里显式截断保持兼容
+# （新版 bcrypt 对超长输入直接抛错）。
+_BCRYPT_MAX_BYTES = 72
+_BCRYPT_ROUNDS = 12
+
+
+def _bcrypt_input(password: str) -> bytes:
+    return password.encode("utf-8")[:_BCRYPT_MAX_BYTES]
 
 
 async def ahash_password(password: str) -> str:
     """bcrypt 哈希（约 200-400ms CPU）放线程池，避免冻结事件循环。"""
-    return await anyio.to_thread.run_sync(pwd_context.hash, password)
+    return await anyio.to_thread.run_sync(hash_password, password)
 
 
 async def averify_password(plain_password: str, hashed_password: str) -> bool:
     """bcrypt 校验放线程池，避免登录高峰时阻塞全站请求。"""
-    return await anyio.to_thread.run_sync(pwd_context.verify, plain_password, hashed_password)
+    return await anyio.to_thread.run_sync(verify_password, plain_password, hashed_password)
 
 
-def _get_fernet() -> Fernet:
+def _legacy_fernet_key() -> bytes:
+    """历史密钥：由 SECRET_KEY 派生。始终保留在解密链末尾，老数据永远可解。"""
     digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
-    key = base64.urlsafe_b64encode(digest)
-    return Fernet(key)
+    return base64.urlsafe_b64encode(digest)
+
+
+@lru_cache(maxsize=8)
+def _build_fernet(keys_raw: str, secret_key: str) -> MultiFernet:
+    keys = [item.strip() for item in (keys_raw or "").split(",") if item.strip()]
+    fernets = [Fernet(item.encode("utf-8")) for item in keys]
+    fernets.append(Fernet(_legacy_fernet_key()))
+    return MultiFernet(fernets)
+
+
+def _get_fernet() -> MultiFernet:
+    """加密用 DATA_ENCRYPTION_KEYS 的第一个；解密依次尝试全部密钥 + 旧密钥。
+
+    与 SECRET_KEY 解耦后，令牌签名密钥泄露/轮换不再连带让历史游戏密码、
+    支付商户密钥全部解不开。
+    """
+    return _build_fernet(settings.DATA_ENCRYPTION_KEYS, settings.SECRET_KEY)
 
 
 # =============================================================================
@@ -49,7 +73,9 @@ def hash_password(password: str) -> str:
     Returns:
         Hashed password string.
     """
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(
+        _bcrypt_input(password), bcrypt.gensalt(rounds=_BCRYPT_ROUNDS)
+    ).decode("ascii")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -63,7 +89,14 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     Returns:
         True if password matches, False otherwise.
     """
-    return pwd_context.verify(plain_password, hashed_password)
+    if not hashed_password:
+        return False
+    try:
+        return bcrypt.checkpw(
+            _bcrypt_input(plain_password), hashed_password.encode("ascii")
+        )
+    except (ValueError, TypeError, UnicodeEncodeError):
+        return False
 
 
 def encrypt_text(plain_text: str | None) -> str | None:
@@ -93,6 +126,16 @@ def decrypt_text(cipher_text: str | None) -> str | None:
         return _get_fernet().decrypt(value.encode("utf-8")).decode("utf-8")
     except (InvalidToken, ValueError):
         return None
+
+
+def rotate_ciphertext(cipher_text: str | None) -> str | None:
+    """用当前主密钥重新加密（轮换密钥后的数据迁移用）；无法解密时原样返回。"""
+    if not cipher_text or not cipher_text.strip():
+        return cipher_text
+    try:
+        return _get_fernet().rotate(cipher_text.strip().encode("utf-8")).decode("utf-8")
+    except (InvalidToken, ValueError):
+        return cipher_text
 
 
 # =============================================================================
@@ -207,9 +250,12 @@ def decode_token(token: str) -> dict[str, Any] | None:
             token,
             settings.SECRET_KEY,
             algorithms=[settings.ALGORITHM],
+            # 与 python-jose 时代一致：不校验 iat 是否在未来（多副本之间
+            # 的时钟偏差不应让刚签发的令牌失效），exp 严格校验不加容差。
+            options={"verify_iat": False},
         )
         return payload
-    except JWTError:
+    except jwt.PyJWTError:
         return None
 
 
@@ -248,9 +294,9 @@ def is_token_expired(token: str, token_type: str = "access") -> bool:
             token,
             settings.SECRET_KEY,
             algorithms=[settings.ALGORITHM],
-            options={"verify_exp": False},
+            options={"verify_exp": False, "verify_iat": False},
         )
-    except JWTError:
+    except jwt.PyJWTError:
         return False
 
     if payload.get("type") != token_type:
