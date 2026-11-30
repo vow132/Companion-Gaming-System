@@ -48,6 +48,8 @@ trap 'exit 143' TERM
 
 export DOCKER_CONFIG="$scratch/docker-config"
 mkdir -m 700 "$DOCKER_CONFIG"
+# Keep login inside this directory even on hosts with an OS credential helper.
+printf '%s\n' '{"auths":{"ghcr.io":{}}}' > "$DOCKER_CONFIG/config.json"
 IFS= read -r -t 30 -n 8193 token || die 'A registry token is required on stdin.'
 [[ -n $token && ${#token} -le 8192 && $token != *[[:space:]]* ]] || die 'Invalid registry token.'
 if IFS= read -r -t 5 -n 1 extra; then
