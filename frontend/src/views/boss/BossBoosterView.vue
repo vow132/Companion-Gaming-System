@@ -1,6 +1,6 @@
 <script setup>
 /** 达人主页：资料、可接的平台商品、个人服务卡（可直接下单）、评价。 */
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -50,6 +50,7 @@ function closeService() {
 }
 
 watch(() => authStore.user?.id, closeService)
+onBeforeUnmount(closeService)
 
 async function openService(service) {
   if (!authStore.isAuthenticated) {

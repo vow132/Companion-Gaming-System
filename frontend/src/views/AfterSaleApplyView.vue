@@ -1,7 +1,7 @@
 <script setup>
 import { rawKeyFor } from '@/utils/signedImage'
 import SignedImage from '@/components/SignedImage.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useOrdersStore } from '@/stores/orders'
@@ -198,9 +198,7 @@ async function handleSubmit() {
     }
     submitted.value = true
     // 先让用户看到成功反馈再返回，避免「点了没反应」的错觉
-    window.setTimeout(() => {
-      router.back()
-    }, 800)
+    window.setTimeout(() => { if (activePage) router.back() }, 800)
   } catch (err) {
     submitError.value = err?.message || '提交失败，请稍后重试'
   } finally {
@@ -208,6 +206,8 @@ async function handleSubmit() {
   }
 }
 
+let activePage = true
+onBeforeUnmount(() => { activePage = false })
 onMounted(loadOrder)
 </script>
 

@@ -3,7 +3,7 @@
  * 确认下单：规格 / 数量 / 指定达人（可选）/ 联系方式与游戏信息 / 余额支付。
  * 余额不足时引导去钱包充值；下单成功跳订单详情。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePurchaseIntent, completePurchase } from '@/utils/purchaseIntent'
 import { checkoutDraft, saveCheckoutDraft, clearCheckoutDraft } from '@/utils/checkoutDraft'
@@ -89,10 +89,12 @@ async function submit() {
       notes: form.notes || undefined,
       coupon_id: coupon.value?.id || undefined,
     })
+    if (!activePage) return
     completePurchase(auth.user.id, 'product', product.value.id)
     clearCheckoutDraft()
     router.replace({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
+    if (!activePage) return
     const detail = e.original?.response?.data?.detail
     if (detail?.code === 'checkout_changed' && detail.order_id) {
       completePurchase(auth.user.id, 'product', product.value.id)
@@ -110,6 +112,8 @@ async function submit() {
   }
 }
 
+let activePage = true
+onBeforeUnmount(() => { activePage = false })
 onMounted(async () => {
   try {
     const draft = checkoutDraft(auth.user?.id)

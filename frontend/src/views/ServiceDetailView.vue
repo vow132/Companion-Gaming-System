@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
@@ -40,7 +40,7 @@ const orderForm = ref({
 
 const loading = computed(() => servicesStore.loading)
 const submitting = computed(() => servicesStore.submitting)
-const service = computed(() => servicesStore.currentService)
+const service = computed(() => Number(servicesStore.currentService?.id) === Number(props.id) ? servicesStore.currentService : null)
 const payable = computed(() => serviceAmount(service.value?.price_per_hour, orderForm.value.estimated_hours, service.value?.price_unit))
 const validHours = computed(() => service.value?.price_unit === 'ORDER' || (
   Number(orderForm.value.estimated_hours) >= 1 && Number(orderForm.value.estimated_hours) <= 1000 && Number.isInteger(Number(orderForm.value.estimated_hours) * 2)
@@ -87,7 +87,7 @@ async function handleSaveEdit() {
 }
 
 async function handleOrder() {
-  if (submitting.value || !validHours.value) return
+  if (!service.value || submitting.value || !validHours.value) return
   submitError.value = ''
   submitMessage.value = ''
 
@@ -98,6 +98,7 @@ async function handleOrder() {
   }
 
   const result = await servicesStore.orderFromService(props.id, payload)
+  if (!activePage) return
   if (!result.success) {
     submitError.value = result.error
     if (result.detail?.code === 'quote_changed') await servicesStore.fetchService(props.id)
@@ -107,9 +108,11 @@ async function handleOrder() {
   router.push({ name: 'order-detail', params: { id: result.data?.id || result.detail.order_id } })
 }
 
+let activePage = true
+onBeforeUnmount(() => { activePage = false })
 onMounted(async () => {
-  await gamesStore.ensureCatalog()
-  const result = await servicesStore.fetchService(props.id)
+  const [, result] = await Promise.all([gamesStore.ensureCatalog(), servicesStore.fetchService(props.id)])
+  if (!activePage) return
   if (result.success && result.data?.game_id && !gamesStore.getGameById(result.data.game_id)) {
     await gamesStore.fetchGame(result.data.game_id)
   }

@@ -100,7 +100,7 @@ describe('售后申请路由', () => {
     const routeStart = routerSource.indexOf("name: 'afterSaleApply'")
     const route = routerSource.slice(routeStart - 200, routeStart + 400)
     // 2026-11-29：允许附加 bossShell（老板访问时套老板端外壳）
-    expect(route).toMatch(/meta: \{ title: '售后申请', requiresAuth: true(, bossShell: '[^']+')? \}/)
+    expect(route).toMatch(/meta: \{[^}]*requiresAuth: true[^}]*objectView: true[^}]*\}/)
     // 挂在订单详情路由旁边（动态段兼容）
     expect(routerSource.indexOf("name: 'afterSaleApply'"))
       .toBeGreaterThan(routerSource.indexOf("name: 'order-detail'"))
