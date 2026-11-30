@@ -145,9 +145,9 @@ onMounted(async () => {
             </div>
           </div>
           <dl class="grid grid-cols-3 gap-6 md:gap-10">
-            <div><dt class="text-xs bx-faint">完成订单</dt><dd class="bx-display mt-1 text-3xl bx-num">{{ booster.completed_orders }}</dd></div>
-            <div><dt class="text-xs bx-faint">评分</dt><dd class="bx-display mt-1 text-3xl bx-num">{{ booster.rating_avg ?? '—' }}</dd></div>
-            <div><dt class="text-xs bx-faint">评价</dt><dd class="bx-display mt-1 text-3xl bx-num">{{ booster.rating_count }}</dd></div>
+            <div><dt class="text-xs bx-muted">完成订单</dt><dd class="bx-display mt-1 text-3xl bx-num">{{ booster.completed_orders }}</dd></div>
+            <div><dt class="text-xs bx-muted">评分</dt><dd class="bx-display mt-1 text-3xl bx-num">{{ booster.rating_avg ?? '—' }}</dd></div>
+            <div><dt class="text-xs bx-muted">评价</dt><dd class="bx-display mt-1 text-3xl bx-num">{{ booster.rating_count }}</dd></div>
           </dl>
         </div>
         <p v-if="booster.bio" class="relative mt-6 max-w-2xl text-[15px] leading-relaxed bx-muted">{{ booster.bio }}</p>
