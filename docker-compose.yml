@@ -66,7 +66,7 @@ services:
   # Backend Service - FastAPI
   # ===========================================================================
   backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
+    image: ${BACKEND_IMAGE:-ghcr.io/vow132/game-boosting-platform-backend:latest}
     pull_policy: always
     restart: unless-stopped
     environment:
@@ -169,7 +169,7 @@ services:
       retries: 15
 
   restore-drill:
-    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
+    image: ${BACKEND_IMAGE:-ghcr.io/vow132/game-boosting-platform-backend:latest}
     restart: unless-stopped
     entrypoint: ["sh", "/app/scripts/restore-entrypoint.sh"]
     command: ["python", "-m", "scripts.restore_drill_worker"]
@@ -205,7 +205,7 @@ services:
   # Frontend Service - Vue.js + Nginx
   # ===========================================================================
   frontend:
-    image: ${FRONTEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-frontend:latest}
+    image: ${FRONTEND_IMAGE:-ghcr.io/vow132/game-boosting-platform-frontend:latest}
     pull_policy: always
     restart: unless-stopped
     ports:
