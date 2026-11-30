@@ -61,6 +61,7 @@ config.md
 # 根目录 scripts/ 下的个人脚本不入库；部署必需的脚本显式放行
 /scripts/*
 !/scripts/init-env.sh
+!/scripts/deploy-production.sh
 !/scripts/e2e_stack.py
 !/scripts/e2e_role_browser.py
 
