@@ -338,12 +338,15 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      BACKEND_TITLE: Companion Gaming System-后端
+      FRONTEND_TITLE: Companion Gaming System-前端
     steps:
       - uses: actions/checkout@v4
 
       # GHCR 镜像名必须小写
-      - name: Resolve image namespace
-        run: echo "IMAGE_NS=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - name: Resolve image prefix
+        run: echo "IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/companion-gaming-system" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -369,11 +372,15 @@ jobs:
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
           tags: |
-            ${{ env.IMAGE_NS }}/game-boosting-platform-backend:latest
-            ${{ env.IMAGE_NS }}/game-boosting-platform-backend:sha-${{ github.sha }}
+            ${{ env.IMAGE_PREFIX }}-backend:latest
+            ${{ env.IMAGE_PREFIX }}-backend:sha-${{ github.sha }}
           labels: |
+            org.opencontainers.image.title=${{ env.BACKEND_TITLE }}
+            org.opencontainers.image.description=${{ env.BACKEND_TITLE }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+          annotations: |
+            index:org.opencontainers.image.description=${{ env.BACKEND_TITLE }}
 
       - name: Build and push frontend image
         id: frontend_image
@@ -389,11 +396,15 @@ jobs:
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
           tags: |
-            ${{ env.IMAGE_NS }}/game-boosting-platform-frontend:latest
-            ${{ env.IMAGE_NS }}/game-boosting-platform-frontend:sha-${{ github.sha }}
+            ${{ env.IMAGE_PREFIX }}-frontend:latest
+            ${{ env.IMAGE_PREFIX }}-frontend:sha-${{ github.sha }}
           labels: |
+            org.opencontainers.image.title=${{ env.FRONTEND_TITLE }}
+            org.opencontainers.image.description=${{ env.FRONTEND_TITLE }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+          annotations: |
+            index:org.opencontainers.image.description=${{ env.FRONTEND_TITLE }}
 
 
       - name: Verify published GHCR tags
@@ -403,9 +414,15 @@ jobs:
         run: |
           set -euo pipefail
           for component in backend frontend; do
-            image="$IMAGE_NS/game-boosting-platform-$component"
+            image="$IMAGE_PREFIX-$component"
             expected="$EXPECTED_BACKEND"
-            if [ "$component" = frontend ]; then expected="$EXPECTED_FRONTEND"; fi
+            title="$BACKEND_TITLE"
+            if [ "$component" = frontend ]; then
+              expected="$EXPECTED_FRONTEND"
+              title="$FRONTEND_TITLE"
+            fi
+            docker buildx imagetools inspect "$image:sha-$GITHUB_SHA" --raw |
+              jq -e --arg title "$title" '.annotations["org.opencontainers.image.description"] == $title' > /dev/null
             for tag in latest "sha-$GITHUB_SHA"; do
               actual=$(docker buildx imagetools inspect "$image:$tag" | awk '$1 == "Digest:" && !printed {print $2; printed=1}')
               test -n "$expected"

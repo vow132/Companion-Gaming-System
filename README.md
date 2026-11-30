@@ -2,7 +2,7 @@
 
 这是一套给游戏陪玩俱乐部使用的中文订单平台。老板可以选游戏、挑陪玩、按规格下单，也可以发布自定义需求。打手在大厅接单并提交交付凭证，老板验收后，俱乐部在后台核对分成、售后和提现。
 
-**使用本项目源码，须事先取得 vow132 的书面授权。** 下载后用于个人学习、内部测试、二次开发、部署运营或转售，均须申请。请在本仓库说明用途和使用范围，商务细节可私下沟通。[申请源码授权](https://github.com/vow132/game-boosting-platform/issues/new?template=license-request.md) · [完整授权条款](LICENSE)
+**使用本项目源码，须事先取得 vow132 的书面授权。** 下载后用于个人学习、内部测试、二次开发、部署运营或转售，均须申请。请在本仓库说明用途和使用范围，商务细节可私下沟通。[申请源码授权](https://github.com/vow132/Companion-Gaming-System/issues/new?template=license-request.md) · [完整授权条款](LICENSE)
 
 ## 三个角色怎样完成一单
 
@@ -28,7 +28,14 @@
 
 ### 使用已发布的镜像
 
-1. 在 `.env` 中设置 `BACKEND_IMAGE` 和 `FRONTEND_IMAGE`。镜像名分别为 `ghcr.io/vow132/game-boosting-platform-backend` 和 `ghcr.io/vow132/game-boosting-platform-frontend`，两者都使用同一次发布的 `sha-<完整提交号>` 标签。已获得包读取权限的账号可先运行 `docker login ghcr.io`。
+| 包说明 | 部署变量 | GHCR 镜像地址 |
+| --- | --- | --- |
+| Companion Gaming System-前端 | `FRONTEND_IMAGE` | `ghcr.io/vow132/companion-gaming-system-frontend` |
+| Companion Gaming System-后端 | `BACKEND_IMAGE` | `ghcr.io/vow132/companion-gaming-system-backend` |
+
+已有部署如果在 `.env` 或服务器环境变量中指定了旧镜像地址，请在下次拉取前替换为上表的地址，并选用新包已发布的标签。
+
+1. 在 `.env` 中设置 `BACKEND_IMAGE` 和 `FRONTEND_IMAGE`。两个地址都追加同一次发布的 `:sha-<完整提交号>` 标签。已获得包读取权限的账号可先运行 `docker login ghcr.io`。
 2. 执行 `docker compose pull && docker compose up -d --wait`。后端启动时执行数据库迁移。按上述本机端口配置打开[俱乐部首页](http://127.0.0.1:8080)，使用初始化信息登录管理员账户。
 3. 执行 `docker compose ps` 查看服务状态，或用 `docker compose logs --tail=100 backend frontend` 查看启动日志。后端容器的 `/health` 会探测数据库，前端的 `/nginx-health` 检查 Nginx。
 
@@ -96,4 +103,4 @@ GitHub Actions 检查后端、迁移、前端及 Compose 端到端流程。三�
 | [docker/monitoring](docker/monitoring) | 监控抓取和告警规则 |
 | [设计说明](docs/DESIGN.md) · [路线图](docs/ROADMAP.md) · [界面截图](docs/listing-assets/README.md) | 产品设计与界面资料 |
 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) | 提交变更与报告问题 |
-| [源码授权条款](LICENSE) · [在本仓库申请授权](https://github.com/vow132/game-boosting-platform/issues/new?template=license-request.md) | 申请学习、测试、部署、二次开发或商业使用权限 |
+| [源码授权条款](LICENSE) · [在本仓库申请授权](https://github.com/vow132/Companion-Gaming-System/issues/new?template=license-request.md) | 申请学习、测试、部署、二次开发或商业使用权限 |
