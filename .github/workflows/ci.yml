@@ -329,10 +329,47 @@ jobs:
         run: npm test
 
   # ── main 分支全部通过后发布镜像到当前仓库所有者的 GHCR ─────────────────
-  publish-images:
-    name: Publish Docker images
+  private-packages:
+    name: Check private GHCR destinations
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [backend-checks, backend-tests, backend-image, stack-e2e, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Check both package records before any application image can be pushed
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+        run: |
+          set -euo pipefail
+          scope=users
+          if [[ "$OWNER_TYPE" == Organization ]]; then scope=orgs; fi
+          ready=true
+          for component in frontend backend; do
+            name="companion-gaming-system-$component"
+            response="$RUNNER_TEMP/ghcr-$component.json"
+            status=$(curl --silent --show-error -o "$response" -w '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/$scope/$GITHUB_REPOSITORY_OWNER/packages/container/$name")
+            case "$status" in
+              200) jq -e --arg name "$name" '.name == $name and .visibility == "private"' "$response" > /dev/null ;;
+              404) echo "::notice::Waiting for a private $name package accessible to this workflow."; ready=false ;;
+              *) echo "::error::Checking $name returned HTTP $status"; exit 1 ;;
+            esac
+          done
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          if [[ "$ready" == false ]]; then
+            echo "Image publication deferred until both private GHCR destinations are available." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish-images:
+    name: Publish Docker images
+    needs: private-packages
+    if: needs.private-packages.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -411,10 +448,16 @@ jobs:
         env:
           EXPECTED_BACKEND: ${{ steps.backend_image.outputs.digest }}
           EXPECTED_FRONTEND: ${{ steps.frontend_image.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
         run: |
           set -euo pipefail
+          scope=users
+          if [[ "$OWNER_TYPE" == Organization ]]; then scope=orgs; fi
           for component in backend frontend; do
             image="$IMAGE_PREFIX-$component"
+            visibility=$(gh api "$scope/$GITHUB_REPOSITORY_OWNER/packages/container/${image##*/}" --jq .visibility)
+            test "$visibility" = private
             expected="$EXPECTED_BACKEND"
             title="$BACKEND_TITLE"
             if [ "$component" = frontend ]; then
