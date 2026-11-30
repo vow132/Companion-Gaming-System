@@ -57,6 +57,7 @@ from app.services.order_service import get_order_service
 from app.services.wallet_service import get_wallet_service
 
 ProductSort = Literal["default", "sales", "price_asc", "price_desc", "newest"]
+BoosterSort = Literal["default", "level"]
 
 # 达人卡片上最多展示几项服务
 CARD_SERVICE_LIMIT = 4
@@ -587,6 +588,7 @@ class ProductService:
         category_id: int | None = None,
         product_id: int | None = None,
         q: str | None = None,
+        sort: BoosterSort = "default",
         page: int = 1,
         page_size: int = 20,
     ) -> BoosterListResponse:
@@ -623,12 +625,13 @@ class ProductService:
         level_rank = case(
             *[(User.booster_level == key, value) for key, value in BOOSTER_LEVEL_RANK.items()],
             else_=0,
-        )
+        ).desc()
+        ranks = (level_rank, status_rank) if sort == "level" else (status_rank, level_rank)
         users = (
             await self._db.execute(
                 select(User)
                 .where(*filters)
-                .order_by(status_rank, level_rank.desc(), User.id)
+                .order_by(*ranks, User.id)
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )

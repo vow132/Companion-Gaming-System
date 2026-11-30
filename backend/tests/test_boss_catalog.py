@@ -435,6 +435,42 @@ async def test_booster_list_puts_ace_before_normal(
     assert ids.index(ace.id) < ids.index(normal.id)
 
 
+async def test_directory_ranks_all_aces_before_paginating(client: AsyncClient, db_session: AsyncSession):
+    from app.models.user import UserRole
+
+    for name, level, status in (
+        ("normal_available", "NORMAL", "AVAILABLE"),
+        ("ace_resting", "ACE", "RESTING"),
+        ("ace_busy_z", "ACE", "BUSY"),
+        ("normal_busy", "NORMAL", "BUSY"),
+        ("ace_busy_a", "ACE", "BUSY"),
+    ):
+        db_session.add(
+            User(
+                username=name,
+                email=f"{name}@example.com",
+                hashed_password="x",
+                role=UserRole.BOOSTER,
+                booster_level=level,
+                work_status=status,
+            )
+        )
+    await db_session.commit()
+
+    async def usernames(**params):
+        response = await client.get("/boosters", params=params)
+        assert response.status_code == 200, response.text
+        return [card["username"] for card in response.json()["items"]]
+
+    assert await usernames(sort="level", page=1, page_size=2) == ["ace_busy_z", "ace_busy_a"]
+    assert await usernames(sort="level", page=2, page_size=2) == ["ace_resting", "normal_available"]
+    assert await usernames(sort="level", page=3, page_size=2) == ["normal_busy"]
+    assert await usernames(sort="level", level="NORMAL") == ["normal_available", "normal_busy"]
+    assert await usernames(sort="level", level="ACE") == ["ace_busy_z", "ace_busy_a", "ace_resting"]
+    assert await usernames(sort="level", work_status="BUSY") == ["ace_busy_z", "ace_busy_a", "normal_busy"]
+    assert await usernames(page_size=1) == ["normal_available"]
+
+
 async def test_product_sold_count_adds_quantity_atomically(
     client: AsyncClient, admin_user: dict, registered_user: dict
 ):

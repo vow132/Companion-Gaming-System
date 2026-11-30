@@ -28,7 +28,7 @@ from app.schemas.product import (
 )
 from app.services.checkout_service import reserve_checkout
 from app.services.chat_service import get_chat_service
-from app.services.product_service import ProductSort, get_product_service
+from app.services.product_service import BoosterSort, ProductSort, get_product_service
 from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(tags=["老板端"])
@@ -148,6 +148,7 @@ async def list_boosters(
     category_id: Annotated[int | None, Query(ge=1)] = None,
     product_id: Annotated[int | None, Query(ge=1)] = None,
     q: Annotated[str | None, Query(max_length=50)] = None,
+    sort: BoosterSort = "default",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> BoosterListResponse:
@@ -157,6 +158,7 @@ async def list_boosters(
         category_id=category_id,
         product_id=product_id,
         q=q,
+        sort=sort,
         page=page,
         page_size=page_size,
     )

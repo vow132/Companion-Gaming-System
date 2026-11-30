@@ -63,6 +63,7 @@ async function load(reset = true) {
     const data = await bossApi.boosters({
       work_status: status.value,
       level: level.value,
+      sort: 'level',
       category_id: categoryId.value,
       product_id: route.query.product,
       q: q.value.trim(),
@@ -108,10 +109,7 @@ onMounted(async () => {
   <BossShell title="达人">
     <div class="bx-container pt-6 md:pt-12">
       <header class="hidden md:flex md:items-end md:justify-between">
-        <div>
-          <p class="bx-eyebrow">Talent</p>
-          <h1 class="bx-display mt-2 text-6xl">达人</h1>
-        </div>
+        <h1 class="bx-display text-6xl">达人</h1>
         <p class="text-sm bx-muted bx-num">{{ total }} 位达人</p>
       </header>
 
@@ -131,6 +129,7 @@ onMounted(async () => {
             type="button"
             class="bx-chip"
             :class="{ 'bx-chip-active': status === item.value }"
+            :aria-pressed="status === item.value"
             @click="status = item.value"
           >{{ item.label }}</button>
           <span class="mx-1 w-px shrink-0 self-stretch" style="background: var(--bx-line)" aria-hidden="true" />
@@ -140,27 +139,29 @@ onMounted(async () => {
             type="button"
             class="bx-chip"
             :class="{ 'bx-chip-active': level === item.value }"
+            :aria-pressed="level === item.value"
             @click="level = item.value"
           >{{ item.label }}</button>
         </div>
         <div v-if="categories.length" class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
-          <button type="button" class="bx-chip" :class="{ 'bx-chip-active': categoryId === null }" @click="categoryId = null">全部分类</button>
+          <button type="button" class="bx-chip" :class="{ 'bx-chip-active': categoryId === null }" :aria-pressed="categoryId === null" @click="categoryId = null">全部分类</button>
           <button
             v-for="category in categories"
             :key="category.id"
             type="button"
             class="bx-chip"
             :class="{ 'bx-chip-active': categoryId === category.id }"
+            :aria-pressed="categoryId === category.id"
             @click="categoryId = category.id"
           >{{ category.name }}</button>
         </div>
       </div>
 
-      <div v-if="loading" class="mt-6 grid gap-3 md:grid-cols-2 md:gap-4">
-        <div v-for="n in 4" :key="n" class="bx-skeleton h-56" />
+      <div v-if="loading" class="mt-6 bx-roster-grid" aria-busy="true" aria-label="正在加载达人">
+        <div v-for="n in 4" :key="n" class="bx-skeleton aspect-[3/5]" />
       </div>
       <template v-else-if="boosters.length">
-        <div class="mt-6 grid gap-3 md:grid-cols-2 md:gap-4">
+        <div class="mt-6 bx-roster-grid">
           <BoosterCard v-for="booster in boosters" :key="booster.id" :booster="booster" />
         </div>
         <div v-if="page < pages" class="mt-8 flex justify-center">
@@ -184,4 +185,5 @@ onMounted(async () => {
   border: 1px solid var(--bx-line-strong);
 }
 .search:focus-within { border-color: var(--bx-accent); box-shadow: 0 0 0 4px var(--bx-accent-soft); }
+.bx-chip:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 </style>

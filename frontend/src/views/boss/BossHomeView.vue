@@ -36,12 +36,12 @@ const notice = computed(() => siteStore.settings.announcement || '下单资金�
 // 老板最常用的是「发需求」，放第一位（原来只能在「我的」列表里找到）；
 // 客户点单榜仍可在排行榜页切换查看。
 const entries = computed(() => [
-  { key: 'publish', title: '发布需求', sub: '写需求定价格，达人来接', icon: 'plus', to: { name: 'order-create' } },
-  { key: 'boosters', title: '找达人', sub: '按状态与等级挑选', icon: 'users', to: { name: 'boss-boosters' } },
-  { key: 'rank-b', title: '陪玩榜', sub: '本周人气 TOP', icon: 'trophy', to: { name: 'boss-rank', query: { tab: 'booster' } } },
+  { key: 'publish', title: '发布需求', sub: '自定玩法和预算', icon: 'plus', to: { name: 'order-create' } },
+  { key: 'boosters', title: '找达人', sub: '按状态和等级挑选', icon: 'users', to: { name: 'boss-boosters' } },
+  { key: 'rank-b', title: '陪玩榜', sub: '本周接单排行', icon: 'trophy', to: { name: 'boss-rank', query: { tab: 'booster' } } },
   authStore.isBooster
-    ? { key: 'desk', title: '打手工作台', sub: '去大厅接单', icon: 'briefcase', to: { name: 'hall' } }
-    : { key: 'apply', title: '陪玩入驻', sub: '成为大神赚取收益', icon: 'spark', to: { name: 'boss-apply' } },
+    ? { key: 'desk', title: '打手工作台', sub: '前往接单大厅', icon: 'briefcase', to: { name: 'hall' } }
+    : { key: 'apply', title: '陪玩入驻', sub: '提交入驻申请', icon: 'user-add', to: { name: 'boss-apply' } },
 ])
 
 const errors = ref({})
@@ -71,7 +71,7 @@ async function loadSection(name) {
   try {
     if (name === 'categories') categories.value = await bossApi.categories()
     else if (name === 'featured') featured.value = (await bossApi.products({ featured: true, page_size: 8 })).items
-    else if (name === 'boosters') boosters.value = (await bossApi.boosters({ work_status: 'AVAILABLE', page_size: 4 })).items
+    else if (name === 'boosters') boosters.value = (await bossApi.boosters({ work_status: 'AVAILABLE', sort: 'level', page_size: 4 })).items
   } catch {
     errors.value[name] = { categories: '商品分类加载失败', featured: '精选商品加载失败', boosters: '达人推荐加载失败' }[name]
   }
@@ -123,31 +123,28 @@ onMounted(() => {
           <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
         </form>
       </div>
-      <a class="home-photo-credit" href="/media/field-operation-credit.html">摄影来源</a>
     </section>
 
     <!-- ── 入口卡片 ───────────────────────────────────── -->
     <section class="bx-container md:mt-4">
       <nav class="entry-nav" aria-label="俱乐部服务入口">
         <router-link
-          v-for="(entry, index) in entries"
+          v-for="entry in entries"
           :key="entry.key"
-          v-reveal
           :to="entry.to"
-          class="bx-reveal entry-card group"
-          :class="{ 'entry-card--secondary': index > 1 }"
-          :style="{ '--bx-delay': `${index * 70}ms` }"
+          class="entry-card"
+          :class="{ 'entry-card--publish': entry.key === 'publish' }"
         >
           <span class="entry-card__icon"><BxIcon :name="entry.icon" :size="20" /></span>
-          <span class="entry-card__title">{{ entry.title }}</span>
-          <span class="entry-card__description bx-muted">
-            {{ entry.sub }}
-            <BxIcon name="arrow" :size="16" class="transition-transform duration-300 group-hover:translate-x-1" />
+          <span class="entry-card__copy">
+            <span class="entry-card__title">{{ entry.title }}</span>
+            <span class="entry-card__description">{{ entry.sub }}</span>
           </span>
+          <BxIcon name="chevron" :size="14" class="entry-card__arrow" />
         </router-link>
       </nav>
 
-      <div class="notice mt-1 md:mt-3">
+      <div class="notice mt-3">
         <span class="bx-tag shrink-0">公告</span>
         <p class="truncate text-sm bx-muted">{{ notice }}</p>
       </div>
@@ -187,7 +184,7 @@ onMounted(() => {
           全部达人 <BxIcon name="arrow" :size="16" />
         </router-link>
       </div>
-      <div class="mt-6 grid gap-3 md:grid-cols-2 md:gap-4">
+      <div class="mt-6 bx-roster-grid">
         <BoosterCard v-for="booster in boosters" :key="booster.id" :booster="booster" />
       </div>
     </section>
@@ -244,18 +241,6 @@ onMounted(() => {
   background: radial-gradient(ellipse at 85% 62%, rgb(255 77 29 / .9), rgb(232 85 40 / .69) 18%, transparent 48%);
   mix-blend-mode: color;
 }
-.home-photo-credit {
-  position: absolute;
-  right: 1rem;
-  bottom: .75rem;
-  padding: .35rem .65rem;
-  border-radius: .4rem;
-  background: rgb(16 18 19 / .82);
-  color: #fff;
-  font-size: .75rem;
-}
-.home-photo-credit:hover { text-decoration: underline; }
-.home-photo-credit:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 767px) {
   .home-intro { padding-top: calc(3.5rem + clamp(128px, 38vw, 192px) + 8px); }
   .home-photo {
@@ -264,7 +249,6 @@ onMounted(() => {
     height: clamp(128px, 38vw, 192px);
     mask-image: linear-gradient(to bottom, transparent, #000 10%, #000 75%, transparent);
   }
-  .home-photo-credit { top: 4.2rem; bottom: auto; right: .75rem; }
 }
 .search-bar {
   display: flex;
@@ -279,47 +263,55 @@ onMounted(() => {
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
-.entry-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+.entry-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--bx-line-strong);
+  border-radius: 16px;
+  background: var(--bx-line-strong);
+}
 .entry-card {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  min-height: 48px;
-  padding: 8px 12px;
-  border-radius: 14px;
+  min-height: 76px;
+  padding: 12px;
   background: var(--bx-surface);
-  border: 1px solid var(--bx-line);
-  transition: border-color 0.2s;
+  color: var(--bx-ink);
+  text-decoration: none;
 }
-.entry-card:hover { border-color: var(--bx-line-strong); }
-.entry-card:focus-visible { outline: 2px solid var(--bx-accent); outline-offset: 2px; }
-.entry-card__title { font-weight: 600; }
-.entry-card__description { display: none; }
+.entry-card:hover, .entry-card:focus-visible { background: var(--bx-surface-2); }
+.entry-card:focus-visible { outline: 2px solid var(--bx-accent); outline-offset: -3px; }
+.entry-card__copy { display: grid; gap: 4px; }
+.entry-card__title { font-size: 16px; line-height: 1.25; font-weight: 600; }
+.entry-card__description { color: var(--bx-ink-2); font-size: 12px; line-height: 1.5; }
 .entry-card__icon {
-  display: inline-flex;
-  height: 28px;
-  width: 28px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 12px;
-  background: var(--bx-surface-2);
-}
-.entry-card--secondary {
-  min-height: 44px;
-  justify-content: center;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--bx-line-strong);
+  border-radius: 8px;
   color: var(--bx-ink-2);
-  border: 0;
-  background: transparent;
-  font-size: 14px;
 }
-.entry-card--secondary .entry-card__title { font-weight: 400; }
-.entry-card--secondary .entry-card__icon { display: none; }
-.entry-card--secondary:hover { text-decoration: underline; }
+.entry-card--publish .entry-card__icon {
+  background: var(--bx-cta);
+  border-color: var(--bx-cta);
+  color: var(--bx-cta-ink);
+}
+.entry-card__arrow { display: none; }
 @media (min-width: 768px) {
-  .entry-nav { grid-template-columns: repeat(2, minmax(0, 2fr)) repeat(2, minmax(0, 1fr)); gap: 16px; }
-  .entry-card { flex-wrap: wrap; padding: 16px 20px; }
-  .entry-card__description { display: flex; flex-basis: 100%; align-items: center; justify-content: space-between; font-size: 14px; }
-  .entry-card--secondary .entry-card__description { display: none; }
+  .entry-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .entry-card { min-height: 88px; padding: 16px; }
+}
+@media (min-width: 1024px) {
+  .entry-card { grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; padding: 20px; }
+  .entry-card__icon { width: 40px; height: 40px; border-radius: 12px; }
+  .entry-card__arrow { display: block; color: var(--bx-ink-2); }
+  .entry-card:hover .entry-card__arrow, .entry-card:focus-visible .entry-card__arrow { color: var(--bx-accent); }
 }
 .notice {
   display: flex;

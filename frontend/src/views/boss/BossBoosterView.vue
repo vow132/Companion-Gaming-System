@@ -16,6 +16,7 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const booster = ref(null)
+const failedAvatar = ref(null)
 const loading = ref(true)
 const error = ref('')
 const activeService = ref(null)
@@ -26,6 +27,7 @@ const serviceForm = reactive({ estimated_hours: 1, server: '', notes: '' })
 const products = computed(() => booster.value?.services.filter((s) => s.kind === 'PRODUCT') || [])
 const cards = computed(() => booster.value?.services.filter((s) => s.kind === 'SERVICE') || [])
 const isSelf = computed(() => authStore.user?.id === booster.value?.id)
+const isAce = computed(() => booster.value?.booster_level === 'ACE')
 const resting = computed(() => booster.value?.work_status === 'RESTING')
 const servicePrice = computed(() => {
   const s = activeService.value
@@ -125,15 +127,17 @@ onMounted(async () => {
 
     <div v-else-if="booster" class="bx-container pt-6 md:pt-12">
       <!-- 资料头 -->
-      <section class="hero">
+      <section class="hero" :class="{ 'hero--ace': isAce }">
         <div class="hero__glow" aria-hidden="true" />
         <div class="relative flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-          <div class="flex items-center gap-5">
-            <img v-if="booster.avatar_url" :src="booster.avatar_url" class="h-20 w-20 rounded-3xl object-cover md:h-28 md:w-28" alt="" />
-            <span v-else class="hero__avatar">{{ booster.username.slice(0, 1) }}</span>
+          <div class="flex min-w-0 items-center gap-4 md:gap-5">
+            <span class="hero__avatar" aria-hidden="true">
+              <img v-if="booster.avatar_url && failedAvatar !== booster.avatar_url" :src="booster.avatar_url" alt="" @error="failedAvatar = booster.avatar_url" />
+              <template v-else>{{ Array.from(booster.username)[0] }}</template>
+            </span>
             <div class="min-w-0">
-              <p class="bx-eyebrow">{{ LEVEL_LABEL[booster.booster_level] }}</p>
-              <h1 class="bx-display mt-1 truncate text-4xl md:text-6xl">{{ booster.username }}</h1>
+              <p class="hero__level"><BxIcon v-if="isAce" name="crown" :size="16" />{{ LEVEL_LABEL[booster.booster_level] }}</p>
+              <h1 class="bx-display mt-1 break-words text-4xl md:text-6xl">{{ booster.username }}</h1>
               <div class="mt-3 flex flex-wrap items-center gap-2">
                 <span class="bx-status" :class="`bx-status-${booster.work_status}`">{{ WORK_STATUS_LABEL[booster.work_status] }}</span>
                 <span v-if="booster.gender" class="bx-tag bx-tag-quiet">{{ booster.gender === 'FEMALE' ? '女' : '男' }}</span>
@@ -259,11 +263,34 @@ onMounted(async () => {
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   border-radius: 24px;
   font-family: var(--bx-font-display);
   font-size: 40px;
   background: linear-gradient(140deg, var(--bx-accent-soft), var(--bx-surface-2));
   box-shadow: inset 0 0 0 1px var(--bx-line-strong);
+}
+.hero__avatar img { width: 100%; height: 100%; object-fit: cover; }
+.hero__level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--bx-ink-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.hero--ace {
+  background: var(--bx-ace-surface);
+  border-color: var(--bx-ace-line);
+  box-shadow: 0 0 24px -6px var(--bx-ace-aura);
+}
+.hero--ace .hero__glow { background: radial-gradient(circle, var(--bx-ace-aura), transparent 68%); }
+.hero--ace .hero__level, .hero--ace h1 { color: var(--bx-ace-ink); }
+.hero--ace .hero__avatar {
+  color: var(--bx-ace-ink);
+  background: var(--bx-ace-aura);
+  border: 1px solid var(--bx-ace-line);
+  box-shadow: none;
 }
 @media (min-width: 768px) { .hero__avatar { height: 112px; width: 112px; font-size: 56px; } }
 .row {

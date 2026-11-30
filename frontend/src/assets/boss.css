@@ -26,6 +26,10 @@
     --bx-accent: #e4572e;
     --bx-accent-rgb: 228 87 46;
     --bx-accent-soft: rgba(228, 87, 46, 0.10);
+    --bx-ace-ink: #704b12;
+    --bx-ace-surface: #fffaf0;
+    --bx-ace-line: #b49350;
+    --bx-ace-aura: rgb(156 112 36 / .17);
     /* 状态 */
     --bx-ok: #1f9d63;
     --bx-ok-soft: rgba(31, 157, 99, 0.12);
@@ -67,6 +71,10 @@
     --bx-accent: #ff7a50;
     --bx-accent-rgb: 255 122 80;
     --bx-accent-soft: rgba(255, 122, 80, 0.14);
+    --bx-ace-ink: #edcf88;
+    --bx-ace-surface: #201d18;
+    --bx-ace-line: #8b6a39;
+    --bx-ace-aura: rgb(209 165 75 / .16);
     --bx-ok: #5fd99a;
     --bx-ok-soft: rgba(95, 217, 154, 0.12);
     --bx-busy: #f2b84b;
@@ -129,6 +137,16 @@
     background: var(--bx-surface);
     border: 1px solid var(--bx-line);
     border-radius: 16px;
+  }
+  .bx-roster-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  @media (min-width: 360px) {
+    .bx-roster-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (min-width: 768px) {
+    .bx-roster-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+  }
+  @media (min-width: 1024px) {
+    .bx-roster-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   }
   .bx-hairline { border-color: var(--bx-line); }
   .bx-divider { height: 1px; background: var(--bx-line); }
