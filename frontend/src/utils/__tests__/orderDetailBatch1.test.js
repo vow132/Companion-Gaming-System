@@ -73,11 +73,11 @@ describe('需求5：getClaimSettlementMeta 的 settlement_paused 分支', () => 
     expect(meta.isPendingReview).toBe(true)
   })
 
-  it('已审核通过的 DELIVERED 不受 settlement_paused 影响', () => {
+  it('已审核通过且未暂停的 DELIVERED 仍显示待结算', () => {
     const meta = getClaimSettlementMeta({
       status: 'DELIVERED',
       approved_at: '2026-10-10T00:00:00Z',
-      settlement_paused: true,
+      settlement_paused: false,
     })
 
     expect(meta.label).toContain('审核通过')
@@ -88,4 +88,12 @@ describe('需求5：getClaimSettlementMeta 的 settlement_paused 分支', () => 
     expect(getClaimSettlementMeta({ status: 'SETTLED', settlement_paused: true }).label).toBe('已结算')
     expect(getClaimSettlementMeta({ status: 'CLAIMED', settlement_paused: true }).label).toBe('进行中')
   })
+})
+
+it('shows an approved payout as paused while its own cancellation is pending', () => {
+  const approved = { status: 'DELIVERED', approved_at: '2026-11-30T00:00:00Z', settlement_due_at: '2026-12-02T00:00:00Z' }
+  const paused = getClaimSettlementMeta({ ...approved, settlement_paused: true })
+  expect(paused.key).toBe('SETTLEMENT_PAUSED')
+  expect(paused.isPendingSettlement).toBe(false)
+  expect(getClaimSettlementMeta(approved).isPendingSettlement).toBe(true)
 })

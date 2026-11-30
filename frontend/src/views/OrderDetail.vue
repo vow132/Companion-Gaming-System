@@ -288,6 +288,11 @@ const humanStatusLabel = computed(() => getHumanStatusLabel(order.value?.status,
 const humanStatusSubtitle = computed(() => {
   // 打手视角有报名单时，副标题按 my_claim.status 描述审核流
   if (myClaim.value && viewRole.value === 'booster' && !isOwner.value) {
+    const claim = myClaim.value
+    if (['CLAIMED', 'DELIVERED'].includes(claim.status)) {
+      if (claim.dispute_pending || order.value?.status === 'DISPUTED') return '平台正在处理争议，处理结果将显示在订单中'
+      if (myClaimCancelPending.value) return '该名额正在协商取消，可在下方查看或回应申请'
+    }
     const map = {
       CLAIMED: myClaim.value.delivery_rejection_reason
         ? '交付被驳回，请查看原因并重新上传后提交'
@@ -477,7 +482,7 @@ const orderCancelPending = computed(() => (
 ))
 const myClaimCancelPending = computed(() => {
   if (!myClaim.value) return false
-  return cancelRequests.value.some(
+  return Boolean(myClaim.value.cancel_pending) || cancelRequests.value.some(
     (request) => isCancelRequestPending(request) && Number(request.claim_id) === Number(myClaim.value.id)
   )
 })
@@ -531,8 +536,8 @@ const claimSubject = computed(() => {
 
 // 可提交结束汇报：报名单进行中；老数据回退接单人 + 订单进行中
 const canDeliver = computed(() => {
-  if (isOwner.value) return false
-  if (myClaim.value) return myClaim.value.status === 'CLAIMED' && !myClaim.value.dispute_pending
+  if (isOwner.value || !['PENDING', 'LOCKED'].includes(order.value?.status)) return false
+  if (myClaim.value) return myClaim.value.status === 'CLAIMED' && !myClaim.value.dispute_pending && !myClaimCancelPending.value
   return isAssignedBooster.value && isLocked.value
 })
 
@@ -1102,7 +1107,7 @@ const requestableClaims = computed(() => {
 // 打手自己的可协商名额：自己的名额没有待处理协商时才能发起
 const myRequestableClaim = computed(() => {
   const claim = myNegotiableClaim.value
-  if (!claim) return null
+  if (!claim || claim.cancel_pending) return null
   const hasPending = cancelRequests.value.some(
     (request) => isCancelRequestPending(request) && Number(request.claim_id) === Number(claim.id)
   )
@@ -1515,7 +1520,7 @@ async function refreshAfterSaleGate(orderId = order.value?.id) {
     const claims = Number(ordersStore.claimsOrderId) === Number(orderId)
       ? { success: true, data: ordersStore.claims } : await ordersStore.fetchClaims(orderId)
     if (String(order.value?.id) !== String(orderId) || !claims.success) return
-    const active = (claims.data || []).filter((c) => c.status === 'SETTLED' || status === 'CANCELLED')
+    const active = (claims.data || []).filter((c) => ['SETTLED', 'CANCELLED'].includes(c.status) || status === 'CANCELLED')
     const resolved = new Set(cases.filter((item) => (item.status === 'APPROVED' && Number(item.amount) > 0) || item.status === 'PENDING').map((item) => item.booster_id))
     otherAfterSaleEligible.value = active.some((c) => !resolved.has(c.booster_id))
     if (active.length) {

@@ -1800,3 +1800,21 @@ async def test_deposit_deduction_to_zero_does_not_break_resolve_tier(
     assert tier_after is not None
     assert tier_after.threshold == min_threshold
     assert tier_after.threshold == Decimal("0.00")
+
+async def test_deposit_transfer_preserves_pending_refund_reserve(client, admin_user, booster_user, registered_user):
+    from tests.test_deposit import _enable_deposit, _transfer_in, _transfer_out
+
+    order = await _completed_order(client, admin_user, registered_user, booster_user)
+    await _enable_deposit(client, admin_user, return_cooldown_days=0)
+    wallet = (await client.get("/wallet", headers=auth_header(booster_user))).json()
+    available = float(wallet["available_balance"])
+    deposited = await _transfer_in(client, booster_user, available)
+    assert deposited.status_code == 201, deposited.text
+    case = await _create_after_sale(client, registered_user, order["id"])
+    assert case.status_code == 201, case.text
+    moved = await _transfer_out(client, booster_user, available)
+    assert moved.status_code == 201, moved.text
+    payload = {"amount":str(available), "channel":"ALIPAY", "account_name":"测试打手", "account_no":"13800000000"}
+    blocked = await client.post("/withdrawals", headers=auth_header(booster_user), json=payload)
+    assert blocked.status_code == 400, blocked.text
+    assert "售后处理中" in blocked.json()["detail"]

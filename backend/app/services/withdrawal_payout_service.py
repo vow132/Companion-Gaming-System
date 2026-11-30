@@ -16,7 +16,9 @@
 """
 
 import csv
+import hashlib
 import io
+import json
 import logging
 import re
 from collections import defaultdict
@@ -114,6 +116,35 @@ def _payout_result_of(
     if withdrawal.status == WithdrawalStatus.REJECTED:
         return "REJECTED"
     return "SKIPPED"
+
+
+def _exception_key(fields: dict) -> str:
+    serialized = json.dumps(fields, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(serialized.encode()).hexdigest()[:32]
+
+
+def _stored_exceptions(batch: WithdrawalPayoutBatch) -> dict[str, dict]:
+    entries = {}
+    occurrences = defaultdict(int)
+    for entry in batch.receipt_exceptions or []:
+        key = entry.get("key")
+        if not key:
+            # Earlier imports kept only the display fields, which can be identical on several rows.
+            fingerprint = _exception_key(entry)
+            occurrences[fingerprint] += 1
+            key = _exception_key({"legacy": fingerprint, "occurrence": occurrences[fingerprint]})
+        entries[key] = entry
+    return entries
+
+
+def _update_reconciliation_status(batch, items, exceptions: dict[str, dict]) -> None:
+    batch.receipt_exceptions = [dict(entry, key=key) for key, entry in exceptions.items()]
+    pending = [entry for entry in exceptions.values() if not entry.get("reviewed")]
+    linked = {entry.get("withdrawal_id") for entry in pending}
+    batch.unresolved_rows = len(pending) + sum(bool(item.receipt_issue) and item.id not in linked for item in items)
+    outstanding = any(item.status in _OPEN_STATUSES for item in items)
+    batch.status = (WithdrawalPayoutBatchStatus.PARTIAL if outstanding or batch.unresolved_rows
+                    else WithdrawalPayoutBatchStatus.CLOSED)
 
 
 class WithdrawalPayoutService:
@@ -446,6 +477,26 @@ class WithdrawalPayoutService:
             "payout_result": _payout_result_of(withdrawal, batch_status),
         }
 
+    async def review_receipt_exception(self, batch_id: int, key: str, reason: str) -> None:
+        """Acknowledge one orphaned receipt row, without revising a wallet or withdrawal."""
+        if not reason.strip():
+            raise HTTPException(422, "请填写向渠道核实后的处理说明")
+        batch = await self._lock_batch(batch_id)
+        exceptions = _stored_exceptions(batch)
+        if key not in exceptions or exceptions[key].get("reviewed"):
+            raise HTTPException(409, "该条异常已处理，请刷新明细")
+        entry = exceptions[key]
+        items = await self._load_batch_items(batch_id, lock=True)
+        withdrawal_id = entry.get("withdrawal_id") or entry.get("seq")
+        if any(item.id == withdrawal_id and (item.receipt_issue or item.status in _OPEN_STATUSES) for item in items):
+            raise HTTPException(409, "该提现仍待核销或存在账务冲突，请补导已确认的渠道回执")
+        # A repeat import must respect the operator's review. Keep only an opaque fingerprint.
+        exceptions[key] = {"reviewed": True}
+        _update_reconciliation_status(batch, items, exceptions)
+        if audit := self._db.info.get("admin_audit"):
+            audit.reason = f"批次 #{batch_id} 复核回执异常（序号 {entry.get('seq') or '无'}）：{reason.strip()}"[:255]
+        await self._db.flush()
+
     async def get_batch_detail(self, batch_id: int) -> dict:
         """批次详情：汇总 + 可导出笔数 + 明细列表。"""
         batch = await self.get_batch(batch_id)
@@ -458,7 +509,9 @@ class WithdrawalPayoutService:
         exportable_count = sum(1 for item in items if item.status in _OPEN_STATUSES)
         detail = self._batch_summary(batch)
         detail["exportable_count"] = exportable_count
-        detail["receipt_exceptions"] = batch.receipt_exceptions or []
+        detail["receipt_exceptions"] = [
+            dict(entry, key=key) for key, entry in _stored_exceptions(batch).items() if not entry.get("reviewed")
+        ]
         detail["items"] = [
             self._map_batch_item(item, batch.status) for item in items
         ]
@@ -749,16 +802,33 @@ class WithdrawalPayoutService:
         for item in outstanding:
             if item.in_transit_at is None:
                 item.in_transit_at = datetime.now(timezone.utc)
-        batch.receipt_exceptions = [
-            {"seq": line["seq"], "withdrawal_id": line["withdrawal_id"], "status": line["status"],
-             "reason": line["reason"]}
-            for line in result_items if line["result"] == "UNMATCHED" or (
-                line["status"] == "其他" and not outcomes.get(line["withdrawal_id"])
-            )
-        ]
-        batch.unresolved_rows = max(len(batch.receipt_exceptions), sum(1 for item in items if item.receipt_issue))
-        batch.status = (WithdrawalPayoutBatchStatus.PARTIAL if outstanding or batch.unresolved_rows
-                        else WithdrawalPayoutBatchStatus.CLOSED)
+        verified_ids = {line["withdrawal_id"] for line in result_items
+                        if line["withdrawal_id"] and line["result"] != "UNMATCHED" and line["status"] != "其他"}
+        # Only an identity-checked match may clear an earlier issue automatically.
+        # A receipt can claim a valid sequence and still describe payment to someone else.
+        exceptions = {key: entry for key, entry in _stored_exceptions(batch).items()
+                      if entry.get("withdrawal_id") not in verified_ids}
+        occurrences = defaultdict(int)
+        for number, ((row, matched), line) in enumerate(zip(matches, result_items, strict=True), 1):
+            if not (line["result"] == "UNMATCHED" or (line["status"] == "其他" and not outcomes.get(line["withdrawal_id"]))):
+                continue
+            # Channel references and recipient data distinguish rows but are never persisted here.
+            fingerprint = _exception_key({"reference": reference_no, "row": row})
+            occurrences[fingerprint] += 1
+            key = _exception_key({"row": fingerprint, "occurrence": occurrences[fingerprint]})
+            if exceptions.get(key, {}).get("reviewed"):
+                if line["result"] == "UNMATCHED":
+                    unmatched -= 1
+                    skipped += 1
+                    line["result"] = "SKIPPED"
+                line["reason"] = "管理员已复核此回执行，重复导入已跳过"
+                continue
+            exceptions[key] = {
+                "seq": line["seq"], "withdrawal_id": matched.id if matched is not None else None,
+                "status": line["status"], "reason": line["reason"], "row_number": number,
+                "reference_no": (reference_no or "")[:64],
+            }
+        _update_reconciliation_status(batch, items, exceptions)
         batch.imported_by = admin.id
         batch.imported_at = datetime.now(timezone.utc)
         if reference_no:

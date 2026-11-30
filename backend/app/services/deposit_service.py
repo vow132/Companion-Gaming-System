@@ -8,6 +8,7 @@
 """
 
 import logging
+from math import ceil
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -699,12 +700,16 @@ async def return_block_reason(db: AsyncSession, user_id: int) -> str | None:
         )
     )
     if int(unfinished.scalar() or 0) > 0:
+        if cooldown_days == 0:
+            return "还有未完成的订单，请先完成全部订单后再转回"
         # 顺带把冷却期告诉打手：完成订单后还要等几天，现在就能算清楚
         return (
             f"还有未完成的订单，请先完成全部订单"
             f"（最后一单完结后需冷却 {cooldown_days} 天才能转回）"
         )
 
+    if cooldown_days == 0:
+        return None
     last_settled = await db.execute(
         select(func.max(OrderClaim.settled_at)).where(
             OrderClaim.booster_id == user_id,
@@ -720,9 +725,10 @@ async def return_block_reason(db: AsyncSession, user_id: int) -> str | None:
     now = datetime.now(timezone.utc)
     if now < due_at:
         remaining = due_at - now
+        days, hours = divmod(ceil(remaining.total_seconds() / 3600), 24)
         return (
             f"全部订单完成后需满 {cooldown_days} 天才能转回余额，"
-            f"还需等待 {remaining.days} 天 {remaining.seconds // 3600} 小时"
+            f"还需等待约 {days} 天 {hours} 小时"
         )
     return None
 
@@ -785,11 +791,8 @@ async def transfer_out(db: AsyncSession, user: User, amount: Decimal) -> None:
 
     wallet_service = get_wallet_service(db)
     wallet = await wallet_service.get_or_create_wallet(user.id)
-    from app.services.after_sale_service import pending_refund_reserve
-    wallet = await wallet_service._lock_wallet(wallet.id)
-    reserve = await pending_refund_reserve(db, user.id)
-    if reserve > 0 and wallet.available_balance + wallet.deposit_balance - amount < reserve:
-        raise HTTPException(400, f"售后处理中，需保留 ¥{reserve}，请减少转回金额")
+    # Both balances can fund a refund. Moving money between them preserves
+    # the full reserve; an actual withdrawal enforces it under the wallet lock.
     await wallet_service.transfer_from_deposit(wallet, amount=amount)
 
 

@@ -14,9 +14,11 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.payment_gateway import PaymentGateway
+from app.models.payment_setting import PaymentSetting
 from app.models.recharge import RechargeOrder, RechargeStatus
 
 logger = logging.getLogger(__name__)
@@ -136,13 +138,20 @@ def resolve_query_url(gateway: PaymentGateway) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-async def list_gateways(db: AsyncSession) -> list[PaymentGateway]:
+async def lock_gateway_settings(db: AsyncSession) -> PaymentSetting:
+    """One transaction lock for selection and creation, including an empty gateway table."""
+    statement = insert(PaymentSetting).values(id=1)
+    await db.execute(statement.on_duplicate_key_update(id=PaymentSetting.id))
+    return (await db.scalars(select(PaymentSetting).where(PaymentSetting.id == 1)
+            .with_for_update().execution_options(populate_existing=True))).one()
+
+
+async def list_gateways(db: AsyncSession, *, lock: bool = False) -> list[PaymentGateway]:
     """全部网关，当前启用的排最前，其余按创建顺序。"""
-    result = await db.execute(
-        select(PaymentGateway).order_by(
-            PaymentGateway.is_active.desc(), PaymentGateway.id.asc()
-        )
-    )
+    query = select(PaymentGateway).order_by(PaymentGateway.is_active.desc(), PaymentGateway.id.asc())
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    result = await db.execute(query)
     return list(result.scalars().all())
 
 
@@ -159,16 +168,20 @@ async def get_gateway(db: AsyncSession, gateway_id: int, *, lock: bool = False) 
     return gateway
 
 
+def selected_gateway(gateways: list[PaymentGateway]) -> PaymentGateway | None:
+    selected = [gateway for gateway in gateways if gateway.is_active]
+    return selected[0] if len(selected) == 1 and selected[0].enabled else None
+
+
 async def get_active_gateway(db: AsyncSession, *, lock: bool = False) -> PaymentGateway | None:
     """当前启用的网关；未配置或未启用时返回 ``None``。"""
-    query = select(PaymentGateway).where(PaymentGateway.is_active.is_(True)).limit(1)
+    # Legacy installations may already have conflicting selections. Do not route money
+    # until an operator chooses the merchant explicitly.
+    query = select(PaymentGateway).where(PaymentGateway.is_active.is_(True)).limit(2)
     if lock:
         query = query.with_for_update(read=True).execution_options(populate_existing=True)
     result = await db.execute(query)
-    gateway = result.scalar_one_or_none()
-    if gateway is None or not gateway.enabled:
-        return None
-    return gateway
+    return selected_gateway(list(result.scalars().all()))
 
 
 async def _clear_active(db: AsyncSession, *, except_id: int | None = None) -> None:
@@ -245,7 +258,8 @@ async def create_gateway(
             status_code=status.HTTP_400_BAD_REQUEST, detail="商户密钥不能为空"
         )
 
-    has_any = bool((await db.execute(select(func.count(PaymentGateway.id)))).scalar())
+    await lock_gateway_settings(db)
+    has_any = await db.scalar(select(PaymentGateway.id).limit(1).with_for_update()) is not None
     gateway = PaymentGateway(
         name=name,
         submit_url=submit_url,
@@ -287,6 +301,7 @@ async def update_gateway(
     enabled: bool = True,
 ) -> PaymentGateway:
     """修改网关。``secret_key`` 为空表示保持原密钥不变。"""
+    await lock_gateway_settings(db)
     gateway = await get_gateway(db, gateway_id, lock=True)
     name, submit_url, query_url = _validate_gateway_fields(
         name=name,
@@ -309,6 +324,14 @@ async def update_gateway(
         ).with_for_update())
         if pending:
             raise HTTPException(409, f"网关有 {pending} 笔在途充值，请新建并切换网关，保留原网关用于核销")
+    if audit := db.info.get("admin_audit"):
+        proposed = {"name": name, "submit_url": submit_url, "append_submit_php": append_submit_php,
+                    "merchant_id": merchant_id, "query_url": query_url, "alipay_enabled": alipay_enabled,
+                    "wxpay_enabled": wxpay_enabled, "enabled": enabled}
+        changed = [key for key, value in proposed.items() if getattr(gateway, key) != value]
+        if secret_key and secret_key.strip() != gateway.secret_key:
+            changed.append("secret_key")
+        audit.reason = "更新支付网关字段 " + ("、".join(sorted(changed)) or "无变更")
     gateway.name = name
     gateway.submit_url = submit_url
     gateway.append_submit_php = append_submit_php
@@ -327,7 +350,8 @@ async def update_gateway(
 
 async def activate_gateway(db: AsyncSession, gateway_id: int) -> PaymentGateway:
     """把某个网关设为当前启用；停用或缺凭据的网关不允许选中。"""
-    gateway = await get_gateway(db, gateway_id)
+    await lock_gateway_settings(db)
+    gateway = await get_gateway(db, gateway_id, lock=True)
     if not gateway.enabled:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -350,7 +374,8 @@ async def activate_gateway(db: AsyncSession, gateway_id: int) -> PaymentGateway:
 
 async def delete_gateway(db: AsyncSession, gateway_id: int) -> None:
     """删除网关。当前启用或已被订单引用的不允许删，只能停用。"""
-    gateway = await get_gateway(db, gateway_id)
+    await lock_gateway_settings(db)
+    gateway = await get_gateway(db, gateway_id, lock=True)
     if gateway.is_active:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -360,7 +385,7 @@ async def delete_gateway(db: AsyncSession, gateway_id: int) -> None:
         await db.execute(
             select(func.count(RechargeOrder.id)).where(
                 RechargeOrder.gateway_id == gateway.id
-            )
+            ).with_for_update()
         )
     ).scalar()
     if referenced:

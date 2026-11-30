@@ -26,7 +26,7 @@ const orderId = route.params.id
 // ── 订单摘要（详情接口拉取，loading / 失败态独立于表单）──
 const loadingOrder = ref(true)
 const order = computed(() => ordersStore.currentOrder)
-const orderError = computed(() => (loadingOrder.value ? '' : (ordersStore.error || '')))
+const orderError = ref('')
 
 // ── 表单 ──
 const reason = ref('')
@@ -45,6 +45,7 @@ const submitted = ref(false)
 const reasonLen = computed(() => reason.value.length)
 const orderPrice = computed(() => {
   const booster = boosterId.value ?? order.value?.booster_id
+  if (candidates.value.some((claim) => claim.booster_id === booster && claim.status === 'CANCELLED')) return 0
   const cap = order.value?.after_sale_max_amount_by_booster?.[booster]
   if (cap != null) return Number(cap)
   if (order.value?.after_sale_max_amount != null) return Number(order.value.after_sale_max_amount)
@@ -79,19 +80,37 @@ const canSubmit = computed(() =>
 
 async function loadOrder() {
   loadingOrder.value = true
-  // 失败时 ordersStore.error 已写好，由 orderError 透出；表单内容保留不丢
-  const result = await ordersStore.fetchOrder(orderId)
-  if (result.success && (Number(result.data?.max_claims) > 1 || result.data?.status === 'CANCELLED')) {
+  orderError.value = ''
+  try {
+    const result = await ordersStore.fetchOrder(orderId)
+    if (!result.success) { orderError.value = result.error || '订单加载失败'; return }
+    if (!['COMPLETED', 'CANCELLED'].includes(result.data?.status)) {
+      orderError.value = '仅已完成或已取消的订单可申请售后'
+      return
+    }
     const [claims, records] = await Promise.all([
       ordersStore.fetchClaims(orderId), afterSalesStore.fetchOrderAfterSales(orderId),
     ])
+    if (!claims.success || !records.success) {
+      orderError.value = claims.error || records.error || '无法核对售后名额，请重试'
+      return
+    }
     const handled = new Set((records.data || []).filter((item) => (item.status === 'APPROVED' && Number(item.amount) > 0) || item.status === 'PENDING').map((item) => item.booster_id))
     const all = claims.data || []
-    candidates.value = all.filter((claim) => (claim.status === 'SETTLED' || result.data.status === 'CANCELLED') && !handled.has(claim.booster_id))
-    noEligibleClaim.value = !candidates.value.length && (all.length > 0 || !result.data.booster_id)
-    if (candidates.value.length === 1) boosterId.value = candidates.value[0].booster_id
+    // 旧订单可能只有主打手 ID，没有名额表记录。
+    const eligible = !all.length && result.data.booster_id
+      ? [{ id: result.data.booster_id, booster_id: result.data.booster_id }]
+      : all.filter((claim) => ['SETTLED', 'CANCELLED'].includes(claim.status) || result.data.status === 'CANCELLED')
+    candidates.value = eligible.filter((claim) => !handled.has(claim.booster_id))
+    noEligibleClaim.value = !candidates.value.length
+    if (!candidates.value.some((claim) => claim.booster_id === boosterId.value)) {
+      boosterId.value = candidates.value.length === 1 ? candidates.value[0].booster_id : null
+    }
+  } catch (err) {
+    orderError.value = err.message || '售后资料加载失败，请重试'
+  } finally {
+    loadingOrder.value = false
   }
-  loadingOrder.value = false
 }
 
 function validateFile(file) {

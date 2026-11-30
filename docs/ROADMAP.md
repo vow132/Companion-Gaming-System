@@ -253,6 +253,7 @@
 - 大厅可见范围：新增 `_product_hall_scope`。商品单只对勾选了该商品、且等级满足规格的打手可见（ACE 规格只给王牌）；接单时按同一口径校验。新单通知同样按商品和等级过滤（`NewOrderBroadcast.product_id` / `requires_ace`）。
 - 服务卡下单（1.8）：老板和打手都能下单。非管理员下单时价格由服务端计算（按单 = 1 单，按小时 = 单价 × 预估时长），并托管扣款；`order_source=SERVICE`。
 - `orders.py` 抽出 `broadcast_new_order`，自定义发单和商品下单共用。
+- 网页从 `POST /orders/create` 发布自定义订单时也提交 `checkout`。单价以每个名额计算，实付为全部名额的券后托管金额，管理员填 0。同次提交重试使用原 `intent_id`，服务端返回已有订单。历史客户端仍可省略 `checkout`；响应丢失时应先查询“我的派单”，再决定是否重新发布。
 - `admin_users.py` 允许把角色改回 `USER`。
 - 演示数据：`backend/scripts/seed_boss_demo.py`（可重复执行）。密码都是 `Demo@123456`：老板 `boss01@gameboost.com`；打手 `ace01@gameboost.com`（王牌）、`pro01@gameboost.com`、`pro02@gameboost.com`（休息中）。另有本地链路测试账号 `apply01@gameboost.com`（已审核成为打手）。注意：`.test` 域名的邮箱通不过 `EmailStr` 校验。
 

@@ -60,7 +60,7 @@ def _settings_response(
     setting: PaymentSetting, gateways: list[PaymentGateway]
 ) -> PaymentSettingResponse:
     """全局设置 + 网关列表；顶层旧字段镜像「当前启用」的那一家。"""
-    active = next((item for item in gateways if item.is_active), None)
+    active = payment_gateway_service.selected_gateway(gateways)
     return PaymentSettingResponse(
         enabled=setting.enabled,
         min_amount=setting.min_amount,
@@ -109,7 +109,7 @@ async def update_payment_settings(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> PaymentSettingResponse:
-    setting = await recharge_service.get_or_create_payment_setting(db)
+    setting = await payment_gateway_service.lock_gateway_settings(db)
     setting.enabled = payload.enabled
     setting.min_amount = Decimal(str(payload.min_amount)).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -125,8 +125,12 @@ async def update_payment_settings(
         or payload.wxpay_enabled is not None
     )
     if legacy_touched:
-        gateways = await payment_gateway_service.list_gateways(db)
-        active = next((item for item in gateways if item.is_active), None)
+        await db.flush()
+        gateways = await payment_gateway_service.list_gateways(db, lock=True)
+        selected = [item for item in gateways if item.is_active]
+        if len(selected) > 1:
+            raise HTTPException(409, "历史网关选择冲突，请在支付设置中重新选定当前使用的网关")
+        active = selected[0] if selected else None
         if active is None and gateways:
             # 有网关但都不是「当前使用」：旧前端没有这个概念，落到第一条上
             active = gateways[0]
@@ -162,7 +166,7 @@ async def update_payment_settings(
     await db.flush()
     await db.refresh(setting)
 
-    gateways = await payment_gateway_service.list_gateways(db)
+    gateways = await payment_gateway_service.list_gateways(db, lock=True)
     return _settings_response(setting, gateways)
 
 
@@ -226,13 +230,6 @@ async def update_payment_gateway(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> PaymentGatewayResponse:
-    previous = await payment_gateway_service.get_gateway(db, gateway_id, lock=True)
-    fields = payload.model_dump()
-    changed = [key for key, value in fields.items() if key != "secret_key" and getattr(previous, key, None) != value]
-    if payload.secret_key and previous.secret_key != payload.secret_key:
-        changed.append("secret_key")
-    if audit := db.info.get("admin_audit"):
-        audit.reason = "更新支付网关字段 " + ("、".join(sorted(changed)) or "无变更")
     gateway = await payment_gateway_service.update_gateway(
         db,
         gateway_id,

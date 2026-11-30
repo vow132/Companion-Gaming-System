@@ -33,19 +33,19 @@ const routes = [
     path: '/boosters/:id',
     name: 'boss-booster',
     component: () => import('@/views/boss/BossBoosterView.vue'),
-    meta: { title: '达人主页', layout: 'boss' },
+    meta: { title: '达人主页', layout: 'boss', objectView: true },
   },
   {
     path: '/products/:id',
     name: 'boss-product',
     component: () => import('@/views/boss/BossProductView.vue'),
-    meta: { title: '服务详情', layout: 'boss' },
+    meta: { title: '服务详情', layout: 'boss', objectView: true },
   },
   {
     path: '/checkout/:id',
     name: 'boss-checkout',
     component: () => import('@/views/boss/BossCheckoutView.vue'),
-    meta: { title: '确认下单', layout: 'boss', requiresAuth: true },
+    meta: { title: '确认下单', layout: 'boss', requiresAuth: true, objectView: true },
   },
   {
     path: '/me',
@@ -157,7 +157,7 @@ const routes = [
     path: '/services/:id',
     name: 'service-detail',
     component: () => import('@/views/ServiceDetailView.vue'),
-    meta: { title: '服务详情', bossShell: '服务详情' },
+    meta: { title: '服务详情', bossShell: '服务详情', objectView: true },
     props: true,
   },
   {
@@ -198,7 +198,7 @@ const routes = [
     path: '/orders/:id/after-sale/apply',
     name: 'afterSaleApply',
     component: () => import('@/views/AfterSaleApplyView.vue'),
-    meta: { title: '售后申请', requiresAuth: true, bossShell: '售后申请' },
+    meta: { title: '售后申请', requiresAuth: true, bossShell: '售后申请', objectView: true },
     props: true,
   },
   {

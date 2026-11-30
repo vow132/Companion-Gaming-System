@@ -26,9 +26,10 @@ const globalForm = reactive({ enabled: true, min_amount: '' })
 const drafts = reactive({})
 const gatewayList = ref([])
 
-const activeGatewayName = computed(
-  () => gatewayList.value.find((gateway) => gateway.is_active)?.name || ''
-)
+const selectedGateways = computed(() => gatewayList.value.filter(gateway => gateway.is_active))
+const activeGateway = computed(() => selectedGateways.value.length === 1 && selectedGateways.value[0].enabled
+  ? selectedGateways.value[0]
+  : null)
 
 function emptyDraft() {
   return {
@@ -235,7 +236,7 @@ async function saveGateway(gateway) {
 }
 
 async function activateGateway(gateway) {
-  if (gateway.is_active) return
+  if (!gateway.enabled || gateway.id === activeGateway.value?.id) return
 
   notice.value = { type: '', text: '' }
   busyKey.value = `activate-${gateway.id}`
@@ -359,9 +360,12 @@ onMounted(loadSettings)
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <h3 class="text-lg font-semibold text-ink-1">支付网关</h3>
         <p class="text-xs text-ink-3">
-          {{ activeGatewayName ? `当前使用：${activeGatewayName}` : '尚未启用任何网关' }}
+          {{ activeGateway ? `当前使用：${activeGateway.name}` : '尚未启用任何网关' }}
         </p>
       </div>
+      <p v-if="selectedGateways.length > 1" class="message-error" role="alert">
+        历史配置中同时选中了多家网关，新充值已暂停。请在正确的商户下点击「设为当前使用」。
+      </p>
       <p class="mt-1 text-xs text-ink-3">
         勾选「自动补 /submit.php」时提交地址按基地址理解（例如 /xpay/epay → /xpay/epay/submit.php）；不勾选时按填写的完整入口使用。
       </p>
@@ -383,7 +387,7 @@ onMounted(loadSettings)
                   <h4 class="text-base font-semibold text-ink-1">
                     {{ drafts[gateway.id].name || '未命名网关' }}
                   </h4>
-                  <span v-if="gateway.is_active" class="tag !bg-success-soft !text-success">当前使用</span>
+                  <span v-if="gateway.id === activeGateway?.id" class="tag !bg-success-soft !text-success">当前使用</span>
                   <span v-if="!drafts[gateway.id].enabled" class="tag !bg-surface-3 !text-ink-2">已停用</span>
                 </div>
                 <p class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-3">
@@ -492,7 +496,7 @@ onMounted(loadSettings)
               <button
                 type="button"
                 class="btn-secondary min-h-[44px] !px-4"
-                :disabled="gateway.is_active || Boolean(busyKey)"
+                :disabled="!gateway.enabled || gateway.id === activeGateway?.id || Boolean(busyKey)"
                 @click="activateGateway(gateway)"
               >{{ busyKey === `activate-${gateway.id}` ? '切换中...' : '设为当前使用' }}</button>
               <button

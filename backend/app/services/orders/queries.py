@@ -256,6 +256,7 @@ class OrderQueryMixin:
                     select(OrderClaim.id).where(
                         OrderClaim.order_id == Order.id,
                         OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
+                        OrderClaim.settlement_paused.is_(False),
                         OrderClaim.dispute_pending.is_(False),
                         OrderClaim.approved_at.is_(None),
                     )
@@ -272,6 +273,7 @@ class OrderQueryMixin:
                     select(OrderClaim.id).where(
                         OrderClaim.order_id == Order.id,
                         OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
+                        OrderClaim.settlement_paused.is_(False),
                         OrderClaim.dispute_pending.is_(False),
                         OrderClaim.approved_at.is_(None),
                     )

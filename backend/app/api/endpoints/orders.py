@@ -68,6 +68,7 @@ from app.schemas.order import (
 from app.schemas.user import MessageResponse
 from app.services import captcha_service
 from app.services.ai_service import LLMService, get_llm_service
+from app.services.checkout_service import reserve_checkout
 from app.services.blacklist_service import (
     ACCEPT_BLOCKED_DETAIL,
     blacklisted_publisher_ids,
@@ -388,6 +389,8 @@ async def _enrich_order_response(db, response: OrderResponse, order, viewer: Use
             response.boss_contact = None
     pending_cancel_ids = await order_service.pending_cancel_order_ids([order.id], viewer)
     response.cancel_pending = order.id in pending_cancel_ids
+    if response.my_claim and viewer.id != order.user_id:
+        response.my_claim.cancel_pending = response.cancel_pending
     after_sale_ids = await order_service.pending_after_sale_order_ids([order.id], viewer)
     response.after_sale_pending = order.id in after_sale_ids
     await _apply_accept_window(db, [response], [order], viewer)
@@ -565,10 +568,16 @@ async def create_order(
     """
     order_service = get_order_service(db)
 
-    async with measure_stage(request, STAGE_ORDER_SERVICE):
-        order = await order_service.create_order(order_data, current_user)
-
-    await broadcast_new_order(db, order=order, publisher=current_user, request=request)
+    intent = None
+    order = None
+    if order_data.checkout is not None:
+        intent, order = await reserve_checkout(db, current_user.id, "custom", 0, order_data)
+    if order is None:
+        async with measure_stage(request, STAGE_ORDER_SERVICE):
+            order = await order_service.create_order(order_data, current_user)
+        if intent is not None:
+            intent.order_id = order.id
+        await broadcast_new_order(db, order=order, publisher=current_user, request=request)
 
     response = OrderResponse.model_validate(order)
     await attach_designated_booster_briefs(db, [response])

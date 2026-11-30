@@ -172,25 +172,13 @@ class OrderAdminMixin:
             raise HTTPException(status_code=400, detail="不支持的抢单操作")
         if action in ("resume", "pause") and (order.is_archived or order.claim_status == ClaimStatus.CLOSED):
             raise HTTPException(409, "已退还未接名额托管的订单不能重新开放")
-        already_closed = order.is_archived or order.claim_status == ClaimStatus.CLOSED
         if action == "archive": order.is_archived = True
         else:
             if action == "resume" and order.claimed_count >= order.max_claims:
                 order.claim_status = ClaimStatus.FULL
             else: order.claim_status = actions[action]
-        # 截止/归档后未接单名额不再可被领取：把这部分托管解冻回发布人
-        if action in ("close", "archive") and not already_closed:
-            unclaimed = max(int(order.max_claims) - int(order.claimed_count), 0)
-            requested = _to_decimal(order.price) * unclaimed
-            if requested > _ZERO:
-                released = await self.release_escrow(
-                    order, requested=requested, reason="抢单截止，未接单名额托管解冻"
-                )
-                if released > _ZERO:
-                    logger.info(
-                        "Order %s %s released escrow %s back to publisher %s",
-                        order.id, action, released, order.user_id,
-                    )
+        if action in ("close", "archive"):
+            await self._auto_complete_if_done(order)
         await self._db.flush(); await self._db.refresh(order)
         return order
 

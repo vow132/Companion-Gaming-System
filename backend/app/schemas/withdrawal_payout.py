@@ -118,10 +118,14 @@ class PayoutBatchSummaryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ReceiptExceptionReview(BaseModel):
+    reason: str = Field(min_length=1, max_length=200)
+
+
 class PayoutBatchDetailResponse(PayoutBatchSummaryResponse):
     """打款批次详情 = 汇总 + 可导出笔数 + 明细列表。"""
 
-    receipt_exceptions: list[dict] = Field(default_factory=list, description="最近回执中需核对的行")
+    receipt_exceptions: list[dict] = Field(default_factory=list, description="尚待核对的回执行")
     exportable_count: int = Field(description="仍可导出的提现笔数（待审核/待打款）")
     items: list[PayoutBatchItemResponse] = Field(description="批次明细（按提现ID升序）")
 

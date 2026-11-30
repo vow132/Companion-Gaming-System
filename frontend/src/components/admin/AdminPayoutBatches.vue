@@ -150,6 +150,28 @@ async function removeFromBatch(batch, item = null) {
   }
 }
 
+async function reviewException(batch, entry) {
+  const reason = window.prompt('请填写向渠道核实后的处理说明。此次复核只关闭这条异常，提现金额和钱包保持原值。')
+  if (!reason?.trim() || busy.value) return
+  if (reason.trim().length > 200) {
+    notice.value = { type: 'error', text: '处理说明最多 200 字' }
+    return
+  }
+  actionKey.value = 'review'
+  try {
+    const result = await payoutStore.reviewException(batch.id, entry.key, reason.trim())
+    await Promise.all([payoutStore.fetchBatch(batch.id), payoutStore.fetchBatches({ page: pagination.value.page })])
+    notice.value = result.success ? { type: 'success', text: '已记录复核说明' } : { type: 'error', text: result.error }
+  } finally {
+    actionKey.value = ''
+  }
+}
+
+function canReviewException(entry, items) {
+  const withdrawal = items.find(item => item.id === (entry.withdrawal_id || entry.seq))
+  return entry.key && !(withdrawal?.receipt_issue || ['PENDING', 'APPROVED'].includes(withdrawal?.status))
+}
+
 function closeImportResult() {
   importResult.value = null
 }
@@ -258,7 +280,9 @@ onMounted(() => {
             </p>
             <ul v-if="payoutStore.currentBatch.receipt_exceptions?.length" class="mt-2 space-y-1 text-sm text-warning">
               <li v-for="(entry, index) in payoutStore.currentBatch.receipt_exceptions" :key="index">
-                回执序号 {{ entry.seq ?? '未提供' }} · {{ entry.status }} · {{ entry.reason }}
+                <span v-if="entry.reference_no">渠道批次 {{ entry.reference_no }} · </span><span v-if="entry.row_number">明细第 {{ entry.row_number }} 行 · </span>回执序号 {{ entry.seq ?? '未提供' }} · {{ entry.status }} · {{ entry.reason }}
+                <button v-if="canReviewException(entry, payoutStore.currentBatch.items)"
+                        class="btn-ghost" type="button" :disabled="busy" @click="reviewException(batch, entry)">记录复核说明</button>
               </li>
             </ul>
             <div class="mt-2 overflow-x-auto">

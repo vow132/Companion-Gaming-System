@@ -13,6 +13,7 @@ from app.core.money import resolve_service_fee_rate
 from app.core.privacy import mask_email
 from app.models.order import DEFAULT_PAYOUT_DELAY_DAYS, PaymentStatus, ClaimStatus
 from app.models.order_cancel_request import OrderCancelRequestStatus
+from app.schemas.checkout import CheckoutConfirmation
 from app.schemas.serializers import serialize_datetime_utc
 from app.services.html_sanitizer import sanitize_note_html
 
@@ -100,6 +101,12 @@ class OrderAnalyzeRequest(BaseModel):
 
 class OrderCreate(BaseModel):
     """Schema for creating a new order after AI analysis."""
+
+    checkout: CheckoutConfirmation | None = Field(
+        default=None,
+        description="自定义发单确认，网页必须提供。同一次重试复用 intent_id。管理员的 payable 为 0。"
+                    "历史客户端可省略，若响应丢失，应先查询我的派单，不能自动重试。",
+    )
 
     game_id: int | None = Field(
         default=None,

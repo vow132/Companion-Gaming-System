@@ -291,6 +291,7 @@ class OrderClaimsMixin:
                 Order.status != OrderStatus.CANCELLED,
                 OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
                 OrderClaim.approved_at.is_(None),
+                OrderClaim.settlement_paused.is_(False),
                 OrderClaim.dispute_pending.is_(False),
             )
             .join(Order, OrderClaim.order_id == Order.id)

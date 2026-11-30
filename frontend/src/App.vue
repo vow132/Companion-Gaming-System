@@ -219,6 +219,13 @@ const bossShellTitle = computed(() => (
 ))
 // 老板端页面（route.meta.layout === 'boss'）自带顶栏和底部导航，隐藏旧版外壳
 const bossLayout = computed(() => route.meta.layout === 'boss' || !!bossShellTitle.value)
+const objectViewKey = computed(() => {
+  if (!route.meta.objectView) return undefined
+  if (route.name === 'boss-checkout') {
+    return JSON.stringify([route.params.id, route.query.sku, route.query.booster, route.query.resume])
+  }
+  return route.params.id
+})
 // 订单大厅只对打手和管理员开放；老板在旧版外壳里看到的是「首页」
 const canSeeHall = computed(() => authStore.isBooster || authStore.isAdmin)
 const unreadTotal = computed(() => Number(chatStore.unreadTotal || 0))
@@ -658,9 +665,9 @@ onBeforeUnmount(() => {
       <router-view v-slot="{ Component }" :key="route.meta.requiresAuth ? authStore.user?.id : undefined">
         <transition name="page-fade" mode="out-in">
           <BossShell v-if="bossShellTitle" :key="route.name" :title="bossShellTitle">
-            <component :is="Component" />
+            <component :is="Component" :key="objectViewKey" />
           </BossShell>
-          <component :is="Component" v-else />
+          <component :is="Component" v-else :key="objectViewKey" />
         </transition>
       </router-view>
 

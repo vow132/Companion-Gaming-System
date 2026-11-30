@@ -177,7 +177,7 @@ export const useOrdersStore = defineStore('orders', () => {
       const response = await api.post('/orders/create', orderData)
       
       // Add new order to the beginning of the list
-      orders.value.unshift(response.data)
+      if (!orders.value.some(order => order.id === response.data.id)) orders.value.unshift(response.data)
       
       // Clear analysis result
       analysisResult.value = null
@@ -185,7 +185,7 @@ export const useOrdersStore = defineStore('orders', () => {
       return { success: true, data: response.data }
     } catch (err) {
       error.value = err.message
-      return { success: false, error: err.message }
+      return { success: false, error: err.message, detail: err.original?.response?.data?.detail }
     } finally {
       loading.value = false
     }

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.deposit import (
@@ -29,7 +29,7 @@ from app.models.deposit import (
     DepositTier,
 )
 from app.models.notification import NotificationType
-from app.models.order import ClaimLifecycleStatus, Order, OrderClaim
+from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
 from app.models.wallet import Wallet
 from app.services.deposit_service import order_payout_delay_hours
 from app.services.order_service import get_order_service
@@ -173,6 +173,45 @@ async def scan_due_payouts(
     return settled
 
 
+async def close_expired_claim_intake(db: AsyncSession, *, now: datetime) -> None:
+    """Return unclaimed escrow when intake expires, even without a later order action."""
+    now = _as_utc(now)
+    service = get_order_service(db)
+    conditions = (
+        Order.intake_escrow_checked_at.is_(None),
+        Order.status != OrderStatus.DISPUTED,
+        or_(
+            Order.claim_status == ClaimStatus.CLOSED,
+            Order.is_archived.is_(True),
+            and_(
+                Order.deadline <= now,
+                or_(
+                    Order.status.in_((OrderStatus.PENDING, OrderStatus.LOCKED, OrderStatus.DELIVERED)),
+                    Order.claimed_count < Order.max_claims,
+                ),
+            ),
+        ),
+    )
+    cursor = 0
+    while True:
+        ids = list((await db.scalars(select(Order.id).where(*conditions, Order.id > cursor)
+            .order_by(Order.id).limit(SCAN_PAGE_SIZE))).all())
+        await db.commit()
+        if not ids:
+            return
+        for oid in ids:
+            try:
+                order = await db.scalar(select(Order).where(Order.id == oid, *conditions)
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+                if order is not None:
+                    await service._auto_complete_if_done(order, now=now)
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                logger.exception("Failed to close expired claim intake for order %s", oid)
+        cursor = ids[-1]
+
+
 async def scan_due_payouts_batched() -> list[int]:
     """后台调度入口：独立会话执行一轮完整扫描。"""
     from app.db.session import async_session_factory
@@ -180,6 +219,7 @@ async def scan_due_payouts_batched() -> list[int]:
     async with async_session_factory() as session:
         settled = await scan_due_payouts(session)
         await session.commit()
+        await close_expired_claim_intake(session, now=datetime.now(timezone.utc))
     return settled
 
 

@@ -51,6 +51,7 @@ const maxQuantity = computed(() => {
 const total = computed(() => (sku.value ? Number(sku.value.price) * form.quantity : 0))
 // 优惠券：平台补贴优惠部分，老板只付差价
 const coupon = ref(null)
+const couponReady = ref(false)
 const discount = computed(() => Math.min(Number(coupon.value?.discount || 0), total.value))
 const payable = computed(() => Math.max(0, Math.round((total.value - discount.value) * 100) / 100))
 const balance = computed(() => Number(wallet.value?.available_balance ?? 0))
@@ -60,7 +61,7 @@ const eligible = computed(() =>
 )
 const designated = computed(() => candidates.value.find((b) => b.id === form.designated_booster_id) || null)
 const canSubmit = computed(() =>
-  !loading.value && wallet.value && !!sku.value && form.boss_contact.trim() && shortfall.value === 0
+  !loading.value && couponReady.value && wallet.value && !!sku.value && form.boss_contact.trim() && shortfall.value === 0
   && Number.isInteger(form.quantity) && form.quantity > 0 && form.quantity <= maxQuantity.value
   && (!form.designated_booster_id || eligible.value.some((b) => b.id === form.designated_booster_id))
   && !submitting.value,
@@ -240,7 +241,7 @@ onMounted(async () => {
             <span class="bx-num">¥{{ formatMoney(total) }}</span>
           </div>
           <div class="mt-2">
-            <CouponPicker :key="couponRevision" v-model="coupon" scope="PRODUCT" :total="total" />
+            <CouponPicker :key="couponRevision" v-model="coupon" scope="PRODUCT" :total="total" @ready="couponReady = $event" />
           </div>
           <div class="mt-2 flex items-center justify-between text-sm">
             <span class="bx-muted">本单实付（托管）</span>

@@ -211,7 +211,7 @@ class OrderCreationMixin:
         # 任何一条不满足都直接 400，不产生订单与资金流水残留。
         designated_booster_id = order_data.designated_booster_id
         inferred_designation = False
-        if designated_booster_id is None:
+        if designated_booster_id is None and order_data.checkout is None:
             designated_booster_id = await self._infer_designated_from_title(
                 order_data.title, user
             )
@@ -288,6 +288,8 @@ class OrderCreationMixin:
             payable = escrow_required - coupon_discount
             if checkout:
                 verify_quote(checkout, Decimal(source_fields["sku_snapshot"]["unit_price"]), payable)
+            elif order_data.checkout:
+                verify_quote(order_data.checkout, order_data.price, payable)
             wallet_service = get_wallet_service(self._db)
             publisher_wallet = await wallet_service.get_or_create_wallet(user.id)
             publisher_wallet = await wallet_service._lock_wallet(publisher_wallet.id)
@@ -300,6 +302,8 @@ class OrderCreationMixin:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="管理员发单不走托管，不能使用优惠券"
             )
+        elif order_data.checkout:
+            verify_quote(order_data.checkout, order_data.price, Decimal("0"))
 
         fee_enabled = order_data.service_fee_enabled if user.role == UserRole.ADMIN else None
         fee_rate = order_data.service_fee_rate if user.role == UserRole.ADMIN else None

@@ -721,44 +721,12 @@ class OrderCancellationMixin:
                     OrderClaim.order_id == order.id, OrderClaim.id != claim.id,
                     OrderClaim.status != ClaimLifecycleStatus.CANCELLED,
                 ).order_by(OrderClaim.id).limit(1))
-            if order.deadline is not None:
-                deadline = order.deadline
-                if deadline.tzinfo is None:
-                    deadline = deadline.replace(tzinfo=timezone.utc)
-                if deadline <= now:
-                    order.claim_status = ClaimStatus.CLOSED
             if order.claim_status == ClaimStatus.FULL and order.claimed_count < order.max_claims:
                 order.claim_status = ClaimStatus.OPEN
-            if order.status == OrderStatus.DELIVERED:
-                order.status = OrderStatus.LOCKED
+            order.status = OrderStatus.LOCKED if order.booster_id else OrderStatus.PENDING
             await self._db.flush()
-            remaining_result = await self._db.execute(
-                select(func.count(OrderClaim.id)).where(
-                    OrderClaim.order_id == order.id,
-                    OrderClaim.status.in_(
-                        (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
-                    ),
-                )
-            )
-            remaining_active = int(remaining_result.scalar() or 0)
-            if remaining_active == 0 and (order.claim_status == ClaimStatus.CLOSED or order.claimed_count >= order.max_claims):
-                settled_result = await self._db.execute(
-                    select(func.count(OrderClaim.id)).where(
-                        OrderClaim.order_id == order.id,
-                        OrderClaim.status == ClaimLifecycleStatus.SETTLED,
-                    )
-                )
-                if int(settled_result.scalar() or 0) > 0:
-                    order.status = OrderStatus.COMPLETED
-                    order.completed_at = now
-                    from app.services import marketing_service
+            await self._auto_complete_if_done(order, now=now)
 
-                    await marketing_service.on_order_completed(self._db, order)
-                else:
-                    order.status = OrderStatus.CANCELLED
-                    order.cancelled_at = order.cancelled_at or now
-            elif order.status not in (OrderStatus.CANCELLED, OrderStatus.COMPLETED):
-                order.status = OrderStatus.LOCKED if order.booster_id else OrderStatus.PENDING
 
     async def claim_dispute(
         self, order_id: int, claim_id: int, user: User, *, reason: str, resolution: str | None = None,

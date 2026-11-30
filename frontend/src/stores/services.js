@@ -32,6 +32,7 @@ export const useServicesStore = defineStore('services', () => {
   const services = ref([])
   const myServices = ref([])
   const currentService = ref(null)
+  let detailRequest = 0
   const loading = ref(false)
   const submitting = ref(false)
   const error = ref(null)
@@ -110,11 +111,14 @@ export const useServicesStore = defineStore('services', () => {
   }
 
   async function fetchService(id) {
+    const request = ++detailRequest
+    if (Number(currentService.value?.id) !== Number(id)) currentService.value = null
     loading.value = true
     error.value = null
 
     try {
       const response = await api.get(`/services/${id}`)
+      if (request !== detailRequest) return { success: false, stale: true }
       currentService.value = response.data
 
       const existingIndex = services.value.findIndex((item) => item.id === response.data.id)
@@ -129,10 +133,11 @@ export const useServicesStore = defineStore('services', () => {
 
       return { success: true, data: response.data }
     } catch (err) {
+      if (request !== detailRequest) return { success: false, stale: true }
       error.value = err.message
       return { success: false, error: err.message }
     } finally {
-      loading.value = false
+      if (request === detailRequest) loading.value = false
     }
   }
 

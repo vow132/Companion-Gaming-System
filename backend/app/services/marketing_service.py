@@ -316,8 +316,8 @@ async def attach_to_order(db: AsyncSession, coupon: UserCoupon, order: Order, di
     await db.flush()
 
 
-async def _subsidy_ledger(db: AsyncSession, order_id: int) -> tuple[Decimal, Decimal, Decimal]:
-    """(补贴总额, 已收回, 托管总额=老板冻结+补贴)。"""
+async def _subsidy_ledger(db: AsyncSession, order_id: int) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """补贴总额、已收回补贴、原始托管及已释放总额（含补贴）。"""
     rows = (
         await db.execute(
             select(WalletTransaction.type, func.coalesce(func.sum(WalletTransaction.amount), 0))
@@ -327,6 +327,7 @@ async def _subsidy_ledger(db: AsyncSession, order_id: int) -> tuple[Decimal, Dec
                     WalletTransactionType.COUPON_SUBSIDY,
                     WalletTransactionType.COUPON_SUBSIDY_REVERSAL,
                     WalletTransactionType.ESCROW_HOLD,
+                    WalletTransactionType.ESCROW_RELEASE,
                 )),
             )
             .group_by(WalletTransaction.type)
@@ -336,18 +337,20 @@ async def _subsidy_ledger(db: AsyncSession, order_id: int) -> tuple[Decimal, Dec
     subsidy = totals.get(WalletTransactionType.COUPON_SUBSIDY, _ZERO)
     reclaimed = -totals.get(WalletTransactionType.COUPON_SUBSIDY_REVERSAL, _ZERO)
     gross = -totals.get(WalletTransactionType.ESCROW_HOLD, _ZERO) + subsidy
-    return subsidy, reclaimed, gross
+    released = totals.get(WalletTransactionType.ESCROW_RELEASE, _ZERO) + reclaimed
+    return subsidy, reclaimed, gross, released
 
 
 async def subsidy_reclaim_share(db: AsyncSession, order: Order, *, release: Decimal) -> Decimal:
     """Calculate the coupon-funded part of an escrow release without changing the ledger."""
     if not order.coupon_id or _dec(order.coupon_discount) <= _ZERO:
         return _ZERO
-    subsidy, reclaimed, gross = await _subsidy_ledger(db, order.id)
+    subsidy, reclaimed, gross, released = await _subsidy_ledger(db, order.id)
     remaining = subsidy - reclaimed
     if remaining <= _ZERO or gross <= _ZERO:
         return _ZERO
-    return min((_dec(release) * subsidy / gross).quantize(_CENT, rounding=ROUND_HALF_UP), remaining, _dec(release))
+    cumulative = ((released + release) * subsidy / gross).quantize(_CENT, rounding=ROUND_HALF_UP)
+    return min(max(cumulative - reclaimed, _ZERO), remaining, release)
 
 
 async def reclaim_subsidy(db: AsyncSession, order: Order, *, release: Decimal) -> Decimal:

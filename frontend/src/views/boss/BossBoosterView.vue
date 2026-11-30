@@ -1,6 +1,6 @@
 <script setup>
 /** 达人主页：资料、可接的平台商品、个人服务卡（可直接下单）、评价。 */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -21,7 +21,7 @@ const error = ref('')
 const activeService = ref(null)
 const submitting = ref(false)
 const orderError = ref('')
-const serviceForm = reactive({ estimated_hours: 1, server: '', notes: '', game_account: '', game_password: '' })
+const serviceForm = reactive({ estimated_hours: 1, server: '', notes: '' })
 
 const products = computed(() => booster.value?.services.filter((s) => s.kind === 'PRODUCT') || [])
 const cards = computed(() => booster.value?.services.filter((s) => s.kind === 'SERVICE') || [])
@@ -39,20 +39,37 @@ const validHours = computed(() => activeService.value?.price_unit !== 'HOUR' || 
 const wallet = ref(null)
 const serviceShortfall = computed(() => Math.max(0, Math.round(servicePrice.value * 100) - Math.round(Number(wallet.value?.available_balance || 0) * 100)) / 100)
 
+let serviceRequest = 0
+function closeService() {
+  serviceRequest += 1
+  activeService.value = null
+  submitting.value = false
+  wallet.value = null
+  orderError.value = ''
+  Object.assign(serviceForm, { estimated_hours: 1, server: '', notes: '' })
+}
+
+watch(() => authStore.user?.id, closeService)
+
 async function openService(service) {
   if (!authStore.isAuthenticated) {
     router.push({ name: 'login', query: { redirect: route.fullPath } })
     return
   }
-  orderError.value = ''
+  closeService()
+  const request = serviceRequest
   activeService.value = service
-  wallet.value = null
-  try { wallet.value = await bossApi.wallet() }
-  catch (e) { orderError.value = errorText(e, '读取余额失败') }
+  try {
+    const balance = await bossApi.wallet()
+    if (request === serviceRequest) wallet.value = balance
+  } catch (e) {
+    if (request === serviceRequest) orderError.value = errorText(e, '读取余额失败')
+  }
 }
 
 async function submitService() {
-  if (!validHours.value || !wallet.value || serviceShortfall.value || submitting.value) return
+  if (!authStore.isAuthenticated || !activeService.value || !validHours.value || !wallet.value || serviceShortfall.value || submitting.value) return
+  const request = serviceRequest
   submitting.value = true
   orderError.value = ''
   try {
@@ -62,12 +79,12 @@ async function submitService() {
       estimated_hours: activeService.value.price_unit === 'HOUR' ? Number(serviceForm.estimated_hours) : undefined,
       server: serviceForm.server || undefined,
       notes: serviceForm.notes || undefined,
-      game_account: serviceForm.game_account || undefined,
-      game_password: serviceForm.game_password || undefined,
     })
+    if (request !== serviceRequest) return
     completePurchase(authStore.user.id, 'service', service.id)
     router.push({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
+    if (request !== serviceRequest) return
     const detail = e.original?.response?.data?.detail
     if (detail?.code === 'checkout_changed' && detail.order_id) {
       completePurchase(authStore.user.id, 'service', activeService.value.id)
@@ -83,7 +100,7 @@ async function submitService() {
       } catch { orderError.value = '报价已变更，请刷新页面查看最新金额。' }
     }
   } finally {
-    submitting.value = false
+    if (request === serviceRequest) submitting.value = false
   }
 }
 
@@ -187,7 +204,7 @@ onMounted(async () => {
       </section>
     </div>
 
-    <BottomSheet :open="!!activeService" :title="activeService?.title || ''" @close="!submitting && (activeService = null)">
+    <BottomSheet :open="!!activeService" :title="activeService?.title || ''" @close="!submitting && closeService()">
       <div v-if="activeService" class="space-y-4">
         <label v-if="activeService.price_unit === 'HOUR'" class="block">
           <span class="bx-field-label">预估时长（小时）</span>

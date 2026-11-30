@@ -18,7 +18,8 @@ const props = defineProps({
   modelValue: { type: Object, default: null },
   disabled: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'ready'])
+const status = ref('loading')
 
 const items = ref([])
 const open = ref(false)
@@ -34,21 +35,24 @@ function yuan(value) {
   return Number.isInteger(n) ? String(n) : n.toFixed(2)
 }
 
-async function load() {
+async function load(current) {
   const total = Number(props.total)
   if (!Number.isFinite(total) || total <= 0) {
     items.value = []
     if (selected.value) emit('update:modelValue', null)
+    status.value = 'ready'
+    emit('ready', true)
     return
   }
-  const current = ++seq
   try {
     const res = await api.get('/marketing/checkout-coupons', { params: { scope: props.scope, total } })
     if (current !== seq) return
     items.value = res.data || []
   } catch {
     if (current !== seq) return
-    items.value = []
+    status.value = 'failed'
+    emit('ready', optedOut.value)
+    return
   }
   const still = selected.value && items.value.find((item) => item.id === selected.value.id && item.usable)
   if (still) {
@@ -58,13 +62,21 @@ async function load() {
   } else if (selected.value) {
     emit('update:modelValue', null)
   }
+  status.value = 'ready'
+  emit('ready', true)
 }
 
-watch(() => [props.total, props.scope], () => {
+function scheduleLoad(immediate = false) {
   clearTimeout(timer)
-  timer = setTimeout(load, 300)
-}, { immediate: true })
-onBeforeUnmount(() => clearTimeout(timer))
+  const current = ++seq
+  status.value = 'loading'
+  emit('ready', optedOut.value)
+  if (immediate) load(current)
+  else timer = setTimeout(() => load(current), 300)
+}
+
+watch(() => [props.total, props.scope], () => scheduleLoad(), { immediate: true, flush: 'sync' })
+onBeforeUnmount(() => { clearTimeout(timer); seq += 1 })
 
 function choose(item) {
   optedOut.value = false
@@ -75,6 +87,7 @@ function choose(item) {
 function clear() {
   optedOut.value = true
   emit('update:modelValue', null)
+  emit('ready', true)
   open.value = false
 }
 </script>
@@ -82,7 +95,14 @@ function clear() {
 <template>
   <div class="coupon-row">
     <span class="coupon-row__label">优惠券</span>
+    <div v-if="status === 'failed'" class="text-right text-sm" role="status">
+      <p>{{ optedOut ? '本单不使用优惠券' : '暂时无法核对可用优惠券' }}</p>
+      <button type="button" class="underline" @click="scheduleLoad(true)">重新核对优惠券</button>
+      <button v-if="!optedOut" type="button" class="ml-3 underline" @click="clear">本单不用券</button>
+    </div>
+    <span v-else-if="status === 'loading'" class="text-sm bx-muted" role="status">正在核对优惠券…</span>
     <button
+      v-else
       type="button"
       class="coupon-row__value"
       :disabled="disabled || !items.length"

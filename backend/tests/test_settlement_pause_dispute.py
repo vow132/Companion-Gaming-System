@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order import (
     ClaimLifecycleStatus,
+    ClaimStatus,
     Order,
     OrderClaim,
     OrderStatus,
@@ -31,7 +32,7 @@ from app.models.order import (
 )
 from app.models.user import User, UserRole
 from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
-from app.services.payout_scheduler import scan_due_payouts
+from app.services.payout_scheduler import close_expired_claim_intake, scan_due_payouts
 from tests.conftest import auth_header
 
 BOOSTER_PASSWORD = "Passw0rd123"
@@ -764,3 +765,138 @@ async def test_admin_dispute_queue_and_refund_preview(client, registered_user, b
     assert decided.status_code == 200, decided.text
     listing = await client.get("/admin/orders", params={"status": "DISPUTED"}, headers=headers)
     assert all(item["id"] != oid for item in listing.json()["items"])
+
+async def test_expired_partial_order_releases_only_unused_slots_and_keeps_cancelled_worker_support(
+    client, registered_user, admin_user, booster_user, db_session, make_captcha,
+):
+    owner = registered_user
+    second = await _register_booster(client, db_session, make_captcha, "slots-two@test.com", "SecondSlot")
+    await _fund(client, admin_user, owner, 400)
+    oid = (await _publish(client, owner, max_claims=3))["id"]
+    await _accept(client, booster_user, oid)
+    await _accept(client, second, oid)
+    cid = await _claim_id(client, owner, oid, second["user"]["id"])
+    proposal = await _create_request(client, oid, cid, reason="时间需要调整", compensation_amount=0, user=second)
+    assert proposal.status_code == 200, proposal.text
+    for worker, pending in [(second, True), (booster_user, False)]:
+        detail = await client.get(f"/orders/{oid}", headers=auth_header(worker))
+        assert detail.json()["my_claim"]["cancel_pending"] is pending
+    await _deliver(client, booster_user, oid)
+    first_id = await _claim_id(client, owner, oid, booster_user["user"]["id"])
+    paid = await client.put(f"/orders/{oid}/claims/{first_id}/review", json={"action":"approve"}, headers=auth_header(owner))
+    assert paid.status_code == 200, paid.text
+    order = await _order_row(db_session, oid)
+    now = datetime.now(timezone.utc)
+    order.deadline = now - timedelta(minutes=1)
+    await db_session.commit()
+    for _ in range(2):
+        await close_expired_claim_intake(db_session, now=now)
+        wallet = await client.get("/wallet", headers=auth_header(owner))
+        assert Decimal(wallet.json()["frozen_balance"]) == 100
+        assert Decimal(wallet.json()["available_balance"]) == 200
+    decided = await _decide(client, oid, proposal.json()["id"], action="approve", user=owner)
+    assert decided.status_code == 200, decided.text
+    detail = await client.get(f"/orders/{oid}", headers=auth_header(owner))
+    assert detail.json()["status"] == "COMPLETED"
+    wallet = await client.get("/wallet", headers=auth_header(owner))
+    assert Decimal(wallet.json()["frozen_balance"]) == 0
+    assert Decimal(wallet.json()["available_balance"]) == 300
+    case = {"reason":"请协助协调已取消名额的资料交接", "booster_id":second["user"]["id"], "amount":"0.01"}
+    assert (await client.post(f"/orders/{oid}/after-sales", headers=auth_header(owner), json=case)).status_code == 400
+    case["amount"] = "0.00"
+    after = await client.post(f"/orders/{oid}/after-sales", headers=auth_header(owner), json=case)
+    assert after.status_code == 201, after.text
+    assert after.json()["booster_id"] == second["user"]["id"]
+
+
+async def test_expiry_finishes_partial_order_after_all_claimed_work_was_paid(
+    client, registered_user, admin_user, booster_user, db_session,
+):
+    owner = registered_user
+    await _fund(client, admin_user, owner, 300)
+    oid = (await _publish(client, owner, max_claims=3))["id"]
+    await _accept(client, booster_user, oid)
+    await _deliver(client, booster_user, oid)
+    cid = await _claim_id(client, owner, oid, booster_user["user"]["id"])
+    paid = await client.put(f"/orders/{oid}/claims/{cid}/review", json={"action":"approve"}, headers=auth_header(owner))
+    assert paid.status_code == 200, paid.text
+    order = await _order_row(db_session, oid)
+    now = datetime.now(timezone.utc)
+    order.deadline = now - timedelta(minutes=1)
+    await db_session.commit()
+    await close_expired_claim_intake(db_session, now=now)
+    detail = await client.get(f"/orders/{oid}", headers=auth_header(owner))
+    assert detail.json()["status"] == "COMPLETED"
+    wallet = await client.get("/wallet", headers=auth_header(owner))
+    assert Decimal(wallet.json()["frozen_balance"]) == 0
+    assert Decimal(wallet.json()["available_balance"]) == 200
+
+
+async def test_historical_closed_orders_are_reconciled_from_proven_holds_only(
+    client, registered_user, admin_user, booster_user, db_session, monkeypatch,
+):
+    from app.services import payout_scheduler
+
+    monkeypatch.setattr(payout_scheduler, "SCAN_PAGE_SIZE", 1)
+    owner = registered_user
+    await _fund(client, admin_user, owner, 700)
+    ambiguous = (await _publish(client, owner, max_claims=2))["id"]
+    await _accept(client, booster_user, ambiguous)
+    settled = (await _publish(client, owner, max_claims=2))["id"]
+    await _accept(client, booster_user, settled)
+    await _deliver(client, booster_user, settled)
+    cid = await _claim_id(client, owner, settled, booster_user["user"]["id"])
+    approved = await client.put(f"/orders/{settled}/claims/{cid}/review",
+                                json={"action": "approve"}, headers=auth_header(owner))
+    assert approved.is_success, approved.text
+    empty = (await _publish(client, owner))["id"]
+
+    now = datetime.now(timezone.utc)
+    historical_completion = (now - timedelta(days=7)).replace(tzinfo=None, microsecond=0)
+    for oid in (ambiguous, settled):
+        row = await _order_row(db_session, oid)
+        row.status = OrderStatus.COMPLETED
+        row.completed_at = historical_completion
+        row.claim_status = ClaimStatus.CLOSED if oid == ambiguous else ClaimStatus.FULL
+        row.deadline = historical_completion
+        await db_session.commit()
+    row = await _order_row(db_session, empty)
+    row.deadline = now - timedelta(minutes=1)
+    await db_session.commit()
+
+    for _ in range(2):
+        await close_expired_claim_intake(db_session, now=now)
+        wallet = (await client.get("/wallet", headers=auth_header(owner))).json()
+        assert Decimal(wallet["available_balance"]) == 400
+        assert Decimal(wallet["frozen_balance"]) == 200
+        assert (await _order_row(db_session, ambiguous)).intake_escrow_checked_at is None
+        paid = await _order_row(db_session, settled)
+        assert paid.status == OrderStatus.COMPLETED and paid.completed_at == historical_completion
+        assert paid.claim_status == ClaimStatus.FULL
+        assert paid.intake_escrow_checked_at is not None
+        assert (await _order_row(db_session, empty)).status == OrderStatus.CANCELLED
+
+
+async def test_split_cancellations_recover_full_one_cent_subsidy(
+    client, registered_user, admin_user, booster_user, db_session, make_captcha,
+):
+    from tests import test_marketing as marketing
+
+    owner = registered_user
+    await _fund(client, admin_user, owner, 300)
+    second = await _register_booster(client, db_session, make_captcha, "split-cents@test.com", "SplitCents")
+    template = await marketing._template(client, admin_user, discount_amount="0.01", min_order_amount="0")
+    coupon = await marketing._claim(client, owner, template["id"])
+    reply = await marketing._publish(client, owner, coupon_id=coupon["id"], max_claims=3)
+    assert reply.is_success, reply.text
+    oid = reply.json()["id"]
+    for worker in (booster_user, second):
+        await _accept(client, worker, oid)
+    for worker in (booster_user, second):
+        cid = await _claim_id(client, owner, oid, worker["user"]["id"])
+        request = await _create_request(client, oid, cid, reason="双方同意取消名额", compensation_amount=0, user=worker)
+        approved = await _decide(client, oid, request.json()["id"], action="approve", user=owner)
+        assert approved.is_success, approved.text
+    closed = await client.put(f"/orders/{oid}/claim-control", headers=auth_header(admin_user), json={"action": "close"})
+    assert closed.is_success, closed.text
+    assert await marketing._wallet(db_session, owner) == (Decimal("300.00"), Decimal("0.00"))

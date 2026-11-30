@@ -2292,10 +2292,83 @@ async def test_receipt_identity_amount_and_channel_outcomes(client, admin_user, 
                                   content=build_receipt_csv(contradictory, "R01"))
     assert reply.json()["unmatched"] == 2
     assert await _wallet_of(client, user) == before
-    assert (await send(status="付款成功"))["batch_status"] == "CLOSED"
+    assert (await send(status="付款成功"))["batch_status"] == "PARTIAL"
+    # Three rows claimed the right sequence but failed the identity/amount checks.
+    # Paying the actual withdrawal must not erase those unexplained channel transfers.
+    path = f"/admin/withdrawals/payout-batches/{batch['id']}"
+    headers = auth_header(admin_user)
+    pending = (await client.get(path, headers=headers)).json()["receipt_exceptions"]
+    assert len(pending) == 3
+    for entry in pending:
+        assert entry["withdrawal_id"] is None
+        review = await client.post(f"{path}/exceptions/{entry['key']}/review",
+                                   headers=headers, json={"reason": "已核对该行与实际打款记录"})
+        assert review.status_code == 204
+    assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
     paid = await _wallet_of(client, user)
     conflict = await send(status="失败")
     assert conflict["batch_status"] == "PARTIAL"
     assert conflict["items"][0]["result"] == "UNMATCHED"
     assert await _wallet_of(client, user) == paid
     assert (await send(status="成功"))["batch_status"] == "CLOSED"
+
+
+async def test_orphan_receipt_survives_other_rows_until_audited_review(client, admin_user, make_captcha, db_session):
+    from app.models.admin_audit import AdminAuditLog
+
+    user, item = await _make_withdrawal(client, admin_user, make_captcha,
+        email="carry@example.com", username="待核对回执", amount=40)
+    batch = (await _create_batch(client, admin_user, ids=[item["id"]])).json()
+    path = f"/admin/withdrawals/payout-batches/{batch['id']}"
+    headers = auth_header(admin_user)
+    orphan = _receipt_row(account_no="other@test.invalid", account_name="未识别行", amount=10, seq=99999)
+    correct = _receipt_row(account_no=item["account_no"], account_name=item["account_name"],
+                           amount=item["net_amount"], seq=item["id"], remark=f"GW提现单W{item['id']}")
+    async def send(row):
+        response = await _import_receipt(client, admin_user, batch["id"], filename="review.csv",
+                                         content=build_receipt_csv([row], "CARRY"))
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    await send(orphan)
+    assert (await send(correct))["batch_status"] == "PARTIAL"
+    await send(orphan)
+    detail = (await client.get(path, headers=headers)).json()
+    assert (detail["remaining_count"], detail["unresolved_rows"]) == (0, 1)
+    key = detail["receipt_exceptions"][0]["key"]
+    assert "other@test.invalid" not in str(detail["receipt_exceptions"])
+    balance = await _wallet_of(client, user)
+    review = path + "/exceptions/" + key + "/review"
+    assert (await client.post(review, headers=headers, json={"reason":"已向渠道确认该行属于另一个批次"})).status_code == 204
+    assert (await client.post(review, headers=headers, json={"reason":"重复页面提交"})).status_code == 409
+    replay = await send(orphan)
+    assert (replay["batch_status"], replay["skipped"], replay["unmatched"]) == ("CLOSED", 1, 0)
+    assert (await client.get(path, headers=headers)).json()["receipt_exceptions"] == []
+    assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
+    assert (await _wallet_of(client, user)) == balance
+    assert "另一个批次" in (await db_session.scalar(select(AdminAuditLog.reason).where(AdminAuditLog.path.endswith(review))))
+
+
+async def test_old_duplicate_receipt_exceptions_can_be_reviewed_individually(client, admin_user, make_captcha, db_session):
+    from app.models.withdrawal_payout_batch import WithdrawalPayoutBatch, WithdrawalPayoutBatchStatus
+
+    _, item = await _make_withdrawal(client, admin_user, make_captcha,
+        email="legacyreceipt@example.com", username="历史回执", amount=30)
+    batch_id = (await _create_batch(client, admin_user, ids=[item["id"]])).json()["id"]
+    batch = await db_session.get(WithdrawalPayoutBatch, batch_id)
+    old_row = {"seq": 99999, "withdrawal_id": None, "status": "成功", "reason": "未匹配"}
+    batch.status = WithdrawalPayoutBatchStatus.PARTIAL
+    batch.receipt_exceptions = [old_row, old_row.copy()]
+    batch.unresolved_rows = 2
+    await db_session.commit()
+    path = f"/admin/withdrawals/payout-batches/{batch_id}"
+    headers = auth_header(admin_user)
+    entries = (await client.get(path, headers=headers)).json()["receipt_exceptions"]
+    keys = [entry["key"] for entry in entries]
+    assert len(set(keys)) == 2
+    review = await client.post(f"{path}/exceptions/{keys[0]}/review", headers=headers,
+                               json={"reason": "核对过第一行银行记录"})
+    assert review.status_code == 204
+    detail = (await client.get(path, headers=headers)).json()
+    assert [entry["key"] for entry in detail["receipt_exceptions"]] == [keys[1]]
+    assert detail["unresolved_rows"] == 1 and detail["status"] == "PARTIAL"

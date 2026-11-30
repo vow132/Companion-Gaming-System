@@ -492,7 +492,7 @@ async def create_after_sale(
     claims = (await db.execute(select(OrderClaim.booster_id, OrderClaim.status).where(
         OrderClaim.order_id == order.id,
     ))).all()
-    eligible = {uid for uid, claim_status in claims if claim_status == ClaimLifecycleStatus.SETTLED
+    eligible = {uid for uid, claim_status in claims if claim_status in (ClaimLifecycleStatus.SETTLED, ClaimLifecycleStatus.CANCELLED)
                 or order.status == OrderStatus.CANCELLED}
     if not claims and order.booster_id is not None:
         eligible.add(order.booster_id)
