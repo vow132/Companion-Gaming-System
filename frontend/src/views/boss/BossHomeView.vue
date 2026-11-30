@@ -1,6 +1,6 @@
 <script setup>
 /**
- * 老板端首页：流体主视觉 + 搜索 + 入口卡片 + 公告 + 精选商品 + 在线达人 + 全部商品。
+ * 老板端首页：摄影主视觉 + 搜索 + 入口卡片 + 公告 + 精选商品 + 在线达人 + 全部商品。
  * 参考站（dl.anaaa.cn）的信息结构，视觉参考 Unicorn Studio。
  */
 import { computed, onMounted, ref } from 'vue'
@@ -9,17 +9,14 @@ import { useRouter } from 'vue-router'
 import BossShell from '@/components/boss/BossShell.vue'
 import BoosterCard from '@/components/boss/BoosterCard.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
-import FluidHero from '@/components/boss/FluidHero.vue'
 import ProductCard from '@/components/boss/ProductCard.vue'
 import { bossApi } from '@/api/boss'
 import { vReveal } from '@/composables/useReveal'
 import { useAuthStore } from '@/stores/auth'
-import { useSettingsStore } from '@/stores/settings'
 import { useSiteStore } from '@/stores/site'
 
 const router = useRouter()
 const authStore = useAuthStore()
-const settingsStore = useSettingsStore()
 const siteStore = useSiteStore()
 
 const keyword = ref('')
@@ -33,7 +30,6 @@ const loadingMore = ref(false)
 const page = ref(1)
 const pages = ref(1)
 
-const isDark = computed(() => settingsStore.resolvedTheme === 'dark')
 const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
 const notice = computed(() => siteStore.settings.announcement || '下单后资金由平台托管，完成确认后才结算给打手')
 
@@ -105,7 +101,14 @@ onMounted(() => {
   <BossShell overlay>
     <!-- ── 主视觉 ─────────────────────────────────────── -->
     <section class="relative min-h-[560px] overflow-hidden md:min-h-[680px]">
-      <FluidHero :dark="isDark" />
+      <picture class="home-photo" aria-hidden="true">
+        <img
+          src="/media/field-operation.webp"
+          srcset="/media/field-operation-small.webp 800w, /media/field-operation.webp 1600w"
+          sizes="(max-width: 767px) 100vw, 65vw"
+          width="1600" height="1067" alt="" fetchpriority="high"
+        />
+      </picture>
       <div class="bx-container relative flex min-h-[560px] flex-col justify-end pb-10 pt-28 md:min-h-[680px] md:pb-16">
         <p v-reveal class="bx-reveal bx-eyebrow !text-[color:var(--bx-ink-2)]">{{ siteName }} · 专业电竞护航</p>
         <h1 v-reveal class="bx-reveal bx-display mt-4 max-w-4xl text-[52px] md:text-[96px]" style="--bx-delay: 80ms">
@@ -120,6 +123,7 @@ onMounted(() => {
           <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
         </form>
       </div>
+      <a class="home-photo-credit" href="/media/field-operation-credit.html">摄影来源</a>
     </section>
 
     <!-- ── 入口卡片 ───────────────────────────────────── -->
@@ -223,6 +227,44 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.home-photo {
+  position: absolute;
+  inset: 3.5rem 0 0 auto;
+  width: 65%;
+  pointer-events: none;
+  isolation: isolate;
+  mask-image: linear-gradient(to right, transparent, #000 34%), linear-gradient(to bottom, transparent, #000 8%, #000 84%, transparent);
+  mask-composite: intersect;
+}
+.home-photo img { width: 100%; height: 100%; object-fit: cover; object-position: center 55%; filter: saturate(.25); }
+.home-photo::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 85% 62%, rgb(255 77 29 / .9), rgb(232 85 40 / .69) 18%, transparent 48%);
+  mix-blend-mode: color;
+}
+.home-photo-credit {
+  position: absolute;
+  right: 1rem;
+  bottom: .75rem;
+  padding: .35rem .65rem;
+  border-radius: .4rem;
+  background: rgb(16 18 19 / .82);
+  color: #fff;
+  font-size: .75rem;
+}
+.home-photo-credit:hover { text-decoration: underline; }
+.home-photo-credit:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 767px) {
+  .home-photo {
+    inset: 3.5rem 0 auto;
+    width: 100%;
+    height: clamp(150px, 45vw, 225px);
+    mask-image: linear-gradient(to bottom, transparent, #000 10%, #000 75%, transparent);
+  }
+  .home-photo-credit { top: 4.2rem; bottom: auto; right: .75rem; }
+}
 .search-bar {
   display: flex;
   align-items: center;
