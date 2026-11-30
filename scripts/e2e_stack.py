@@ -4,6 +4,7 @@
     python scripts/e2e_stack.py            # 需要 httpx、websockets
 
 环境变量：STACK_DIR（compose 所在目录，默认仓库根）、COMPOSE_PROJECT、E2E_BASE、
+E2E_ROLE_BROWSER=1（用 Playwright 和 Chrome 走老板、打手、管理员完整交易流程）、
 E2E_MAILPIT（Mailpit 的 HTTP 地址；设置后用真实 SMTP 跑邮箱验证码注册/登录，
 后端通过 compose 网络里的 ``mailpit:1025`` 发信）。
 覆盖：跨 worker 的 Redis 验证码 / 限流 / WebSocket 推送与踢线、新单广播与通知
@@ -113,6 +114,16 @@ async def main():
         boss_h = {"Authorization": "Bearer " + boss["access_token"]}
         bi = [n for n in (await c.get(API + "/notifications", headers=boss_h)).json()["items"] if n["title"] == "新订单发布"]
         results.append(ok(bi == [], "boss does not see new-order broadcasts"))
+
+        if os.environ.get("E2E_ROLE_BROWSER") == "1":
+            from e2e_role_browser import check_role_journey
+
+            await check_role_journey(
+                c, BASE, admin_h, (ENV["DEFAULT_ADMIN_EMAIL"], ENV["DEFAULT_ADMIN_PASSWORD"]),
+                (boss["user"]["id"], "boss@e2e-test.com", "E2ePass123"),
+                (boosters[1][0], "b1@e2e-test.com", "E2ePass123"),
+            )
+            results.append(ok(True, "three-role browser checkout, delivery, review and payout batch"))
 
         if MAILPIT:
             await email_code_checks(c, admin_h)

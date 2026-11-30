@@ -293,8 +293,8 @@ jobs:
           '
       - name: Run end-to-end checks
         run: |
-          pip install httpx==0.28.1 websockets==17.4
-          E2E_MAILPIT=http://127.0.0.1:8025 python scripts/e2e_stack.py
+          pip install httpx==0.28.1 websockets==17.4 playwright==1.58.0
+          E2E_ROLE_BROWSER=1 E2E_MAILPIT=http://127.0.0.1:8025 python scripts/e2e_stack.py
       - name: Stack logs on failure
         if: failure()
         run: docker compose logs --no-color | tail -300
@@ -356,6 +356,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push backend image
+        id: backend_image
         uses: docker/build-push-action@v6
         with:
           context: ./backend
@@ -375,6 +376,7 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build and push frontend image
+        id: frontend_image
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
@@ -392,3 +394,22 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+
+
+      - name: Verify published GHCR tags
+        env:
+          EXPECTED_BACKEND: ${{ steps.backend_image.outputs.digest }}
+          EXPECTED_FRONTEND: ${{ steps.frontend_image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for component in backend frontend; do
+            image="$IMAGE_NS/game-boosting-platform-$component"
+            expected="$EXPECTED_BACKEND"
+            if [ "$component" = frontend ]; then expected="$EXPECTED_FRONTEND"; fi
+            for tag in latest "sha-$GITHUB_SHA"; do
+              actual=$(docker buildx imagetools inspect "$image:$tag" | awk '$1 == "Digest:" && !printed {print $2; printed=1}')
+              test -n "$expected"
+              test "$actual" = "$expected"
+              echo "$image:$tag $actual" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
