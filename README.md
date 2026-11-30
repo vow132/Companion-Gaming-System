@@ -1,43 +1,55 @@
 # 陪玩与游戏代练平台
 
-面向老板、打手和运营管理员的中文订单平台。老板可以从商城选购服务，也可以发布自定义订单。打手在大厅接单、提交交付凭证，管理员处理派单、争议、售后和提现批次。
+这是一套给游戏陪玩俱乐部使用的中文订单平台。老板可以选游戏、挑陪玩、按规格下单，也可以发布自定义需求。打手在大厅接单并提交交付凭证，老板验收后，俱乐部在后台核对分成、售后和提现。
 
-![接单大厅桌面端截图](docs/listing-assets/screenshots/03_hall_desktop.png)
+**使用本项目源码，须事先取得 vow132 的书面授权。** 下载后用于个人学习、内部测试、二次开发、部署运营或转售，均须申请。请在本仓库说明用途和使用范围，商务细节可私下沟通。[申请源码授权](https://github.com/vow132/game-boosting-platform/issues/new?template=license-request.md) · [完整授权条款](LICENSE)
 
-| 角色 | 常用功能 |
-| --- | --- |
-| 老板 | 商品与规格、指定达人、优惠券、托管支付、订单确认、评价和售后 |
-| 打手 | 大厅抢单、多人单名额、订单聊天、交付、保证金、钱包和提现 |
-| 管理员 | 商品与用户管理、服务费和分成、财务报表、提现回执、存储、备份和审计 |
+## 三个角色怎样完成一单
+
+| 角色 | 常用入口 | 在一笔订单中可以做什么 |
+| --- | --- | --- |
+| 老板 | 商城 `/`、我的订单 `/me/orders` | 挑选服务和规格，按需指定达人、使用优惠券，确认实付金额。交付后查看凭证、验收、评价或申请售后。 |
+| 打手 | 订单大厅 `/hall`、钱包 `/wallet` | 查看可接订单与多人单剩余名额，接单后通过订单聊天沟通，提交交付凭证，在钱包查看结算、保证金和提现进度。 |
+| 管理员 | 管理后台 `/admin` | 配置商品、接单权限和服务费，处理改派与争议。财务人员可汇总提现申请、导出打款批次，再导入渠道回执逐笔核对。 |
+
+## 授权后的部署
+
+首次部署需要 Docker Compose v2、Bash 和 Python 3。下列命令从仓库根目录运行，Windows 用户可以在已连接 Docker 的 WSL 环境中执行。
 
 后端采用 Python 3.13、FastAPI、异步 SQLAlchemy 和 Alembic。前端采用 Vue 3、Pinia 和 Vite。生产栈使用 MySQL 8.4、Redis 和 Nginx。文件支持本地卷与腾讯云 COS。AI 需求分析、邮件验证码、Web Push 和支付网关按需配置。
 
-## 从源码启动
-
-以下命令在仓库根目录运行，需要 Docker Compose v2、Bash 和 Python 3。Windows 可以在 WSL 中运行这组命令。
+### 首次配置
 
 ```bash
 ./scripts/init-env.sh
 ```
 
-脚本会生成权限为 600 的 `.env` 并显示初始管理员密码。设置 `DEFAULT_ADMIN_EMAIL` 为可用邮箱，`BACKEND_CORS_ORIGINS` 为浏览器实际访问的地址（包含协议和非默认端口）。本机试用可设 `FRONTEND_PORT=8080`、`BACKEND_CORS_ORIGINS=http://127.0.0.1:8080`。单独备份 `.env`，已有数据的站点需要保留原有 `DATA_ENCRYPTION_KEYS`。
+脚本会生成权限为 600 的 `.env` 并显示初始管理员密码。设置 `DEFAULT_ADMIN_EMAIL` 为可用邮箱，`BACKEND_CORS_ORIGINS` 为浏览器实际访问的地址，包含协议和非默认端口。本机试用可设 `FRONTEND_PORT=8080`、`BACKEND_CORS_ORIGINS=http://127.0.0.1:8080`。单独备份 `.env`，已有数据的站点需要保留原有 `DATA_ENCRYPTION_KEYS`。以下两种启动方式任选其一。
+
+### 使用已发布的镜像
+
+1. 在 `.env` 中设置 `BACKEND_IMAGE` 和 `FRONTEND_IMAGE`。镜像名分别为 `ghcr.io/vow132/game-boosting-platform-backend` 和 `ghcr.io/vow132/game-boosting-platform-frontend`，两者都使用同一次发布的 `sha-<完整提交号>` 标签。已获得包读取权限的账号可先运行 `docker login ghcr.io`。
+2. 执行 `docker compose pull && docker compose up -d --wait`。后端启动时执行数据库迁移。按上述本机端口配置打开[俱乐部首页](http://127.0.0.1:8080)，使用初始化信息登录管理员账户。
+3. 执行 `docker compose ps` 查看服务状态，或用 `docker compose logs --tail=100 backend frontend` 查看启动日志。后端容器的 `/health` 会探测数据库，前端的 `/nginx-health` 检查 Nginx。
+
+### 从源码构建镜像
 
 ```bash
 docker build --target production -t gbp-backend:local ./backend
 docker build --target production -t gbp-frontend:local ./frontend
 export BACKEND_IMAGE=gbp-backend:local FRONTEND_IMAGE=gbp-frontend:local
-docker compose up -d --wait
+docker compose pull db redis
+docker compose up -d --pull never --wait
 docker compose ps
 ```
 
-按上述端口设置打开 [本机站点](http://127.0.0.1:8080)。后端启动时执行数据库迁移，用初始化信息登录管理员账户。若希望后续命令继续使用本地镜像，可把上述两个镜像名写入 `.env`。
+用浏览器打开同一个[俱乐部首页](http://127.0.0.1:8080)。再次使用本地镜像启动时，保留 `--pull never`，并确保这两个镜像名仍在当前终端或 `.env` 中生效。
 
-## 使用已发布镜像部署
+### 对外服务与升级
 
-1. 从通过 CI 的同一提交选择前后端镜像，在 `.env` 中设置 `BACKEND_IMAGE` 和 `FRONTEND_IMAGE` 为对应的 `ghcr.io/vow132/game-boosting-platform-{backend,frontend}:sha-<完整提交号>`。私有包先使用有读取包权限的账户登录 GHCR。
-2. 执行 `docker compose pull && docker compose up -d --wait`。前端端口绑定在宿主机回环地址。公网域名应通过支持 WebSocket 的 HTTPS 反向代理转发至该端口。
-3. 通过 `docker compose logs --tail=100 backend frontend` 查看启动情况。后端容器内的 `/health` 探测数据库，前端的 `/nginx-health` 仅检查 Nginx。
-4. 在后台配置业务项。支付回调使用 `BACKEND_CORS_ORIGINS` 中的可信来源，未匹配时选首个具体地址。请把外网 HTTPS 站点放在首位，并与网关签约配置核对。使用 COS 时保持桶私有，为历史公开素材配置 CDN 时限制可读取的对象前缀。在部署环境中配置独立私有备份桶的 `BACKUP_COS_BUCKET`、`BACKUP_COS_REGION`、`BACKUP_COS_SECRET_ID`、`BACKUP_COS_SECRET_KEY`。恢复历史备份时需要保留原媒体桶及其读取权限。内部邮件中继可在部署环境显式设置 `SMTP_INTERNAL_RELAY=主机名:端口`。
+- **站点和支付。** 前端端口绑定在宿主机回环地址。使用支持 WebSocket 的 HTTPS 反向代理提供公网访问。支付回调从 `BACKEND_CORS_ORIGINS` 选择可信来源，未匹配时取首个具体地址。将外网 HTTPS 站点放在首位，并与支付网关配置核对。
+- **文件与备份。** 媒体桶保持私有，为历史公开素材配置 CDN 时限制可读取的对象前缀。数据库备份使用独立私有桶，通过 `BACKUP_COS_BUCKET`、`BACKUP_COS_REGION`、`BACKUP_COS_SECRET_ID`、`BACKUP_COS_SECRET_KEY` 配置。恢复历史备份需要保留原媒体桶及其读取权限。
+- **邮件。** 使用内部 SMTP 中继时，可在部署环境中显式设置 `SMTP_INTERNAL_RELAY=主机名:端口`。
 
 升级前先保存数据库备份、上传卷和加密密钥，记录当前两个镜像标签。升级后核验 `docker compose exec backend alembic current`、登录、订单详情和钱包流水。已有负余额的钱包会阻断资金约束迁移，应先按流水对账。旧提现批次缺少历史导出标记，升级后按已导出处理，仍可导入回执。数据库迁移与镜像版本需配套回滚。
 
@@ -54,9 +66,15 @@ docker compose --profile monitoring up -d prometheus
 
 ## 开发与测试
 
-前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。开发环境支持 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`，宿主机通过回环地址访问 Vite（3000）和开发数据库（3306）。调试模式下可经 Vite 代理访问 `/api/v1/docs`。
+前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。需要联调时，按上面的源码方式构建本地后端镜像，准备好独立的开发环境配置，再在根目录运行以下命令。Vite 默认在宿主机回环地址的 3000 端口提供热更新，调试文档位于 `/api/v1/docs`，开发数据库使用回环地址的 3306 端口。
 
-后端在 `backend/` 安装 `requirements-dev.txt`。给测试进程设置 `DB_URL` 和 `SECRET_KEY`，使用独立的 MySQL 实例。pytest 会创建、重置并清理 `game_boosting_test`，需要该库的建表及数据写入权限。Redis 集成测试另外设置 `TEST_REDIS_URL` 指向专用测试库。
+```bash
+export BACKEND_IMAGE=gbp-backend:local
+docker compose -f docker-compose.yml -f docker-compose.dev.yml pull db redis frontend-dev
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --pull never frontend-dev
+```
+
+后端在 `backend/` 安装 `requirements-dev.txt`。为测试进程设置 `SECRET_KEY`，并将 `DB_URL` 指向独立的 MySQL 实例。迁移和索引检查针对 `DB_URL` 中指定的库，pytest 在同一实例的 `game_boosting_test` 中建表、重置数据并在结束时删表。可预建测试库并授予测试账号所需权限，或提供测试实例的 `MYSQL_ROOT_PASSWORD` 供测试程序建库授权。要按 CI 的 Redis 模式运行整套测试，请设置 `TEST_SHARED_STATE=redis`，并将 `TEST_REDIS_URL` 指向可清空的专用 Redis 测试库。
 
 ```bash
 python -m ruff check app scripts --select E9,F
@@ -65,7 +83,7 @@ python -m scripts.check_schema_indexes
 python -m pytest -q
 ```
 
-GitHub Actions 检查后端、迁移、前端以及 Compose 端到端流程。只有 `main` 推送的检查全部通过，才会发布 GHCR 镜像。[工作流](.github/workflows/ci.yml)
+GitHub Actions 检查后端、迁移、前端及 Compose 端到端流程。三角色浏览器测试覆盖老板下单、打手接单与交付、老板验收、打手申请提现及管理员查看打款批次。只有 `main` 推送的检查全部通过，才会发布 GHCR 镜像。[工作流](.github/workflows/ci.yml) · [三角色测试脚本](scripts/e2e_role_browser.py)
 
 ## 仓库导航
 
@@ -78,3 +96,4 @@ GitHub Actions 检查后端、迁移、前端以及 Compose 端到端流程。�
 | [docker/monitoring](docker/monitoring) | 监控抓取和告警规则 |
 | [设计说明](docs/DESIGN.md) · [路线图](docs/ROADMAP.md) · [界面截图](docs/listing-assets/README.md) | 产品设计与界面资料 |
 | [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) | 提交变更与报告问题 |
+| [源码授权条款](LICENSE) · [在本仓库申请授权](https://github.com/vow132/game-boosting-platform/issues/new?template=license-request.md) | 申请学习、测试、部署、二次开发或商业使用权限 |
