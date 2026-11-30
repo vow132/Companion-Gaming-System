@@ -32,7 +32,7 @@ const HEADLINE = [
   { key: 'booster_income', label: '打手结算收入' },
   { key: 'platform_income', label: '平台服务费净收入' },
   { key: 'coupon_net', label: '优惠券净补贴' },
-  { key: 'withdraw_paid', label: '提现打款' },
+  { key: 'withdraw_paid', label: '渠道实付净额' },
   { key: 'platform_net', label: '平台经营净额' },
 ]
 

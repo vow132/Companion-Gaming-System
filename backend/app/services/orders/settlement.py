@@ -58,10 +58,10 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="只有已报名的打手才能交付",
             )
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="该名额有待处理的取消协商，请先由对方同意或拒绝",
+                detail="该名额有待处理的取消协商或平台争议",
             )
         if claim.status == ClaimLifecycleStatus.CANCELLED:
             raise HTTPException(
@@ -177,10 +177,10 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="只有已报名的打手才能上传交付附件",
             )
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="该名额有待处理的取消协商，请先由对方同意或拒绝",
+                detail="该名额有待处理的取消协商或平台争议",
             )
         if claim.status == ClaimLifecycleStatus.CANCELLED:
             raise HTTPException(
@@ -372,13 +372,16 @@ class OrderSettlementMixin:
         # 才能读到 SETTLED，否则订单永远停在 LOCKED。
         await self._db.flush()
 
+        from app.services.credit_service import get_credit_service
+        await get_credit_service(self._db).recalculate(claim.booster_id)
+
     async def auto_settle_due_claim(self, order: Order, claim: OrderClaim) -> bool:
         """Auto-settle a due claim using its stored approval terms."""
         if claim.status != ClaimLifecycleStatus.DELIVERED:
             return False
         if order.status == OrderStatus.DISPUTED:
             return False
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             return False
         # 旧实现在这里对「订单没填 payout_delay_* 且档位也没给时长」的名额直接
         # return False（当时的语义是"两边都没承诺 → 永不自动结算，需人工审核"）。
@@ -407,17 +410,20 @@ class OrderSettlementMixin:
         claim.settled_at = datetime.now(timezone.utc)
         await self._db.flush()
         await self._auto_complete_if_done(order)
+        from app.services.credit_service import get_credit_service
+        await get_credit_service(self._db).recalculate(claim.booster_id)
         return True
 
-    async def _auto_complete_if_done(self, order: Order) -> bool:
+    async def _auto_complete_if_done(self, order: Order, *, now: datetime | None = None) -> bool:
         """Auto-complete the order once every claim is settled and the quota
         is exhausted (or claiming was closed).
 
         Preserves the legacy service order_count increment on the transition
         into COMPLETED. Must be called with the order row locked.
         """
-        if order.status == OrderStatus.COMPLETED:
+        if order.status == OrderStatus.DISPUTED:
             return False
+        terminal = order.status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED)
 
         counts_result = await self._db.execute(
             select(OrderClaim.status, func.count(OrderClaim.id))
@@ -428,17 +434,56 @@ class OrderSettlementMixin:
             status_value: int(count or 0)
             for status_value, count in counts_result.all()
         }
-        total_claims = sum(counts.values())
-        if total_claims == 0:
+        now = now or datetime.now(timezone.utc)
+        expired = False
+        if order.deadline is not None:
+            deadline = order.deadline
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=timezone.utc)
+            expired = deadline <= now
+            if expired and not terminal:
+                order.claim_status = ClaimStatus.CLOSED
+        closed = expired or order.claim_status == ClaimStatus.CLOSED or order.is_archived
+        active = counts.get(ClaimLifecycleStatus.CLAIMED, 0) + counts.get(ClaimLifecycleStatus.DELIVERED, 0)
+        # Older assigned orders may predate claim rows; their payout is still owed.
+        if not counts and order.booster_id is not None:
+            active = 1
+        if closed and order.intake_escrow_checked_at is None:
+            price = _to_decimal(order.price)
+            settled = counts.get(ClaimLifecycleStatus.SETTLED, 0)
+            unused = max(order.max_claims - max(order.claimed_count, active + settled), 0)
+            retained = price * active
+            held = await self._publisher_escrow_held(order)
+            if held < _ZERO:
+                logger.warning("Negative escrow ledger requires manual reconciliation for order %s", order.id)
+                return False
+            if terminal and held > _ZERO:
+                consistent_terminal = counts and not active and (
+                    (order.status == OrderStatus.COMPLETED and settled > 0)
+                    or (order.status == OrderStatus.CANCELLED and settled == 0)
+                )
+                if not consistent_terminal:
+                    logger.warning("Manual escrow reconciliation required for closed order %s", order.id)
+                    return False
+            if held > _ZERO and held != retained:
+                # Only transfer a proven whole-slot surplus. Old or contradictory
+                # assignments stay available for manual ledger reconciliation.
+                matched_slots = order.claimed_count == active + settled
+                legacy_assignment = not counts and order.booster_id is not None
+                if not matched_slots or legacy_assignment or held != retained + price * unused:
+                    logger.warning("Manual escrow reconciliation required for closed order %s", order.id)
+                    return False
+                await self.release_escrow(order, requested=price * unused, reason="抢单截止，退回未接名额托管")
+            order.intake_escrow_checked_at = now
+        if terminal or active:
             return False
-        if counts.get(ClaimLifecycleStatus.CLAIMED, 0) or counts.get(
-            ClaimLifecycleStatus.DELIVERED, 0
-        ):
-            return False
-
-        if order.claimed_count >= order.max_claims or order.claim_status == ClaimStatus.CLOSED:
+        if closed or order.claimed_count >= order.max_claims:
+            if not counts.get(ClaimLifecycleStatus.SETTLED, 0):
+                order.status = OrderStatus.CANCELLED
+                order.cancelled_at = order.cancelled_at or now
+                return True
             order.status = OrderStatus.COMPLETED
-            order.completed_at = datetime.now(timezone.utc)
+            order.completed_at = now
             # 邀请返利：被邀请人的第一张完成订单给邀请人发券（幂等）
             from app.services import marketing_service
 
@@ -505,7 +550,7 @@ class OrderSettlementMixin:
         return held
 
     async def release_escrow(
-        self, order: Order, requested: Decimal, reason: str
+        self, order: Order, requested: Decimal | None, reason: str
     ) -> Decimal:
         """把发布人托管中未接单名额的资金解冻回可用余额。
 
@@ -513,7 +558,7 @@ class OrderSettlementMixin:
         保留到各自结算。返回实际解冻金额。
         """
         held = await self._publisher_escrow_held(order)
-        actual = min(_to_decimal(requested), held)
+        actual = held if requested is None else min(_to_decimal(requested), held)
         if actual <= _ZERO:
             return _ZERO
         # 用过优惠券的订单：先按比例收回平台补贴，剩下的才退回老板可用余额
@@ -541,8 +586,7 @@ class OrderSettlementMixin:
 
     async def release_all_escrow(self, order: Order, reason: str) -> Decimal:
         """释放发布人在本订单当前持有的全部托管（取消/删除/退款场景）。"""
-        held = await self._publisher_escrow_held(order)
-        return await self.release_escrow(order, requested=held, reason=reason)
+        return await self.release_escrow(order, requested=None, reason=reason)
 
     async def pause_order_settlement(self, order: Order) -> None:
         """暂停该单进行中名额的到账倒计时（取消协商挂起/订单争议期间）。
@@ -675,10 +719,10 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="交付记录不存在",
             )
-        if await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="该名额有待处理的取消协商，请先由对方同意或拒绝",
+                detail="该名额有待处理的取消协商或平台争议",
             )
         if claim.status != ClaimLifecycleStatus.DELIVERED:
             raise HTTPException(
@@ -859,6 +903,7 @@ class OrderSettlementMixin:
             .where(
                 OrderClaim.order_id == order.id,
                 OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
+                OrderClaim.dispute_pending.is_(False),
             )
             .order_by(OrderClaim.id.asc())
             .with_for_update()

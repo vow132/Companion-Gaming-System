@@ -58,7 +58,7 @@ export const adminCatalogApi = {
   },
   updateBooster: (userId, payload) => api.put(`/admin/boosters/${userId}`, payload).then((r) => r.data),
   applications: (status) => api.get('/admin/users/applications', { params: clean({ status }) }).then((r) => r.data),
-  // payload: { approve: boolean, review_note?: string, booster_quota?: number }
+  // 入驻审核按申请版本校验。
   reviewApplication: (userId, payload) => api.put(`/admin/users/${userId}/review`, payload).then((r) => r.data),
 }
 

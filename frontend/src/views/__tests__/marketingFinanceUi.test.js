@@ -38,10 +38,10 @@ describe('营销 / 分成 / 财务报表页面', () => {
   }
 
   it('结算页和发单页都按「实付 = 托管总额 - 优惠」校验余额并提交 coupon_id', () => {
-    expect(src.BossCheckoutView).toMatch(/<CouponPicker v-model="coupon" scope="PRODUCT" :total="total" \/>/)
+    expect(src.BossCheckoutView).toMatch(/<CouponPicker :key="couponRevision" v-model="coupon" scope="PRODUCT" :total="total" @ready="couponReady = \$event" \/>/)
     expect(src.BossCheckoutView).toMatch(/shortfall = computed\(\(\) => Math\.max\(0, Math\.round\(\(payable\.value - balance\.value\)/)
     expect(src.BossCheckoutView).toMatch(/coupon_id: coupon\.value\?\.id \|\| undefined/)
-    expect(src.OrderCreate).toMatch(/<CouponPicker v-model="coupon" scope="CUSTOM" :total="escrowTotal" \/>/)
+    expect(src.OrderCreate).toMatch(/<CouponPicker [^>]*scope="CUSTOM" [^>]*@ready="couponReady = \$event"/)
     expect(src.OrderCreate).toMatch(/Math\.round\(\(payableTotal\.value - walletBalance\.value\) \* 100\)/)
     expect(src.OrderCreate).toMatch(/payload\.coupon_id = coupon\.value\.id/)
   })

@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from typing import AsyncGenerator
 
 import pytest
@@ -27,7 +28,10 @@ settings.RATE_LIMIT_ENABLED = False
 
 # Build test DB URL: replace database name with test variant
 _prod_url = settings.DB_URL
-_test_url = _prod_url.rsplit("/", 1)[0] + "/game_boosting_test"
+_test_name = os.getenv("GBP_TEST_DATABASE", "game_boosting_test")
+if not re.fullmatch(r"game_boosting_test(?:_[a-z0-9_]{1,40})?", _test_name) or make_url(_prod_url).database == _test_name:
+    raise ValueError("Test database must be a dedicated game_boosting_test schema")
+_test_url = _prod_url.rsplit("/", 1)[0] + "/" + _test_name
 _parsed_url = make_url(_prod_url)
 _app_db_user = _parsed_url.username
 _admin_url = _parsed_url.set(
@@ -73,9 +77,9 @@ async def setup_database():
     admin_engine = create_async_engine(_admin_url, echo=False, poolclass=NullPool)
     try:
         async with admin_engine.begin() as conn:
-            await conn.execute(text("CREATE DATABASE IF NOT EXISTS game_boosting_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"))
+            await conn.execute(text(f"CREATE DATABASE IF NOT EXISTS `{_test_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"))
             if _app_db_user:
-                await conn.execute(text(f"GRANT ALL PRIVILEGES ON game_boosting_test.* TO '{_app_db_user}'@'%'"))
+                await conn.execute(text(f"GRANT ALL PRIVILEGES ON `{_test_name}`.* TO '{_app_db_user}'@'%'"))
                 await conn.execute(text("FLUSH PRIVILEGES"))
     except OperationalError:
         pass  # root unreachable - rely on the app user's existing grants

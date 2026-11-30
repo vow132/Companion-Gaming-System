@@ -32,6 +32,8 @@ export const TRANSACTION_TYPE_META = {
   DEPOSIT_HOLD: { label: '赔偿金冻结', direction: 'out' },
   DEPOSIT_RELEASE: { label: '赔偿金解冻', direction: 'in' },
   COMPENSATION_DEDUCT: { label: '炸单赔偿', direction: 'out' },
+  ADMIN_DEPOSIT_IN: { label: '管理员增加保证金', direction: 'in' },
+  ADMIN_DEPOSIT_OUT: { label: '管理员扣减保证金', direction: 'out' },
   DEPOSIT_TRANSFER_IN: { label: '转入保证金', direction: 'out' },
   DEPOSIT_TRANSFER_OUT: { label: '保证金转回', direction: 'in' },
   CANCEL_COMPENSATION_IN: { label: '取消赔偿入账', direction: 'in' },

@@ -5,12 +5,14 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from app.schemas.order import UserBrief
+from app.schemas.product import BoosterReviewItem
 from app.schemas.serializers import serialize_datetime_utc
 
 
 class ReviewCreate(BaseModel):
     """Schema for creating a review."""
 
+    target_id: int | None = Field(default=None, gt=0)
     rating: int = Field(..., ge=1, le=5, description="评分 (1-5)")
     content: str | None = Field(default=None, max_length=1000, description="评价内容")
 
@@ -18,6 +20,7 @@ class ReviewCreate(BaseModel):
 class ReviewUpdate(BaseModel):
     """Schema for updating a review."""
 
+    target_id: int | None = Field(default=None, gt=0)
     rating: int | None = Field(default=None, ge=1, le=5, description="评分 (1-5)")
     content: str | None = Field(default=None, max_length=1000, description="评价内容")
 
@@ -46,5 +49,11 @@ class ReviewListResponse(BaseModel):
     """List of reviews with average rating."""
 
     items: list[ReviewResponse]
+    total: int
+    average_rating: float | None = None
+
+
+class PublicReviewList(BaseModel):
+    items: list[BoosterReviewItem]
     total: int
     average_rating: float | None = None

@@ -12,7 +12,11 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const link = event.notification.data?.link || '/'
   event.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-    const target = new URL(link, self.location.origin).href
+    let target = new URL('/notifications', self.location.origin).href
+    try {
+      const url = new URL(link, self.location.origin)
+      if (url.origin === self.location.origin) target = url.href
+    } catch { /* 旧通知含有失效链接时打开消息中心。 */ }
     const existing = list.find((client) => client.url === target)
     if (existing) return existing.focus()
     return clients.openWindow(target)

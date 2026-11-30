@@ -176,8 +176,8 @@ describe('发单权限 UI 契约', () => {
 
     expect(routerSource).toMatch(/meta: \{ title: '发布订单', requiresAuth: true, requiresPublishPermission: true(, bossShell: '[^']+')? \}/)
 
-    // 冷加载分支必须把 requiresPublishPermission 放进阻塞等待名单
-    expect(routerSource).toMatch(/to\.meta\.adminOnly \|\| to\.meta\.guest \|\| to\.meta\.requiresPublishPermission/)
+    // 首次加载所有私有页面均等待身份确定，发布页同样覆盖。
+    expect(routerSource).toMatch(/to\.meta\.requiresAuth \|\| to\.meta\.guest/)
     // 冷加载分支拉过 /auth/me 后记录复用标记，避免同一导航重复请求
     expect(routerSource).toMatch(/userRefreshedForNavigation/)
     const guard = slice(routerSource, 'if (to.meta.requiresPublishPermission) {', 'if (to.meta.guest && authStore.isAuthenticated)')

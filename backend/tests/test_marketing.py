@@ -4,7 +4,9 @@
 取消 / 关闭名额按比例收回补贴，补贴永远不进老板可用余额。
 """
 
+import asyncio
 from decimal import Decimal
+from uuid import uuid4
 
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -52,6 +54,45 @@ async def _publish(client, boss, *, price="100.00", coupon_id=None, max_claims=1
     if coupon_id is not None:
         body["coupon_id"] = coupon_id
     return await client.post("/orders/create", json=body, headers=auth_header(boss))
+
+
+async def test_custom_checkout_confirms_coupon_and_replays_once(client, admin_user, registered_user, booster_user, db_session):
+    await _fund(client, admin_user, registered_user, amount=100)
+    template = await _template(client, admin_user, discount_amount="2", min_order_amount="5", scope="CUSTOM")
+    coupon = await _claim(client, registered_user, template["id"])
+    headers = auth_header(registered_user)
+    form = {
+        "game_name": "验收", "price": "10.01", "max_claims": 3, "coupon_id": coupon["id"],
+        "title": f"指定{booster_user['user']['username']}", "designated_booster_id": None,
+        "checkout": {"intent_id": str(uuid4()), "unit_price": "10.01", "payable": "30.03"},
+    }
+    stale = await client.post("/orders/create", headers=headers, json=form)
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"]["code"] == "quote_changed"
+    assert Decimal(stale.json()["detail"]["payable"]) == Decimal("28.03")
+    assert await _wallet(db_session, registered_user) == (Decimal("100.00"), Decimal("0.00"))
+
+    form["checkout"]["payable"] = "28.03"
+    first, retry = await asyncio.gather(*(client.post("/orders/create", headers=headers, json=form) for _ in range(2)))
+    assert first.status_code == retry.status_code == 201, (first.text, retry.text)
+    assert first.json()["id"] == retry.json()["id"]
+    assert first.json()["max_claims"] == 3 and first.json()["designated_booster_id"] is None
+    assert await _wallet(db_session, registered_user) == (Decimal("71.97"), Decimal("30.03"))
+    conflict = await client.post("/orders/create", headers=headers, json={**form, "title": "另一份订单"})
+    assert conflict.status_code == 409 and conflict.json()["detail"]["order_id"] == first.json()["id"]
+
+
+async def test_admin_custom_checkout_confirms_zero_payable_at_one_cent(client, admin_user):
+    headers = auth_header(admin_user)
+    form = {"game_name": "验收", "price": "0.01",
+            "checkout": {"intent_id": str(uuid4()), "unit_price": "0.01", "payable": "0.01"}}
+    stale = await client.post("/orders/create", headers=headers, json=form)
+    assert stale.status_code == 409 and Decimal(stale.json()["detail"]["payable"]) == 0
+    form["checkout"]["payable"] = "0.00"
+    first = await client.post("/orders/create", headers=headers, json=form)
+    replay = await client.post("/orders/create", headers=headers, json=form)
+    assert first.status_code == replay.status_code == 201, (first.text, replay.text)
+    assert first.json()["id"] == replay.json()["id"]
 
 
 async def _settle_one(client, boss, booster, order_id):
@@ -279,3 +320,22 @@ async def test_after_sale_cannot_refund_the_platform_subsidy(
         headers=auth_header(registered_user),
     )
     assert ok.status_code in (200, 201), ok.text
+
+async def test_three_coupon_slots_distribute_exact_cash_cents(
+    client, admin_user, registered_user, booster_user, db_session, make_captcha
+):
+    from tests.test_settlement_pause_dispute import _register_booster
+    template = await _template(client, admin_user, discount_amount="1", min_order_amount="10")
+    await _fund(client, admin_user, registered_user, 30)
+    coupon = await _claim(client, registered_user, template["id"])
+    response = await _publish(client, registered_user, price="10", max_claims=3, coupon_id=coupon["id"])
+    assert response.status_code == 201, response.text
+    oid = response.json()["id"]
+    workers = [booster_user]
+    for n in (2, 3):
+        workers.append(await _register_booster(client, db_session, make_captcha, f"slot{n}@example.com", f"SlotUser{n}"))
+    for worker in workers:
+        await _settle_one(client, registered_user, worker, oid)
+    detail = await client.get(f"/orders/{oid}", headers=auth_header(registered_user))
+    caps = detail.json()["after_sale_max_amount_by_booster"]
+    assert [Decimal(caps[str(w["user"]["id"])]) for w in workers] == [Decimal("9.67"), Decimal("9.67"), Decimal("9.66")]

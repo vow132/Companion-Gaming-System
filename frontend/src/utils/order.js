@@ -109,22 +109,21 @@ import { formatDueCountdown, serverNow } from '@/utils/display'
 
 export function getClaimSettlementMeta(claim, now = serverNow()) {
   const status = claim?.status
-  if (status === 'DELIVERED' && !claim?.approved_at) {
-    // 协商/争议处理中（settlement_paused）：结算倒计时被服务端暂停，
-    // 不再显示倒计时或「待发布人审核」，明示已暂停，避免用户以为系统卡住。
-    if (claim?.settlement_paused) {
-      return {
-        key: 'SETTLEMENT_PAUSED',
-        label: '协商/争议处理中，倒计时已暂停',
-        tagClass: 'tag !bg-warning-soft !text-warning',
-        isPendingReview: false,
-        isPendingSettlement: false,
-        countdown: null,
-      }
+  if (claim?.dispute_pending) {
+    return { key: 'DISPUTED', label: '平台介入中', tagClass: 'tag !bg-warning-soft !text-warning',
+      isPendingReview: false, isPendingSettlement: false, countdown: null }
+  }
+  if (status === 'DELIVERED' && claim?.settlement_paused) {
+    return {
+      key: 'SETTLEMENT_PAUSED',
+      label: '协商/争议处理中，倒计时已暂停',
+      tagClass: 'tag !bg-warning-soft !text-warning',
+      isPendingReview: false,
+      isPendingSettlement: false,
+      countdown: null,
     }
-    // 已有固定结算时间的名额（AFTER_DELIVERY 快照）改显示「到账倒计时」，
-    // 替换单纯的「待发布人审核」；AFTER_APPROVAL 尚未审核时到账时间未定，
-    // 此时结算时间只在审核通过那一刻才生成，仍然显示等待审核。
+  }
+  if (status === 'DELIVERED' && !claim?.approved_at) {
     const countdown = formatDueCountdown(claim?.settlement_due_at, now)
     return {
       key: 'PENDING_REVIEW',

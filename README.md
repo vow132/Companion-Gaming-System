@@ -10,7 +10,7 @@
 | 打手 | 大厅抢单、多人单名额、订单聊天、交付、保证金、钱包和提现 |
 | 管理员 | 商品与用户管理、服务费和分成、财务报表、提现回执、存储、备份和审计 |
 
-后端采用 Python 3.12、FastAPI、异步 SQLAlchemy 和 Alembic。前端采用 Vue 3、Pinia 和 Vite。生产栈使用 MySQL 8.4、Redis 和 Nginx。文件支持本地卷与腾讯云 COS。AI 需求分析、邮件验证码、Web Push 和支付网关按需配置。
+后端采用 Python 3.13、FastAPI、异步 SQLAlchemy 和 Alembic。前端采用 Vue 3、Pinia 和 Vite。生产栈使用 MySQL 8.4、Redis 和 Nginx。文件支持本地卷与腾讯云 COS。AI 需求分析、邮件验证码、Web Push 和支付网关按需配置。
 
 ## 从源码启动
 
@@ -43,16 +43,18 @@ docker compose ps
 
 ```bash
 # 在维护容器中验证最近一次成功的 COS 备份
-docker compose run --rm --no-deps --entrypoint python restore-drill -m scripts.verify_backup_restore
+docker compose run --rm restore-drill python -m scripts.verify_backup_restore
 # 启用 Prometheus（宿主机回环端口默认 9090）
 docker compose --profile monitoring up -d prometheus
 ```
+
+部署会建立只读备份核对账号与独立的 MySQL 演练实例。演练库仅使用容器间共享的 Unix 套接字，每次导入单独的临时库。任务失败计入错误指标，最近通过时间由 `backup_restore_last_success_timestamp_seconds` 暴露。
 
 完整的审查对应关系及旧钱包、提现批次、备份的处理方式见[审查修复与升级说明](docs/AUDIT.md)。
 
 ## 开发与测试
 
-前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。开发环境支持 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`，Vite 默认监听 3000 端口。调试模式下可经 Vite 代理访问 `/api/v1/docs`。
+前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。开发环境支持 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build`，宿主机通过回环地址访问 Vite（3000）和开发数据库（3306）。调试模式下可经 Vite 代理访问 `/api/v1/docs`。
 
 后端在 `backend/` 安装 `requirements-dev.txt`。给测试进程设置 `DB_URL` 和 `SECRET_KEY`，使用独立的 MySQL 实例。pytest 会创建、重置并清理 `game_boosting_test`，需要该库的建表及数据写入权限。Redis 集成测试另外设置 `TEST_REDIS_URL` 指向专用测试库。
 

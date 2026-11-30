@@ -1,7 +1,7 @@
 """已取消订单也可申请售后（老板 2026-10-22 需求）。
 
 覆盖：取消单发起成功、未接单的取消单拒绝、进行中订单仍拒绝、
-管理员裁定通过后按「可用余额 → 保证金」扣款划给发布者。
+已退本金保护，零元售后可正常结案。
 """
 
 from decimal import Decimal
@@ -63,13 +63,13 @@ async def test_cancelled_order_with_booster_can_apply(
 
     response = await client.post(
         f"/orders/{order['id']}/after-sales",
-        json={"reason": "订单取消但前期工作未完成，要求补偿", "amount": "30.00", "images": []},
+        json={"reason": "订单取消前有服务体验问题", "amount": "0.00", "images": []},
         headers=auth_header(registered_user),
     )
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["status"] == "PENDING"
-    assert Decimal(str(body["amount"])) == Decimal("30.00")
+    assert Decimal(str(body["amount"])) == 0
 
 
 async def test_cancelled_order_without_booster_rejected(
@@ -102,7 +102,7 @@ async def test_in_progress_order_still_rejected(
     assert "已完成或已取消" in response.json()["detail"]
 
 
-async def test_cancelled_order_after_sale_approval_transfers_funds(
+async def test_cancelled_order_refunded_principal_cannot_be_paid_twice(
     client: AsyncClient,
     admin_user: dict,
     registered_user: dict,
@@ -122,28 +122,17 @@ async def test_cancelled_order_after_sale_approval_transfers_funds(
         json={"reason": "取消单售后扣款验证", "amount": "30.00", "images": []},
         headers=auth_header(registered_user),
     )
-    assert created.status_code == 201, created.text
-    after_sale_id = created.json()["id"]
-
-    # 打手账上先有钱，才能扣款
-    await _fund_wallet(client, admin_user, booster_user["user"]["id"], "50.00")
-
-    reviewed = await client.post(
-        f"/admin/after-sales/{after_sale_id}/review",
-        json={"action": "approve"},
-        headers=auth_header(admin_user),
+    assert created.status_code == 400, created.text
+    assert "实付" in created.json()["detail"]
+    attention = await client.post(
+        f"/orders/{order['id']}/after-sales",
+        json={"reason": "希望核对取消服务的经过", "amount": "0.00"},
+        headers=auth_header(registered_user),
     )
+    assert attention.status_code == 201, attention.text
+    reviewed = await client.post(f"/admin/after-sales/{attention.json()['id']}/review",
+        json={"action": "approve"}, headers=auth_header(admin_user))
     assert reviewed.status_code == 200, reviewed.text
     assert reviewed.json()["status"] == "APPROVED"
-
-    rows = await db_session.execute(
-        select(OrderAfterSale).where(OrderAfterSale.id == after_sale_id)
-    )
-    assert rows.scalar_one().status == AfterSaleStatus.APPROVED
-
-    booster_wallet = (
-        await db_session.execute(
-            select(Wallet).where(Wallet.user_id == booster_user["user"]["id"])
-        )
-    ).scalar_one()
-    assert Decimal(str(booster_wallet.available_balance)) == Decimal("20.00")
+    wallet = await db_session.scalar(select(Wallet).where(Wallet.user_id == registered_user["user"]["id"]))
+    assert wallet.available_balance == Decimal("200.00")

@@ -12,6 +12,7 @@ from app.schemas.serializers import serialize_datetime_utc
 
 
 class BoosterApplicationResponse(BaseModel):
+    version: int = 0
     user_id: int
     username: str
     email: str
@@ -35,8 +36,9 @@ class BoosterApplicationResponse(BaseModel):
 
 
 class BoosterApplicationReviewRequest(BaseModel):
+    version: int | None = Field(default=None, ge=0)
     approve: bool = Field(description="Approve or reject this application.")
-    booster_quota: int = Field(default=1, ge=0, le=50)
+    model_config = ConfigDict(extra="forbid")
     review_note: str | None = Field(default=None, max_length=500)
 
 

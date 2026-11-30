@@ -8,6 +8,8 @@
 - 没有查询地址的网关，补单返回 UNSUPPORTED 且不动订单状态。
 """
 
+import asyncio
+
 from httpx import AsyncClient
 
 from tests.conftest import auth_header
@@ -172,3 +174,75 @@ async def test_sync_reports_unsupported_without_query_url(
     body = resp.json()
     assert body["result"] == "UNSUPPORTED"
     assert body["order"]["status"] == "PENDING"
+
+
+async def test_inflight_recharge_pins_gateway_credentials(client, admin_user, registered_user):
+    headers = auth_header(admin_user)
+    await client.put("/admin/payment/settings", json={"enabled": True, "min_amount": 1}, headers=headers)
+    gateway = await _create(client, admin_user)
+    created = await client.post("/wallet/recharge", json={"amount": 10, "payment_method": "alipay"},
+                                headers=auth_header(registered_user))
+    assert created.status_code == 201
+    original = _payload()
+    updated = await client.put(f"/admin/payment/gateways/{gateway['id']}",
+                               json={**original, "secret_key": "rotated-in-test"}, headers=headers)
+    assert updated.status_code == 409
+    assert "1 笔在途" in updated.json()["detail"]
+    changed_name = await client.put(f"/admin/payment/gateways/{gateway['id']}",
+                                    json={**original, "name": "新显示名"}, headers=headers)
+    assert changed_name.status_code == 200
+    legacy = await client.put("/admin/payment/settings", json={"enabled": True, "min_amount": 1,
+                              "epay_id": "new-merchant"}, headers=headers)
+    assert legacy.status_code == 409
+    audit = (await client.get("/admin/audit", headers=headers)).json()["items"]
+    entry = next(row for row in audit if row["method"] == "PUT" and "/gateways/" in row["path"])
+    assert "name" in entry["reason"] and "secret_key" not in entry["reason"]
+
+
+async def test_simultaneous_gateway_creation_and_switching(client, admin_user):
+    headers = auth_header(admin_user)
+    base = "/admin/payment/gateways"
+    created = await asyncio.gather(*(_create(client, admin_user, name=f"虚拟网关 {i}") for i in range(3)))
+    assert sum(row["is_active"] for row in created) == 1
+    replies = await asyncio.gather(*(client.post(f"{base}/{row['id']}/activate", headers=headers) for row in created))
+    assert [reply.status_code for reply in replies] == [200, 200, 200]
+    report = (await client.get("/admin/payment/settings", headers=headers)).json()
+    active = [row for row in report["gateways"] if row["is_active"]]
+    assert len(active) == 1 and report["active_gateway_id"] == active[0]["id"]
+    other = next(row for row in created if row["id"] != active[0]["id"])
+    target = f"{base}/{other['id']}"
+    activate, disable = await asyncio.gather(
+        client.post(target + "/activate", headers=headers),
+        client.put(target, headers=headers, json=_payload(name=other["name"], enabled=False)),
+    )
+    assert sorted([activate.status_code, disable.status_code]) == [200, 400]
+    report = (await client.get("/admin/payment/settings", headers=headers)).json()
+    active = [row for row in report["gateways"] if row["is_active"]]
+    assert len(active) == 1 and active[0]["enabled"]
+
+
+async def test_legacy_conflicting_gateways_require_explicit_selection(client, admin_user, registered_user, db_session):
+    from sqlalchemy import update
+
+    from app.models.payment_gateway import PaymentGateway
+
+    admin = auth_header(admin_user)
+    user = auth_header(registered_user)
+    settings = "/admin/payment/settings"
+    await client.put(settings, headers=admin, json={"enabled": True, "min_amount": 1})
+    first = await _create(client, admin_user)
+    second = await _create(client, admin_user, name="备用商户")
+    await db_session.execute(update(PaymentGateway).where(PaymentGateway.id == second["id"]).values(is_active=True))
+    await db_session.commit()
+
+    assert not (await client.get("/wallet/recharge/config", headers=user)).json()["enabled"]
+    blocked = await client.post("/wallet/recharge", headers=user, json={"amount": 10, "payment_method": "alipay"})
+    assert blocked.status_code == 400
+    assert (await client.get(settings, headers=admin)).json()["active_gateway_id"] is None
+    legacy = await client.put(settings, headers=admin, json={"enabled": True, "min_amount": 1, "epay_id": "new"})
+    assert legacy.status_code == 409
+    choice = await client.post(f"/admin/payment/gateways/{first['id']}/activate", headers=admin)
+    assert choice.status_code == 200
+    assert (await client.get("/wallet/recharge/config", headers=user)).json()["enabled"]
+    report = (await client.get(settings, headers=admin)).json()
+    assert [gateway["id"] for gateway in report["gateways"] if gateway["is_active"]] == [first["id"]]

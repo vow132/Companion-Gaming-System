@@ -6,13 +6,13 @@ POSIX 路径，例如 ``orders/abc.jpg``）。
 这张表不是「审计日志」，而是**可中断、可续传迁移的幂等账本**：
 
 - ``PENDING``：已扫描入账、尚未成功上传；
-- ``DONE``：该文件已上传到 COS 并通过 ``exists`` 校验。DONE 行一旦写入就
+- ``DONE``：该文件已上传到 COS 并通过 SHA-256 内容校验。DONE 行一旦写入就
   视为已迁移，重复执行迁移会跳过它，因此重跑是安全的；
 - ``FAILED``：最近一次上传失败，``error`` 保存中文原因、``attempts`` 记录
   已尝试次数；``attempts`` 达到上限后不再自动重试，避免坏文件无限重试。
 
-清理本地文件时只允许删除「台账为 DONE 且 COS 中仍能验证到对象」的文件，
-所以 DONE 行同时也是删除操作的唯一依据。应用按单 uvicorn 进程运行，
+清理本地文件时只允许删除「台账为 DONE 且当前目标及本地/COS 内容摘要一致」的文件，
+所以 DONE 行同时也是删除操作的唯一依据。迁移和清理共享上传卷任务锁，
 本表不承担跨进程锁的职责。
 """
 
@@ -58,6 +58,9 @@ class StorageMigration(Base):
     rel_path: Mapped[str] = mapped_column(String(500), nullable=False)
 
     # 迁移成功时记录的文件字节数；PENDING/FAILED 行为 NULL。
+    target_bucket: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    target_region: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     # PENDING / DONE / FAILED（应用层只写这三个值）。

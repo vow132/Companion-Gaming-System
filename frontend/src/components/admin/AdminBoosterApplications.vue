@@ -52,7 +52,7 @@ async function review(item, approve) {
     if (!note.trim()) return
   }
   try {
-    await adminCatalogApi.reviewApplication(item.user_id, { approve, review_note: note || undefined })
+    await adminCatalogApi.reviewApplication(item.user_id, { approve, version: item.version, review_note: note || undefined })
     flash('success', approve ? `已通过，${item.username} 现在是打手` : '已驳回')
     await Promise.all([loadApplications(), loadBoosters()])
   } catch (e) {

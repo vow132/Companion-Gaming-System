@@ -1,10 +1,11 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 import { useGamesStore } from '@/stores/games'
 import { useServicesStore } from '@/stores/services'
+import { completePurchase, serviceAmount, usePurchaseIntent } from '@/utils/purchaseIntent'
 import { formatPrice } from '@/utils/display'
 import {
   buildGameSurfaceStyle,
@@ -32,7 +33,6 @@ const orderForm = ref({
   current_rank: '',
   target_rank: '',
   server: '',
-  price: '',
   notes: '',
   game_account: '',
   game_password: '',
@@ -40,7 +40,11 @@ const orderForm = ref({
 
 const loading = computed(() => servicesStore.loading)
 const submitting = computed(() => servicesStore.submitting)
-const service = computed(() => servicesStore.currentService)
+const service = computed(() => Number(servicesStore.currentService?.id) === Number(props.id) ? servicesStore.currentService : null)
+const payable = computed(() => serviceAmount(service.value?.price_per_hour, orderForm.value.estimated_hours, service.value?.price_unit))
+const validHours = computed(() => service.value?.price_unit === 'ORDER' || (
+  Number(orderForm.value.estimated_hours) >= 1 && Number(orderForm.value.estimated_hours) <= 1000 && Number.isInteger(Number(orderForm.value.estimated_hours) * 2)
+))
 const game = computed(() => {
   if (!service.value?.game_id) {
     return null
@@ -83,30 +87,32 @@ async function handleSaveEdit() {
 }
 
 async function handleOrder() {
+  if (!service.value || submitting.value || !validHours.value) return
   submitError.value = ''
   submitMessage.value = ''
 
   const payload = {
     ...orderForm.value,
-    estimated_hours: Number(orderForm.value.estimated_hours || 1),
-    price: orderForm.value.price ? Number(orderForm.value.price) : undefined,
+    estimated_hours: service.value.price_unit === 'ORDER' ? undefined : Number(orderForm.value.estimated_hours),
+    checkout: usePurchaseIntent(authStore.user.id, 'service', props.id, service.value.price_per_hour, payable.value),
   }
 
   const result = await servicesStore.orderFromService(props.id, payload)
+  if (!activePage) return
   if (!result.success) {
     submitError.value = result.error
-    return
+    if (result.detail?.code === 'quote_changed') await servicesStore.fetchService(props.id)
+    if (result.detail?.code !== 'checkout_changed' || !result.detail.order_id) return
   }
-
-  submitMessage.value = '订单已创建，正在跳转到订单详情。'
-  window.setTimeout(() => {
-    router.push({ name: 'order-detail', params: { id: result.data.id } })
-  }, 900)
+  completePurchase(authStore.user.id, 'service', props.id)
+  router.push({ name: 'order-detail', params: { id: result.data?.id || result.detail.order_id } })
 }
 
+let activePage = true
+onBeforeUnmount(() => { activePage = false })
 onMounted(async () => {
-  await gamesStore.ensureCatalog()
-  const result = await servicesStore.fetchService(props.id)
+  const [, result] = await Promise.all([gamesStore.ensureCatalog(), servicesStore.fetchService(props.id)])
+  if (!activePage) return
   if (result.success && result.data?.game_id && !gamesStore.getGameById(result.data.game_id)) {
     await gamesStore.fetchGame(result.data.game_id)
   }
@@ -152,7 +158,7 @@ onMounted(async () => {
 
           <div class="grid gap-4 sm:grid-cols-3">
             <article class="stat-card">
-              <p class="text-[13px] text-ink-2">每小时价格</p>
+              <p class="text-[13px] text-ink-2">{{ service.price_unit === 'ORDER' ? '每单价格' : '每小时价格' }}</p>
               <p class="stat-value mt-1.5 text-price">{{ formatPrice(service.price_per_hour) }}</p>
             </article>
             <article class="stat-card">
@@ -241,7 +247,7 @@ onMounted(async () => {
                   </select>
                 </div>
                 <div>
-                  <label class="label">每小时价格</label>
+                  <label class="label">{{ service.price_unit === 'ORDER' ? '每单价格' : '每小时价格' }}</label>
                   <input v-model="editForm.price_per_hour" type="number" min="1" step="0.01" class="input" />
                 </div>
                 <div>
@@ -292,13 +298,13 @@ onMounted(async () => {
               </div>
 
               <div class="grid gap-4 sm:grid-cols-2">
-                <div>
+                <div v-if="service.price_unit !== 'ORDER'">
                   <label class="label" for="service-order-hours">预估时长</label>
                   <input id="service-order-hours" v-model="orderForm.estimated_hours" type="number" min="1" step="0.5" class="input" />
                 </div>
                 <div>
-                  <label class="label" for="service-order-price">确认价格（可选）</label>
-                  <input id="service-order-price" v-model="orderForm.price" type="number" min="1" step="0.01" class="input" placeholder="留空则按时长计算" />
+                  <p class="label">确认支付金额</p>
+                  <p class="font-semibold">{{ formatPrice(payable) }}</p>
                 </div>
               </div>
 
@@ -324,7 +330,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <button class="btn-primary mt-6" :disabled="submitting" @click="handleOrder">
+            <button class="btn-primary mt-6" :disabled="submitting || !validHours" @click="handleOrder">
               {{ submitting ? '正在创建订单...' : '确认从服务卡片下单' }}
             </button>
           </template>

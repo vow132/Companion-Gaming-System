@@ -27,6 +27,7 @@ vi.mock('@/router', () => ({
 }))
 
 import api from '../api'
+import { clearPrivateSession } from '../privateSession'
 import { beginSessionRotation, resetSessionRotation } from '@/utils/sessionRotation'
 
 function unauthorized(config) {
@@ -103,6 +104,22 @@ describe('api interceptor: 改密码期间的 401 不能把自己踢下线', () 
     expect(refreshCalls).toBe(0)
     expect(storeState.logout).not.toHaveBeenCalled()
   }, 10000)
+
+  it('切换账号以后收到的旧钱包 200 响应不会交给新账号', async () => {
+    let release
+    let started
+    const sent = new Promise((resolve) => { started = resolve })
+    api.defaults.adapter = (config) => new Promise((resolve) => {
+      release = () => resolve(ok(config, { available_balance: '100.00' }))
+      started()
+    })
+    const result = api.get('/wallet')
+    await sent
+    clearPrivateSession()
+    release()
+    await expect(result).rejects.toMatchObject({ stale: true })
+    expect(storeState.logout).not.toHaveBeenCalled()
+  })
 
   it('旧会话刷新过程中切换账号，旧错误不能清掉新会话或重放请求', async () => {
     api.defaults.adapter = async (config) => { throw unauthorized(config) }

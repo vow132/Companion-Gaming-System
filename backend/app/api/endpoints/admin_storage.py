@@ -240,7 +240,23 @@ async def update_storage_settings(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> StorageSettingsResponse:
-    setting = await _load_site_setting(db)
+    lock = storage_job.try_lock()
+    if lock is None:
+        raise HTTPException(409, "请等待迁移或本地清理结束后再修改存储配置")
+    try:
+        result = await _save_storage_settings(payload, db, current_admin)
+        # Another worker may start a migration immediately after the lock is
+        # released. Publish the new configuration first.
+        await db.commit()
+        storage_service.invalidate_storage_config_cache()
+        return result
+    finally:
+        lock.close()
+
+
+async def _save_storage_settings(payload, db, current_admin) -> StorageSettingsResponse:
+    await _load_site_setting(db)
+    setting = await db.scalar(select(SiteSetting).where(SiteSetting.id == 1).with_for_update().execution_options(populate_existing=True))
 
     # 密钥：None/空串/__KEEP__/掩码 = 保持已存密文（前端保存其他字段不必重输）
     secret_id_plain, secret_id_cipher = _effective_credential(
@@ -255,6 +271,29 @@ async def update_storage_settings(
     if settings.BACKUP_COS_BUCKET and bucket == settings.BACKUP_COS_BUCKET:
         raise HTTPException(400, "媒体桶不能使用数据库备份桶")
     region = payload.cos_region if "cos_region" in fields_set else setting.cos_region
+    if setting.cos_bucket and setting.cos_region and (bucket, region) != (setting.cos_bucket, setting.cos_region):
+        old = await storage_service.get_cos_config(db)
+        if not (old and bucket and region and secret_id_plain and secret_key_plain):
+            raise HTTPException(409, "切换媒体桶前需保留原桶读取权限并配置目标桶")
+        if setting.storage_mode == "COS":
+            raise HTTPException(409, "请先保留原桶配置并切换为本地写入，复制历史媒体后再更换目标桶")
+        candidate = storage_service.StorageConfig(mode="COS", bucket=bucket, region=region,
+            secret_id=secret_id_plain, secret_key=secret_key_plain)
+        try:
+            await storage_service.verify_media_bucket_copy(old, candidate)
+            rows = (await db.scalars(select(StorageMigration).where(
+                StorageMigration.status.in_((STATUS_DONE, STORAGE_STATUS_PURGED))
+            ).order_by(StorageMigration.id).with_for_update())).all()
+            for row in rows:
+                digest = row.sha256 or await storage_service.content_sha256(row.rel_path, old)
+                if not digest or await storage_service.content_sha256(row.rel_path, candidate) != digest:
+                    raise storage_service.StorageError(f"目标桶缺少相同内容：{row.rel_path}")
+                row.sha256, row.target_bucket, row.target_region = digest, bucket, region
+        except storage_service.StorageError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("Media bucket change refused", exc_info=True)
+            raise HTTPException(409, "历史对象未全部通过目标桶校验，请复制并核实读取权限后重试") from exc
     cdn_domain = (
         payload.cos_cdn_domain
         if "cos_cdn_domain" in fields_set
@@ -282,6 +321,11 @@ async def update_storage_settings(
                 detail=f"无法切换到 COS：{message}",
             )
 
+    if audit := db.info.get("admin_audit"):
+        changes = {name for name, value in (("storage_mode", payload.storage_mode), ("cos_bucket", bucket),
+                   ("cos_region", region), ("cos_cdn_domain", cdn_domain), ("cos_secret_id", secret_id_cipher),
+                   ("cos_secret_key", secret_key_cipher)) if getattr(setting, name) != value}
+        audit.reason = "更新对象存储字段 " + ("、".join(sorted(changes)) or "无变更")
     setting.storage_mode = payload.storage_mode
     setting.cos_secret_id = secret_id_cipher
     setting.cos_secret_key = secret_key_cipher

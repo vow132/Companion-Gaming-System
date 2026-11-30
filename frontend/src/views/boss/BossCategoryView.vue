@@ -31,16 +31,40 @@ const categoryId = ref(route.query.category ? Number(route.query.category) : nul
 const q = ref(route.query.q || '')
 const sort = ref(route.query.sort || 'default')
 
+const listError = ref('')
+const categoryError = ref(false)
+const moreBusy = ref(false)
+let request = 0
+
+async function loadCategories() {
+  categoryError.value = false
+  try { categories.value = await bossApi.categories() }
+  catch { categoryError.value = true }
+}
+
 async function load(reset = true) {
-  if (reset) page.value = 1
+  if (!reset && (moreBusy.value || loading.value || page.value >= pages.value)) return
+  const seq = ++request
+  const next = reset ? 1 : page.value + 1
+  if (reset) {
+    products.value = []
+    total.value = 0
+    pages.value = 1
+  }
+  listError.value = ''
+  moreBusy.value = !reset
   loading.value = reset
   try {
-    const data = await bossApi.products({ category_id: categoryId.value, q: q.value.trim(), sort: sort.value, page: page.value, page_size: 18 })
+    const data = await bossApi.products({ category_id: categoryId.value, q: q.value.trim(), sort: sort.value, page: next, page_size: 18 })
+    if (seq !== request) return
+    page.value = next
     products.value = reset ? data.items : [...products.value, ...data.items]
     total.value = data.total
     pages.value = data.pages
+  } catch {
+    if (seq === request) listError.value = '列表加载失败'
   } finally {
-    loading.value = false
+    if (seq === request) { loading.value = false; moreBusy.value = false }
   }
 }
 
@@ -66,12 +90,11 @@ function submitSearch() {
 }
 
 function more() {
-  page.value += 1
   load(false)
 }
 
 onMounted(async () => {
-  categories.value = await bossApi.categories()
+  loadCategories()
   await load(true)
   if (route.query.focus === 'search') {
     await nextTick()
@@ -88,6 +111,8 @@ onMounted(async () => {
         <h1 class="bx-display mt-2 text-6xl">全部服务</h1>
       </header>
 
+      <p v-if="categoryError" role="status" class="my-3 text-sm bx-muted">分类加载失败 <button type="button" class="underline" @click="loadCategories">重试</button></p>
+      <p v-if="listError" role="alert" class="my-3 text-sm bx-muted">{{ listError }} <button type="button" class="underline" @click="load(!products.length)">重试</button></p>
       <form class="search mt-0 md:mt-8" role="search" @submit.prevent="submitSearch">
         <BxIcon name="search" :size="18" class="bx-faint" />
         <input ref="searchInput" v-model="q" type="search" class="min-w-0 flex-1 bg-transparent outline-none" placeholder="输入关键字 / 服务 / 项目" aria-label="搜索服务" />
@@ -134,10 +159,10 @@ onMounted(async () => {
               <ProductCard v-for="product in products" :key="product.id" :product="product" />
             </div>
             <div v-if="page < pages" class="mt-8 flex justify-center">
-              <button type="button" class="bx-btn bx-btn-ghost" @click="more">加载更多</button>
+              <button type="button" class="bx-btn bx-btn-ghost" :disabled="moreBusy" @click="more">加载更多</button>
             </div>
           </template>
-          <EmptyState v-else title="没有找到相关服务" hint="换个关键词，或看看其他分类" />
+          <EmptyState v-else-if="!listError" title="没有找到相关服务" hint="换个关键词，或看看其他分类" />
         </section>
       </div>
     </div>

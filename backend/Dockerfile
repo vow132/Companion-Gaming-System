@@ -1,9 +1,15 @@
 # =============================================================================
 # Backend Dockerfile - Game Boosting Platform
-# Base: python:3.12-slim (Debian)
+# Base: python:3.13-slim-trixie (Debian 13)
 # =============================================================================
 
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim-trixie AS python-base
+
+# Keep the installer used by both stages on the same verified PyPI wheel.
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
+    | python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes --upgrade -r /dev/stdin
+
+FROM python-base AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -21,7 +27,7 @@ RUN pip install --prefix=/install -r requirements.txt
 # =============================================================================
 # Production Stage
 # =============================================================================
-FROM python:3.12-slim AS production
+FROM python-base AS production
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -35,7 +41,7 @@ WORKDIR /app
 # caching_sha2_password）；补上 mysqldump / mysql 命令名。
 # 放在 COPY 代码之前，代码改动不会让这一层缓存失效。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends default-mysql-client gzip \
+    && apt-get install -y --no-install-recommends default-mysql-client gzip libzstd1 login.defs passwd \
     && ln -sf /usr/bin/mariadb-dump /usr/bin/mysqldump \
     && ln -sf /usr/bin/mariadb /usr/bin/mysql \
     && rm -rf /var/lib/apt/lists/*

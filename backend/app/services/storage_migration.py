@@ -14,6 +14,7 @@
 """
 
 import asyncio
+import hashlib
 import logging
 import mimetypes
 from dataclasses import asdict, dataclass
@@ -21,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import anyio
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 
 from app.core.config import settings
 from app.models.storage_migration import (
@@ -277,10 +278,9 @@ async def _migrate_one(session, rel_path: str, cos_config) -> None:
     await storage_service.save_bytes_for_config(
         data, rel_path, guess_content_type(rel_path), cos_config
     )
-    if not await storage_service.exists_for_config(rel_path, cos_config):
-        # 上传接口返回成功但对象不存在（常见于配置错桶/后缀路径错误），
-        # 不能标记 DONE，否则后续清理会把本地唯一副本删掉。
-        raise RuntimeError("上传后校验失败：COS 中找不到该对象")
+    digest = hashlib.sha256(data).hexdigest()
+    if await storage_service.content_sha256(rel_path, cos_config) != digest:
+        raise RuntimeError("上传后校验失败：COS 对象缺失或内容不匹配")
 
     row = (
         await session.execute(
@@ -288,6 +288,9 @@ async def _migrate_one(session, rel_path: str, cos_config) -> None:
         )
     ).scalar_one()
     row.status = STATUS_DONE
+    row.target_bucket = cos_config.bucket
+    row.target_region = cos_config.region
+    row.sha256 = digest
     row.size_bytes = len(data)
     row.migrated_at = _utc_now()
     row.error = None
@@ -309,6 +312,7 @@ async def run_migration(app_db_factory) -> None:
     migration_progress.running = True
     migration_progress.current_path = None
     migration_progress.paused = False
+    storage_service.invalidate_storage_config_cache()
 
     try:
         # 先解析一次 COS 配置并在本轮固定下来：迁移语义是把本地文件复制到
@@ -413,6 +417,7 @@ async def run_cleanup(app_db_factory) -> None:
     reset_cleanup_progress()
 
     try:
+        storage_service.invalidate_storage_config_cache()
         last_id = 0
         while True:
             async with app_db_factory() as session:
@@ -438,10 +443,10 @@ async def run_cleanup(app_db_factory) -> None:
                 # （AUTO_INCREMENT/加列），也让连接池被后台任务占用；同时
                 # commit 后不再碰 ORM 实例（expire_on_commit=True 的工厂会
                 # 因读取属性再发起一次查询）。
-                batch = [(row.id, row.rel_path) for row in rows]
+                batch = [(row.id, row.rel_path, row.target_bucket, row.target_region, row.sha256) for row in rows]
                 await session.commit()
 
-                for row_id, rel_path in batch:
+                for row_id, rel_path, bucket, region, stored_digest in batch:
                     storage_job.save("cleanup", asdict(cleanup_progress))
                     last_id = row_id
                     if not _local_path(rel_path).is_file():
@@ -453,12 +458,23 @@ async def run_cleanup(app_db_factory) -> None:
                         config = await storage_service.get_storage_config(session)
                         if config.mode != "COS":
                             raise storage_service.StorageError("存储已切回本地，停止清理")
-                        if not await storage_service.exists_for_config(rel_path, config):
-                            message = "COS 中找不到该对象，已保留本地文件"
-                            cleanup_progress.failed += 1
-                            cleanup_progress.last_error = message
-                            logger.warning("清理跳过 %s：%s", rel_path, message)
-                            continue
+                        if bucket is not None and (bucket, region) != (config.bucket, config.region):
+                            raise storage_service.StorageError("迁移目标已变更，请重新迁移后清理")
+                        local_digest = hashlib.sha256(await _read_local_bytes(rel_path)).hexdigest()
+                        remote_digest = await storage_service.content_sha256(rel_path, config)
+                        if remote_digest != local_digest or (stored_digest and stored_digest != local_digest):
+                            message = f"{rel_path} 内容不一致，已保留本地文件"
+                            if stored_digest == local_digest or (stored_digest is None and remote_digest is None):
+                                message += "；请继续迁移以补齐云端副本"
+                                await session.execute(update(StorageMigration).where(StorageMigration.id == row_id)
+                                                      .values(status=STATUS_PENDING, attempts=0, error=message))
+                                await session.commit()
+                            raise storage_service.StorageError(message)
+                        # Legacy DONE rows acquire their first verified destination before deletion.
+                        await session.execute(update(StorageMigration).where(StorageMigration.id == row_id).values(
+                            sha256=local_digest, target_bucket=config.bucket, target_region=config.region
+                        ))
+                        await session.commit()
                         await storage_service.delete_local(rel_path)
                         # 先删本地、再落 PURGED：若两步之间进程被杀，下一轮清理
                         # 看到文件已不存在会补记 PURGED，状态不会悬空。

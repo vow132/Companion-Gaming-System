@@ -6,10 +6,10 @@ Recalculates a booster's credit score, level, and badge tags.
 import logging
 import math
 
-from sqlalchemy import func, literal_column, select
+from sqlalchemy import case, exists, func, literal_column, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.order import Order, OrderStatus
+from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.review import Review
 from app.models.user import User, UserRole
 
@@ -82,24 +82,25 @@ class CreditService:
         if user is None or user.role not in (UserRole.BOOSTER, UserRole.ADMIN):
             return None
 
-        # Count orders by status
-        status_counts = await self._db.execute(
-            select(Order.status, func.count(Order.id))
-            .where(Order.booster_id == booster_id)
-            .group_by(Order.status)
-        )
-        counts: dict[str, int] = {}
-        for row in status_counts:
-            counts[row[0].value if hasattr(row[0], "value") else row[0]] = row[1]
-
-        total_completed = counts.get(OrderStatus.COMPLETED.value, 0)
-        total_disputed = counts.get(OrderStatus.DISPUTED.value, 0)
-        total_handled = (
-            total_completed
-            + total_disputed
-            + counts.get(OrderStatus.CANCELLED.value, 0)
-            + counts.get(OrderStatus.DELIVERED.value, 0)
-        )
+        # Use each worker's slot. Only orders predating all claim rows use the parent.
+        minutes = literal_column("MINUTE")
+        slots = select(
+            (OrderClaim.status == ClaimLifecycleStatus.SETTLED).label("done"),
+            (OrderClaim.dispute_pending | (Order.status == OrderStatus.DISPUTED)).label("disputed"),
+            (OrderClaim.status != ClaimLifecycleStatus.CLAIMED).label("handled"),
+            func.timestampdiff(minutes, Order.created_at, OrderClaim.created_at).label("response"),
+        ).join(Order, Order.id == OrderClaim.order_id).where(OrderClaim.booster_id == booster_id)
+        legacy = select(
+            Order.status == OrderStatus.COMPLETED, Order.status == OrderStatus.DISPUTED,
+            Order.status.in_((OrderStatus.COMPLETED, OrderStatus.DISPUTED, OrderStatus.DELIVERED, OrderStatus.CANCELLED)),
+            func.timestampdiff(minutes, Order.created_at, Order.locked_at),
+        ).where(Order.booster_id == booster_id,
+                ~exists(select(OrderClaim.id).where(OrderClaim.order_id == Order.id)))
+        work = union_all(slots, legacy).subquery()
+        stats = (await self._db.execute(select(func.sum(case((work.c.done, 1), else_=0)),
+            func.sum(case((work.c.disputed, 1), else_=0)),
+            func.sum(case((work.c.disputed | work.c.handled, 1), else_=0)), func.avg(work.c.response)))).one()
+        total_completed, total_disputed, total_handled, avg_response_minutes = (int(value or 0) for value in stats)
 
         completion_rate = (
             round(total_completed / total_handled * 100, 2) if total_handled > 0 else 0.0
@@ -111,22 +112,6 @@ class CreditService:
         )
         avg_rating = float(avg_result.scalar() or 0.0)
         avg_rating = round(avg_rating, 2)
-
-        # Average response time (locked_at - created_at for orders this booster accepted)
-        response_result = await self._db.execute(
-            select(
-                func.avg(
-                    func.timestampdiff(
-                        literal_column("MINUTE"), Order.created_at, Order.locked_at
-                    )
-                )
-            ).where(
-                Order.booster_id == booster_id,
-                Order.locked_at.is_not(None),
-            )
-        )
-        avg_response_raw = response_result.scalar()
-        avg_response_minutes = int(avg_response_raw) if avg_response_raw else 0
 
         # Calculate credit score
         score = 100  # base

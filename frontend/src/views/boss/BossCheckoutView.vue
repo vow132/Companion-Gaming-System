@@ -3,8 +3,9 @@
  * 确认下单：规格 / 数量 / 指定达人（可选）/ 联系方式与游戏信息 / 余额支付。
  * 余额不足时引导去钱包充值；下单成功跳订单详情。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { usePurchaseIntent, completePurchase } from '@/utils/purchaseIntent'
 import { checkoutDraft, saveCheckoutDraft, clearCheckoutDraft } from '@/utils/checkoutDraft'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -25,6 +26,7 @@ const loading = ref(true)
 const submitting = ref(false)
 const error = ref('')
 const pickerOpen = ref(false)
+const couponRevision = ref(0)
 
 const form = reactive({
   sku_id: route.query.sku ? Number(route.query.sku) : null,
@@ -49,6 +51,7 @@ const maxQuantity = computed(() => {
 const total = computed(() => (sku.value ? Number(sku.value.price) * form.quantity : 0))
 // 优惠券：平台补贴优惠部分，老板只付差价
 const coupon = ref(null)
+const couponReady = ref(false)
 const discount = computed(() => Math.min(Number(coupon.value?.discount || 0), total.value))
 const payable = computed(() => Math.max(0, Math.round((total.value - discount.value) * 100) / 100))
 const balance = computed(() => Number(wallet.value?.available_balance ?? 0))
@@ -58,7 +61,7 @@ const eligible = computed(() =>
 )
 const designated = computed(() => candidates.value.find((b) => b.id === form.designated_booster_id) || null)
 const canSubmit = computed(() =>
-  !loading.value && wallet.value && !!sku.value && form.boss_contact.trim() && shortfall.value === 0
+  !loading.value && couponReady.value && wallet.value && !!sku.value && form.boss_contact.trim() && shortfall.value === 0
   && Number.isInteger(form.quantity) && form.quantity > 0 && form.quantity <= maxQuantity.value
   && (!form.designated_booster_id || eligible.value.some((b) => b.id === form.designated_booster_id))
   && !submitting.value,
@@ -69,14 +72,13 @@ function goRecharge() {
   router.push({ name: 'wallet', query: { recharge: '1', amount: Math.ceil(shortfall.value), checkout: String(product.value.id) } })
 }
 
-
-
 async function submit() {
   if (!canSubmit.value) return
   submitting.value = true
   error.value = ''
   try {
     const order = await bossApi.orderProduct(product.value.id, {
+      checkout: usePurchaseIntent(auth.user.id, 'product', product.value.id, sku.value.price, payable.value),
       sku_id: form.sku_id,
       quantity: form.quantity,
       designated_booster_id: form.designated_booster_id || undefined,
@@ -87,15 +89,31 @@ async function submit() {
       notes: form.notes || undefined,
       coupon_id: coupon.value?.id || undefined,
     })
+    if (!activePage) return
+    completePurchase(auth.user.id, 'product', product.value.id)
     clearCheckoutDraft()
     router.replace({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
+    if (!activePage) return
+    const detail = e.original?.response?.data?.detail
+    if (detail?.code === 'checkout_changed' && detail.order_id) {
+      completePurchase(auth.user.id, 'product', product.value.id)
+      router.replace({ name: 'order-detail', params: { id: detail.order_id } })
+      return
+    }
     error.value = errorText(e, '下单失败，请稍后重试')
+    if (detail?.code === 'quote_changed') {
+      couponRevision.value += 1
+      try { product.value = await bossApi.product(product.value.id) }
+      catch { error.value = '报价已变更，请刷新页面查看最新金额。' }
+    }
   } finally {
     submitting.value = false
   }
 }
 
+let activePage = true
+onBeforeUnmount(() => { activePage = false })
 onMounted(async () => {
   try {
     const draft = checkoutDraft(auth.user?.id)
@@ -227,7 +245,7 @@ onMounted(async () => {
             <span class="bx-num">¥{{ formatMoney(total) }}</span>
           </div>
           <div class="mt-2">
-            <CouponPicker v-model="coupon" scope="PRODUCT" :total="total" />
+            <CouponPicker :key="couponRevision" v-model="coupon" scope="PRODUCT" :total="total" @ready="couponReady = $event" />
           </div>
           <div class="mt-2 flex items-center justify-between text-sm">
             <span class="bx-muted">本单实付（托管）</span>

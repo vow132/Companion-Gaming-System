@@ -79,7 +79,6 @@ class AdminUserUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=20)
     bio: str | None = Field(default=None, max_length=500)
     is_verified: bool | None = None
-    booster_quota: int | None = Field(default=None, ge=0, le=50)
     can_publish: bool | None = None
     publish_banned: bool | None = None
     can_accept: bool | None = None

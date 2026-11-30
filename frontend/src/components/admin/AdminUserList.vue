@@ -202,7 +202,6 @@ async function openEdit(user) {
     phone: detail.phone || '',
     bio: detail.bio || '',
     is_verified: !!detail.is_verified,
-    booster_quota: detail.booster_quota ?? 0,
     role: detail.role,
     originalRole: detail.role,
     error: '',
@@ -224,7 +223,6 @@ async function saveEdit() {
     phone: state.phone.trim() || null,
     bio: state.bio.trim() || null,
     is_verified: state.is_verified,
-    booster_quota: Number(state.booster_quota) || 0,
   }
   // 仅当用户改过角色、或原角色本就非 ADMIN（如 USER→BOOSTER）时提交 role
   if (state.role !== state.originalRole || state.originalRole !== 'ADMIN') payload.role = state.role
@@ -286,6 +284,8 @@ function isSelf(user) {
 }
 
 async function toggleStatus(user) {
+  if (user.role === 'ADMIN' && user.is_active &&
+      !window.confirm(`停用管理员「${user.username}」并退出其全部设备？`)) return
   const result = await store.setStatus(user.id, !user.is_active)
   if (result.success) {
     flash('success', '状态已更新')
@@ -650,7 +650,7 @@ onMounted(async () => {
                     <button type="button" class="btn-ghost !px-3 !py-1.5" @click="openEdit(user)">编辑</button>
                     <button type="button" class="btn-secondary !px-3 !py-1.5" @click="openTransactions(user)">明细</button>
                     <button v-if="user.role !== 'ADMIN'" type="button" class="btn-ghost !px-3 !py-1.5" @click="openResetPassword(user)">重置密码</button>
-                    <button type="button" class="btn-ghost !px-3 !py-1.5" @click="toggleStatus(user)">{{ user.is_active ? '禁用' : '启用' }}</button>
+                    <button type="button" class="btn-ghost !px-3 !py-1.5" :disabled="isSelf(user)" @click="toggleStatus(user)">{{ user.is_active ? '禁用' : '启用' }}</button>
                     <button
                       type="button"
                       class="btn-ghost !px-3 !py-1.5"
@@ -862,10 +862,6 @@ onMounted(async () => {
               <div>
                 <label class="label" for="edit-phone">手机号</label>
                 <input id="edit-phone" v-model="editModal.phone" type="tel" class="input" maxlength="20" :disabled="editModal.submitting" />
-              </div>
-              <div>
-                <label class="label" for="edit-quota">打手名额</label>
-                <input id="edit-quota" v-model.number="editModal.booster_quota" type="number" min="0" max="50" class="input" :disabled="editModal.submitting" />
               </div>
             </div>
             <div>

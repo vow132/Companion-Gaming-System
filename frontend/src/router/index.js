@@ -33,19 +33,19 @@ const routes = [
     path: '/boosters/:id',
     name: 'boss-booster',
     component: () => import('@/views/boss/BossBoosterView.vue'),
-    meta: { title: '达人主页', layout: 'boss' },
+    meta: { title: '达人主页', layout: 'boss', objectView: true },
   },
   {
     path: '/products/:id',
     name: 'boss-product',
     component: () => import('@/views/boss/BossProductView.vue'),
-    meta: { title: '服务详情', layout: 'boss' },
+    meta: { title: '服务详情', layout: 'boss', objectView: true },
   },
   {
     path: '/checkout/:id',
     name: 'boss-checkout',
     component: () => import('@/views/boss/BossCheckoutView.vue'),
-    meta: { title: '确认下单', layout: 'boss', requiresAuth: true },
+    meta: { title: '确认下单', layout: 'boss', requiresAuth: true, objectView: true },
   },
   {
     path: '/me',
@@ -157,7 +157,7 @@ const routes = [
     path: '/services/:id',
     name: 'service-detail',
     component: () => import('@/views/ServiceDetailView.vue'),
-    meta: { title: '服务详情', bossShell: '服务详情' },
+    meta: { title: '服务详情', bossShell: '服务详情', objectView: true },
     props: true,
   },
   {
@@ -198,7 +198,7 @@ const routes = [
     path: '/orders/:id/after-sale/apply',
     name: 'afterSaleApply',
     component: () => import('@/views/AfterSaleApplyView.vue'),
-    meta: { title: '售后申请', requiresAuth: true, bossShell: '售后申请' },
+    meta: { title: '售后申请', requiresAuth: true, bossShell: '售后申请', objectView: true },
     props: true,
   },
   {
@@ -316,8 +316,9 @@ router.beforeEach(async (to, from, next) => {
     await authStore.initialize()
     userRefreshedForNavigation = true
   } else if (authStore.accessToken && !authStore.user) {
-    if (to.meta.adminOnly || to.meta.guest || to.meta.requiresPublishPermission) {
-      // admin 判定 / 已登录访问登录页 / 发单权限判定需要准确身份，保持阻塞等待
+    if (to.meta.requiresAuth || to.meta.guest) {
+      // 私有页面按身份选择外壳并读取账号缓存，首次挂载前先确定用户。
+      // 否则身份返回时的旧外壳卸载会清掉新详情页刚取得的订单。
       await authStore.fetchCurrentUser()
       userRefreshedForNavigation = true
     } else {
@@ -326,7 +327,7 @@ router.beforeEach(async (to, from, next) => {
     }
   }
 
-  // 有 token 就放行，身份由后台请求补全；无 token 才立刻去登录
+  // 没有访问令牌时保留私有页地址，供重新登录后恢复。
   if (to.meta.requiresAuth && !authStore.accessToken) {
     next({ name: 'login', query: { redirect: to.fullPath } })
     return

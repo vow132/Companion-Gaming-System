@@ -10,6 +10,10 @@ fi
 echo "Running database migrations..."
 alembic upgrade head
 
+if [ "$#" -gt 0 ]; then
+    exec "$@"
+fi
+
 echo "Starting backend service..."
 # 注意：这里**不要**加 --forwarded-allow-ips=*。
 #

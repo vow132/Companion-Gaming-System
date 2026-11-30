@@ -113,8 +113,17 @@ class ChatService:
         if order is not None:
             # 走到这里说明要新建会话，才做可联络与参与者资格校验（终态
             # 订单只校验归档，联络资格由下面的参与者集合判定）。
-            self._assert_order_contactable(order)
             order_participants = await self._get_order_participant_ids(order)
+            if order.is_archived or counterpart_user_id not in order_participants:
+                self._assert_order_contactable(order)
+                candidate = target_user if current_user.id == order.user_id else current_user
+                if candidate.role == UserRole.BOOSTER:
+                    from app.services.orders.common import build_public_hall_scope
+                    if not await self._db.scalar(select(Order.id).where(
+                        Order.id == order.id, build_public_hall_scope(candidate)
+                    )):
+                        raise HTTPException(403, "当前账号无权咨询此订单")
+
             self._assert_order_conversation_eligible(
                 order=order,
                 current_user=current_user,
@@ -1013,7 +1022,7 @@ class ChatService:
             ):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="该订单已指定给其他用户，暂无法发起订单咨询",
+                    detail="当前账号无权咨询此订单",
                 )
             if non_publisher.role != UserRole.BOOSTER or not non_publisher.can_accept:
                 raise HTTPException(

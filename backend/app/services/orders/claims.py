@@ -94,6 +94,9 @@ class OrderClaimsMixin:
             "booster_deposit_balance": booster_deposit_balance,
             "booster_compensation_available": booster_compensation_available,
             "settlement_paused": bool(claim.settlement_paused),
+            "dispute_pending": bool(claim.dispute_pending),
+            "dispute_reason": claim.dispute_reason,
+            "dispute_resolution": claim.dispute_resolution,
         }
 
     async def _claim_view_with_user(
@@ -288,6 +291,8 @@ class OrderClaimsMixin:
                 Order.status != OrderStatus.CANCELLED,
                 OrderClaim.status == ClaimLifecycleStatus.DELIVERED,
                 OrderClaim.approved_at.is_(None),
+                OrderClaim.settlement_paused.is_(False),
+                OrderClaim.dispute_pending.is_(False),
             )
             .join(Order, OrderClaim.order_id == Order.id)
             .group_by(OrderClaim.order_id)
@@ -436,7 +441,7 @@ class OrderClaimsMixin:
         )
         conditions = [OrderClaim.booster_id == booster_id]
         if disputed_only:
-            conditions.append(Order.status == OrderStatus.DISPUTED)
+            conditions.append(or_(Order.status == OrderStatus.DISPUTED, OrderClaim.dispute_pending.is_(True)))
         if cancel_pending_only:
             conditions.append(
                 exists(

@@ -246,13 +246,14 @@
 - 新文件：`app/schemas/product.py`、`app/services/product_service.py`、`app/api/endpoints/products.py`、`app/api/endpoints/admin_products.py`（已在 `router.py` 注册）。
 - 接口（1.5–1.11）：
   - 公开：`GET /products/categories`、`GET /products`（category_id / game_id / q / featured / sort / 分页）、`GET /products/{id}`、`GET /products/leaderboard/customers`、`GET /boosters`（work_status / level / category_id / product_id / q）、`GET /boosters/{id}`
-  - 需登录：`POST /products/{id}/order`（sku_id、quantity、designated_booster_id、boss_contact（必填）、server、game_account / game_password、notes）
+  - 需登录：`POST /products/{id}/order`（sku_id、quantity、designated_booster_id、boss_contact（必填）、server、game_account / game_password、notes）。商品和服务卡下单都需提交 `checkout`，其中 `intent_id` 为本次购买的 UUID，`unit_price` 为看到的单价，`payable` 为券后确认支付金额（元）。同一次提交重试须复用 UUID。报价变更返回 409，需刷新并重新确认。
   - 打手：`PUT /boosters/me/profile`、`GET|PUT /boosters/me/products`
   - 管理：`/admin/product-categories` 增删改查、`/admin/products` 增删改查（DELETE 只下架）、`PUT /admin/boosters/{user_id}`（role 可设 USER / BOOSTER，另可设 booster_level）
 - 商品下单复用 `create_order`，新增关键字参数 `enforce_publish_permission`、`source_fields`；托管扣款、指定打手校验、服务费、标题替换都走同一路径。额外校验：规格已上架、每日限购、指定达人勾选了该商品且等级满足、达人不在休息。「已售」在下单时 +1，取消不回退。
 - 大厅可见范围：新增 `_product_hall_scope`。商品单只对勾选了该商品、且等级满足规格的打手可见（ACE 规格只给王牌）；接单时按同一口径校验。新单通知同样按商品和等级过滤（`NewOrderBroadcast.product_id` / `requires_ace`）。
 - 服务卡下单（1.8）：老板和打手都能下单。非管理员下单时价格由服务端计算（按单 = 1 单，按小时 = 单价 × 预估时长），并托管扣款；`order_source=SERVICE`。
 - `orders.py` 抽出 `broadcast_new_order`，自定义发单和商品下单共用。
+- 网页从 `POST /orders/create` 发布自定义订单时也提交 `checkout`。单价以每个名额计算，实付为全部名额的券后托管金额，管理员填 0。同次提交重试使用原 `intent_id`，服务端返回已有订单。历史客户端仍可省略 `checkout`；响应丢失时应先查询“我的派单”，再决定是否重新发布。
 - `admin_users.py` 允许把角色改回 `USER`。
 - 演示数据：`backend/scripts/seed_boss_demo.py`（可重复执行）。密码都是 `Demo@123456`：老板 `boss01@gameboost.com`；打手 `ace01@gameboost.com`（王牌）、`pro01@gameboost.com`、`pro02@gameboost.com`（休息中）。另有本地链路测试账号 `apply01@gameboost.com`（已审核成为打手）。注意：`.test` 域名的邮箱通不过 `EmailStr` 校验。
 

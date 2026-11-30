@@ -8,6 +8,7 @@ class PushSubscription(TimestampMixin, Base):
     __table_args__ = (UniqueConstraint("endpoint", name="uq_push_subscriptions_endpoint"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    session_sid: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     endpoint: Mapped[str] = mapped_column(String(512), nullable=False)
     p256dh: Mapped[str] = mapped_column(String(500), nullable=False)
     auth: Mapped[str] = mapped_column(String(500), nullable=False)

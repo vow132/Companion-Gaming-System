@@ -21,6 +21,7 @@ import { resolveGameVisual } from '@/utils/gameCatalog'
 import { getPublishButtonLabel } from '@/utils/humanCopy'
 import { cleanTemplatePayload, resetOrderForm } from '@/utils/orderTemplates'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
+import { completePurchase, usePurchaseIntent } from '@/utils/purchaseIntent'
 import { tryDirectImageUpload } from '@/utils/directImageUpload'
 
 const router = useRouter()
@@ -286,6 +287,8 @@ const effectiveClaims = computed(() => (
 const escrowTotal = computed(() => Math.round(unitPrice.value * effectiveClaims.value * 100) / 100)
 // 优惠券（自定义发单范围）：平台补贴优惠部分，老板只冻结差价；管理员发单不能用券
 const coupon = ref(null)
+const couponReady = ref(false)
+const couponRevision = ref(0)
 const couponDiscount = computed(() => (
   isAdminPublisher.value ? 0 : Math.min(Number(coupon.value?.discount || 0), escrowTotal.value)
 ))
@@ -410,6 +413,7 @@ const canPublish = computed(() => {
   return Boolean(
     selectedGame.value
     && !gameOffline.value
+    && (isAdminPublisher.value || couponReady.value)
     && formData.value.title.trim()
     && Number(formData.value.price) > 0
     && (claimMode.value !== 'designated' || Boolean(designatedUser.value))
@@ -547,6 +551,7 @@ async function prefillFromOrder(orderId, mode) {
 
 async function publishOrder() {
   if (submitting.value) return
+  if (!isAdminPublisher.value && !couponReady.value) return
   // 发版后长驻旧页面的入口：旧代码可能不认识指定派单，先要求刷新再发单。
   if (appUpdateStore.available) {
     errorMessage.value = '系统已更新，请刷新页面后再发布订单'
@@ -572,6 +577,8 @@ async function publishOrder() {
     return
   }
 
+  const buyerId = authStore.user.id
+  const session = authStore.getSessionContext()
   submitting.value = true
   errorMessage.value = ''
   submitStage.value = '创建订单中'
@@ -641,6 +648,7 @@ async function publishOrder() {
         return
       }
       const payload = {
+        checkout: usePurchaseIntent(buyerId, 'custom', 0, unitPrice.value, isAdminPublisher.value ? 0 : payableTotal.value),
         game_id: selectedGame.value.id,
         game_name: selectedGame.value.name,
         title,
@@ -682,11 +690,22 @@ async function publishOrder() {
         () => ordersStore.createOrder(payload),
         attachmentCount,
       )
+      if (!authStore.isCurrentSession(session)) return
       if (!result.success) {
+        if (result.detail?.code === 'checkout_changed' && result.detail.order_id) {
+          completePurchase(buyerId, 'custom', 0)
+          await router.replace({ name: 'order-detail', params: { id: result.detail.order_id } })
+          return
+        }
+        if (result.detail?.code === 'quote_changed') {
+          couponReady.value = false
+          couponRevision.value += 1
+        }
         errorMessage.value = result.error
         return
       }
       createdOrderId.value = result.data.id
+      completePurchase(buyerId, 'custom', 0)
       saveBossContact(bossContact)
 
       try {
@@ -907,7 +926,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
                   <label class="bx-field-label" for="create-price">每人价格 <span class="req">*</span></label>
                   <div class="price-input">
                     <span class="price-input__unit">¥</span>
-                    <input id="create-price" v-model="formData.price" type="number" inputmode="decimal" min="1" step="0.01" class="bx-input bx-num" placeholder="例如：88" />
+                    <input id="create-price" v-model="formData.price" type="number" inputmode="decimal" min="0.01" step="0.01" class="bx-input bx-num" placeholder="例如：88" />
                   </div>
                 </div>
                 <div>
@@ -1113,7 +1132,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
             </div>
 
             <div v-if="!isAdminPublisher" class="summary-coupon">
-              <CouponPicker v-model="coupon" scope="CUSTOM" :total="escrowTotal" />
+              <CouponPicker :key="couponRevision" v-model="coupon" scope="CUSTOM" :total="escrowTotal" @ready="couponReady = $event" />
             </div>
 
             <div class="summary-total">

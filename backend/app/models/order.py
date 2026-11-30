@@ -104,6 +104,7 @@ class Order(Base):
         Index("ix_orders_user_product_created", "user_id", "product_id", "created_at"),
         # 大厅「可抢订单」过滤：status IN (...) AND claim_status = 'OPEN' AND is_archived = 0
         Index("ix_orders_hall_open", "status", "claim_status", "is_archived"),
+        Index("ix_orders_intake_escrow", "intake_escrow_checked_at", "deadline"),
     )
 
     # Primary key
@@ -255,6 +256,7 @@ class Order(Base):
     claimed_count: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
     claim_status: Mapped[ClaimStatus] = mapped_column(Enum(ClaimStatus, name="claim_status_enum", values_callable=lambda x: [e.value for e in x]), default=ClaimStatus.OPEN, server_default="OPEN", nullable=False, index=True)
     deadline: Mapped[datetime | None] = mapped_column(nullable=True)
+    intake_escrow_checked_at: Mapped[datetime | None] = mapped_column(nullable=True)
     is_archived: Mapped[bool] = mapped_column(default=False, server_default="0", nullable=False, index=True)
     attachments: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
     delivery_attachments: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
@@ -472,6 +474,9 @@ class OrderClaim(Base):
     # 取消协商挂起/订单争议期间暂停该名额的到账倒计时：调度器只结算
     # settlement_paused=False 的 DELIVERED 名额；处理完（协商拒绝/同意、
     # 争议撤销）后置回 False 恢复计时。
+    dispute_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    dispute_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    dispute_resolution: Mapped[str | None] = mapped_column(String(500), nullable=True)
     settlement_paused: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
     )

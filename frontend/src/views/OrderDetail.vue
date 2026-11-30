@@ -1,6 +1,6 @@
 <script setup>
 import { safeNote } from '@/utils/safeHtml'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import Lightbox from '@/components/Lightbox.vue'
@@ -288,6 +288,11 @@ const humanStatusLabel = computed(() => getHumanStatusLabel(order.value?.status,
 const humanStatusSubtitle = computed(() => {
   // 打手视角有报名单时，副标题按 my_claim.status 描述审核流
   if (myClaim.value && viewRole.value === 'booster' && !isOwner.value) {
+    const claim = myClaim.value
+    if (['CLAIMED', 'DELIVERED'].includes(claim.status)) {
+      if (claim.dispute_pending || order.value?.status === 'DISPUTED') return '平台正在处理争议，处理结果将显示在订单中'
+      if (myClaimCancelPending.value) return '该名额正在协商取消，可在下方查看或回应申请'
+    }
     const map = {
       CLAIMED: myClaim.value.delivery_rejection_reason
         ? '交付被驳回，请查看原因并重新上传后提交'
@@ -477,7 +482,7 @@ const orderCancelPending = computed(() => (
 ))
 const myClaimCancelPending = computed(() => {
   if (!myClaim.value) return false
-  return cancelRequests.value.some(
+  return Boolean(myClaim.value.cancel_pending) || cancelRequests.value.some(
     (request) => isCancelRequestPending(request) && Number(request.claim_id) === Number(myClaim.value.id)
   )
 })
@@ -531,21 +536,24 @@ const claimSubject = computed(() => {
 
 // 可提交结束汇报：报名单进行中；老数据回退接单人 + 订单进行中
 const canDeliver = computed(() => {
-  if (isOwner.value) return false
-  if (myClaim.value) return myClaim.value.status === 'CLAIMED'
+  if (isOwner.value || !['PENDING', 'LOCKED'].includes(order.value?.status)) return false
+  if (myClaim.value) return myClaim.value.status === 'CLAIMED' && !myClaim.value.dispute_pending && !myClaimCancelPending.value
   return isAssignedBooster.value && isLocked.value
 })
 
-const canReview = computed(() => {
-  if (!order.value || !currentUser.value) {
-    return false
+const reviewTargets = computed(() => {
+  if (!order.value || !currentUser.value) return []
+  if (!isOwner.value) {
+    return (myClaim.value?.status === 'SETTLED' || (!myClaim.value && order.value.status === 'COMPLETED' && isAssignedBooster.value))
+      ? [{ id: order.value.user_id, name: '老板' }] : []
   }
-  return order.value.user_id === currentUser.value.id || order.value.booster_id === currentUser.value.id
+  const claims = ordersStore.claims.filter(c => Number(c.order_id) === Number(order.value.id))
+  if (claims.length) return claims.filter(c => c.status === 'SETTLED').map(c => ({ id: c.booster_id, name: claimBoosterName(c) }))
+  return order.value.status === 'COMPLETED' && order.value.booster_id ? [{ id: order.value.booster_id, name: '接单打手' }] : []
 })
+const remainingReviewTargets = computed(() => reviewTargets.value.filter(target =>
+  !reviews.value.some(r => r.reviewer_id === currentUser.value?.id && r.target_id === target.id)))
 
-const hasReviewed = computed(() => {
-  return reviews.value.some((review) => review.reviewer_id === currentUser.value?.id)
-})
 
 function compactSummary() {
   const detail = order.value?.ai_tags?.detail || {}
@@ -660,13 +668,24 @@ const serviceFeeView = computed(() => {
   }
 })
 
-function openPayoutModal(claim) {
-  payoutForm.value = { claimId: claim.id }
+async function openPayoutModal(claim) {
+  const orderId = order.value.id
+  payoutForm.value = { claimId: claim.id, loading: true }
   showPayoutModal.value = true
+  try {
+    const { data } = await api.get(`/orders/${orderId}/claims/${claim.id}/review-preview`)
+    if (order.value?.id === orderId && payoutForm.value.claimId === claim.id) {
+      payoutForm.value = { claimId: claim.id, net: data.net_amount, fee: data.fee_amount, delayedHours: data.delay_hours }
+    }
+  } catch (err) {
+    if (order.value?.id === orderId && payoutForm.value.claimId === claim.id) {
+      payoutForm.value = { claimId: claim.id, error: err.message || '结算预览加载失败，请重新打开。' }
+    }
+  }
 }
 
 async function submitPayout() {
-  if (payoutSubmitting.value || payoutForm.value.claimId == null) {
+  if (payoutSubmitting.value || payoutForm.value.net == null || payoutForm.value.claimId == null) {
     return
   }
   payoutSubmitting.value = true
@@ -998,8 +1017,13 @@ async function handleConfirm() {
   actionLoading.value = false
 }
 
+const disputeClaims = computed(() => {
+  const claims = isOwner.value ? activeClaims.value : [myClaim.value]
+  return claims.filter(c => c && ['CLAIMED', 'DELIVERED'].includes(c.status) && !c.dispute_pending && !c.cancel_pending)
+})
+
 async function handleDispute() {
-  disputeForm.value = { reason: '' }
+  disputeForm.value = { claim_id: disputeClaims.value[0]?.id, reason: '' }
   showDisputeModal.value = true
 }
 
@@ -1010,9 +1034,11 @@ async function submitDispute() {
   actionLoading.value = true
   errorMessage.value = ''
   successMessage.value = ''
-  const result = await ordersStore.disputeOrder(order.value.id, disputeForm.value.reason)
+  const result = await ordersStore.disputeOrder(order.value.id, disputeForm.value.reason, disputeForm.value.claim_id)
   if (result.success) {
     showDisputeModal.value = false
+    await ordersStore.fetchOrder(order.value.id)
+    if (isOwner.value) await ordersStore.fetchClaims(order.value.id)
     successMessage.value = '已申请平台介入，平台会尽快处理'
   } else {
     errorMessage.value = result.error
@@ -1026,13 +1052,13 @@ async function submitDispute() {
 // 同意后只取消该名额并按约定金额划转；拒绝后订单/名额状态不变，可重提。
 const activeClaims = computed(() => {
   const claims = Array.isArray(ordersStore.claims) ? ordersStore.claims : []
-  return claims.filter((claim) => ['CLAIMED', 'DELIVERED'].includes(claim?.status))
+  return claims.filter((claim) => !claim.dispute_pending && ['CLAIMED', 'DELIVERED'].includes(claim?.status))
 })
 
 // 打手自己的进行中名额（打手端发起入口固定用它）
 const myNegotiableClaim = computed(() => {
   const claim = myClaim.value
-  return claim && ['CLAIMED', 'DELIVERED'].includes(claim.status) ? claim : null
+  return claim && !claim.dispute_pending && ['CLAIMED', 'DELIVERED'].includes(claim.status) ? claim : null
 })
 
 const cancelRequests = computed(() => (
@@ -1081,7 +1107,7 @@ const requestableClaims = computed(() => {
 // 打手自己的可协商名额：自己的名额没有待处理协商时才能发起
 const myRequestableClaim = computed(() => {
   const claim = myNegotiableClaim.value
-  if (!claim) return null
+  if (!claim || claim.cancel_pending) return null
   const hasPending = cancelRequests.value.some(
     (request) => isCancelRequestPending(request) && Number(request.claim_id) === Number(claim.id)
   )
@@ -1323,9 +1349,10 @@ function resolveChatFailureText(result) {
   return '打开会话失败，请稍后重试'
 }
 
-async function handleStartConversation() {
+async function handleStartConversation(boosterId) {
+  const target = typeof boosterId === 'number' ? boosterId : chatTargetUserId.value
   // 重入 guard：请求在飞时忽略连点，避免重复创建会话
-  if (!chatTargetUserId.value || chatLoading.value) {
+  if (!target || chatLoading.value) {
     return
   }
 
@@ -1334,7 +1361,7 @@ async function handleStartConversation() {
   chatError.value = ''
   successMessage.value = ''
   const requestedOrderId = order.value?.id
-  const requestedTargetId = chatTargetUserId.value
+  const requestedTargetId = target
   try {
     const result = await chatStore.startConversation(requestedTargetId, requestedOrderId)
     if (result.success && result.data) {
@@ -1435,12 +1462,12 @@ const showAfterSaleModal = ref(false)
 // fetchOrder 必须 silent：非静默会把全局 loading 置真，叠加后端广播
 // order_state_changed 触发的静默刷新后请求序号 +1，非静默请求回来时
 // 序号不匹配、loading 永不复位，整页卡死在骨架屏（白屏）。
-function onAfterSaleAccepted() {
+function onAfterSaleAccepted({ nonMonetary }) {
   const orderId = order.value?.id
   if (orderId != null) {
     ordersStore.fetchOrder(orderId, { silent: true }).catch(() => {})
   }
-  successMessage.value = '已同意退款，款项已划给老板，售后结案'
+  successMessage.value = nonMonetary ? '服务诉求已处理，售后结案' : '已同意退款，款项已划给老板，售后结案'
 }
 
 // ── 老板侧售后入口（原「我的派单」列表卡片迁入，2026-10-18）──────────────
@@ -1493,15 +1520,15 @@ async function refreshAfterSaleGate(orderId = order.value?.id) {
     const claims = Number(ordersStore.claimsOrderId) === Number(orderId)
       ? { success: true, data: ordersStore.claims } : await ordersStore.fetchClaims(orderId)
     if (String(order.value?.id) !== String(orderId) || !claims.success) return
-    const active = (claims.data || []).filter((c) => c.status === 'SETTLED' || status === 'CANCELLED')
-    const resolved = new Set(cases.filter((item) => item.status === 'APPROVED' || item.status === 'PENDING').map((item) => item.booster_id))
+    const active = (claims.data || []).filter((c) => ['SETTLED', 'CANCELLED'].includes(c.status) || status === 'CANCELLED')
+    const resolved = new Set(cases.filter((item) => (item.status === 'APPROVED' && Number(item.amount) > 0) || item.status === 'PENDING').map((item) => item.booster_id))
     otherAfterSaleEligible.value = active.some((c) => !resolved.has(c.booster_id))
     if (active.length) {
       afterSaleApproved.value = !order.value.after_sale_pending && !otherAfterSaleEligible.value
       return
     }
   }
-  afterSaleApproved.value = !order.value.after_sale_pending && cases.some((item) => item.status === 'APPROVED')
+  afterSaleApproved.value = !order.value.after_sale_pending && cases.some((item) => item.status === 'APPROVED' && Number(item.amount) > 0)
 }
 
 // 撤回成功：售后由 PENDING 转 CLOSED，需同时刷新订单标记与「已裁定」判据
@@ -1514,7 +1541,7 @@ function onAfterSaleWithdrawn() {
 }
 
 async function fetchReviews(orderId = order.value?.id, loadSeq = detailLoadSeq) {
-  if (!orderId || order.value?.status !== 'COMPLETED') {
+  if (!orderId || (order.value?.status !== 'COMPLETED' && !order.value?.settled_count && myClaim.value?.status !== 'SETTLED')) {
     if (loadSeq === detailLoadSeq && String(props.id) === String(orderId)) {
       reviews.value = []
     }
@@ -1538,8 +1565,13 @@ async function fetchReviews(orderId = order.value?.id, loadSeq = detailLoadSeq) 
   }
 }
 
+function resetReviewForm() {
+  editingReview.value = false
+  reviewForm.value = { rating: 5, content: '' }
+}
+
 function startEditReview(review) {
-  reviewForm.value = { rating: review.rating, content: review.content || '' }
+  reviewForm.value = { target_id: review.target_id, rating: review.rating, content: review.content || '' }
   editingReview.value = true
 }
 
@@ -1552,10 +1584,11 @@ async function submitReview() {
     if (isEditing) {
       await api.put(`/orders/${order.value.id}/reviews`, reviewForm.value)
     } else {
-      await api.post(`/orders/${order.value.id}/reviews`, reviewForm.value)
+      const targetId = Number(reviewForm.value.target_id || remainingReviewTargets.value[0]?.id)
+      if (!remainingReviewTargets.value.some(t => t.id === targetId)) throw new Error('请选择评价对象')
+      await api.post(`/orders/${order.value.id}/reviews`, { ...reviewForm.value, target_id: targetId })
     }
-    editingReview.value = false
-    reviewForm.value = { rating: 5, content: '' }
+    resetReviewForm()
     successMessage.value = isEditing ? '评价更新了' : isAssignedBooster.value ? '评价已提交' : '谢谢，你的反馈会帮助更多人找到靠谱的代练'
     await fetchReviews()
   } catch (err) {
@@ -1565,6 +1598,7 @@ async function submitReview() {
 
 async function loadDetail(orderId) {
   const loadSeq = ++detailLoadSeq
+  resetReviewForm()
   reviewsLoadSeq += 1
   reviews.value = []
   errorMessage.value = ''
@@ -1666,7 +1700,7 @@ onMounted(() => {
   window.addEventListener('focus', handleDetailVisibility)
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   detailLoadSeq += 1
   reviewsLoadSeq += 1
   ordersStore.clearCurrentOrder()
@@ -1958,6 +1992,8 @@ onUnmounted(() => {
                 {{ claimBoosterName(claim) }}
                 <span v-if="claim.is_first" class="ml-1 text-xs font-semibold text-primary">首抢</span>
               </p>
+              <p v-if="claim.dispute_pending" class="text-sm text-warning">平台介入中 · {{ claim.dispute_reason }}</p>
+              <p v-else-if="claim.dispute_resolution" class="text-sm text-ink-2">平台处理结果 · {{ claim.dispute_resolution }}</p>
               <!-- 取消协商待处理摘要：这名额正在谈取消时，一眼看出谁在等谁 -->
               <p
                 v-if="cancelRequestForClaim(claim.id)"
@@ -1979,6 +2015,7 @@ onUnmounted(() => {
               <p v-else-if="claim.status !== 'CLAIMED'" class="mt-2 text-xs text-ink-3">未提交交付截图</p>
             </div>
             <div class="flex shrink-0 items-center gap-3">
+              <button v-if="isOwner && claim.booster_id" type="button" class="btn-secondary" :disabled="chatLoading" @click="handleStartConversation(claim.booster_id)">联系{{ claimBoosterName(claim) }}</button>
               <!-- 发单人可直接从接单名单拉黑该打手（只影响后续接单，不追溯本单） -->
               <button
                 v-if="claim.booster_id"
@@ -2194,7 +2231,7 @@ onUnmounted(() => {
 
             <!-- 申请平台介入：原「发起争议」，老板 2026-10-05 要求改中性样式与名称 -->
             <button
-              v-if="(isOwner || isAssignedBooster) && ['LOCKED', 'DELIVERED'].includes(order.status)"
+              v-if="disputeClaims.length && ['LOCKED', 'DELIVERED'].includes(order.status)"
               class="od-ops__chip btn-secondary w-full py-3"
               :disabled="actionLoading"
               @click="handleDispute"
@@ -2230,6 +2267,7 @@ onUnmounted(() => {
               取消订单
             </button>
 
+            <button v-if="isOwner && ['COMPLETED', 'CANCELLED'].includes(order.status)" type="button" class="od-ops__chip btn-secondary" @click="showAfterSaleStatusModal = true">查看售后记录</button>
             <!-- 售后（原「我的派单」列表卡片迁入，老板 2026-10-18 要求放到「重建订单」
                  上方）：老板对已完成或已取消单可发起；进行中售后改开状态弹窗（可查看案情
                  并撤回），此时保持可点、只降不透明度——禁用就没法撤诉了；
@@ -2309,7 +2347,7 @@ onUnmounted(() => {
         </aside>
       </div>
 
-      <section v-if="order.status === 'COMPLETED'" class="surface-card space-y-4 p-6 sm:p-8">
+      <section v-if="order.status === 'COMPLETED' || reviewTargets.length" class="surface-card space-y-4 p-6 sm:p-8">
         <h3 class="section-title !text-2xl">{{ isAssignedBooster ? '给老板留个评价' : '说说这次体验' }}</h3>
 
         <div v-for="review in reviews" :key="review.id" class="stat-card">
@@ -2328,10 +2366,15 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div v-if="(canReview && !hasReviewed) || editingReview" class="stat-card space-y-3">
+        <div v-if="remainingReviewTargets.length || editingReview" class="stat-card space-y-3">
           <p class="info-tile__label">
             {{ editingReview ? '修改评价' : '写评价' }}
           </p>
+          <label v-if="isOwner && !editingReview && remainingReviewTargets.length > 1" class="label">评价对象
+            <select class="input" :value="reviewForm.target_id || remainingReviewTargets[0]?.id" @change="reviewForm.target_id = Number($event.target.value)">
+              <option v-for="target in remainingReviewTargets" :key="target.id" :value="target.id">{{ target.name }}</option>
+            </select>
+          </label>
           <div class="flex gap-1">
             <button
               v-for="star in 5"
@@ -2347,13 +2390,13 @@ onUnmounted(() => {
           <textarea
             v-model="reviewForm.content"
             class="input resize-none"
-            :placeholder="isAssignedBooster ? '老板好配合吗？沟通顺畅吗？' : '打法怎么样？服务态度好不好？达到你的预期了吗？'"
+            :placeholder="!isOwner ? '老板好配合吗？沟通顺畅吗？' : '打法怎么样？服务态度好不好？达到你的预期了吗？'"
           ></textarea>
           <div class="flex gap-2">
             <button type="button" class="btn-primary !px-4 !py-2" @click="submitReview">
               {{ editingReview ? '保存修改' : '说说这次体验' }}
             </button>
-            <button v-if="editingReview" type="button" class="btn-ghost !px-4 !py-2" @click="editingReview = false">
+            <button v-if="editingReview" type="button" class="btn-ghost !px-4 !py-2" @click="resetReviewForm">
               取消
             </button>
           </div>
@@ -2527,30 +2570,31 @@ onUnmounted(() => {
           <div class="modal-card" role="dialog" aria-modal="true" aria-label="通过审核">
             <h3 class="text-lg font-semibold text-ink-1">通过审核</h3>
             <!-- 二次确认提醒：打款不可撤销，置顶固定提示，别让用户误点 -->
-            <p class="message-warning mt-3 text-sm font-semibold leading-6">
-              请再次确认 确认后立即到账接单人钱包!
+            <p v-if="payoutForm.loading || payoutForm.error" class="mt-3" role="status">{{ payoutForm.error || '正在核对该名额的结算金额…' }}</p>
+            <p v-else class="message-warning mt-3 text-sm font-semibold leading-6">
+              {{ payoutForm.delayedHours ? `审核通过后开始计时，预计 ${payoutForm.delayedHours} 小时后结算。` : '审核通过后立即结算到接单人钱包。' }}
             </p>
             <p class="mt-2 text-sm leading-6 text-ink-2">
               订单报酬
               <span class="font-semibold tabular-nums text-price">{{ formatOrderPrice(order) }}</span>
-              <template v-if="serviceFeeView">
-                ，已扣除服务费 {{ serviceFeeView.rate }}（-{{ formatMoneyFixed(serviceFeeView.fee) }}）
+              <template v-if="Number(payoutForm.fee) > 0">
+                ，服务费 {{ formatMoneyFixed(payoutForm.fee) }}
               </template>
             </p>
             <!-- 固定结账金额：不可调节（老板 2026-10-12 要求删掉可调字段） -->
             <div class="mt-4 rounded-tile border border-line-1 bg-surface-2 p-4">
               <p class="info-tile__label">固定到账金额</p>
               <p class="mt-1 text-2xl font-semibold tabular-nums text-price">
-                {{ formatMoneyFixed(Number(serviceFeeView?.net ?? order?.price ?? 0)) }}
+                {{ payoutForm.net != null ? formatMoneyFixed(payoutForm.net) : '—' }}
               </p>
               <p class="mt-2 text-xs leading-5 text-ink-2">
-                审核通过后按此固定金额立即结算到对方钱包，不可调整。
+                最终入账金额以该名额结算流水为准。
               </p>
             </div>
             <div class="mt-6 flex gap-3">
               <button type="button" class="btn-secondary flex-1" :disabled="payoutSubmitting" @click="showPayoutModal = false">取消</button>
-              <button type="button" class="btn-primary flex-1" :disabled="payoutSubmitting" @click="submitPayout">
-                {{ payoutSubmitting ? '提交中…' : '通过并打款' }}
+              <button type="button" class="btn-primary flex-1" :disabled="payoutSubmitting || payoutForm.net == null" @click="submitPayout">
+                {{ payoutSubmitting ? '提交中…' : '确认通过审核' }}
               </button>
             </div>
           </div>
@@ -2594,6 +2638,11 @@ onUnmounted(() => {
             提交后平台将介入处理，请简要说明情况（原因可选，最多 500 字）。
           </p>
           <div class="mt-4">
+            <label v-if="isOwner" class="label">争议名额
+              <select v-model.number="disputeForm.claim_id" class="input">
+                <option v-for="claim in disputeClaims" :key="claim.id" :value="claim.id">{{ claimBoosterName(claim) }}</option>
+              </select>
+            </label>
             <label class="label" for="dispute-reason">争议原因（可选）</label>
             <textarea
               id="dispute-reason"

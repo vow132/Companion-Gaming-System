@@ -11,6 +11,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import select
+
+from app.models.recharge import RechargeOrder
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.schemas.recharge import (
@@ -76,6 +79,15 @@ async def create_recharge(
         pay_url=pay_url,
         params=params,
     )
+
+
+@router.get("/mine/{trade_no}", response_model=RechargeResponse)
+async def get_my_recharge(trade_no: str, current_user: CurrentUser, db: DatabaseSession):
+    order = await db.scalar(select(RechargeOrder).where(
+        RechargeOrder.user_id == current_user.id, RechargeOrder.trade_no == trade_no))
+    if order is None:
+        raise HTTPException(404, "充值记录不存在")
+    return order
 
 
 @router.get(

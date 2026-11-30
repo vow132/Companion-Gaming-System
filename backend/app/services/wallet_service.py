@@ -269,6 +269,12 @@ class WalletService:
         new_deposit = wallet.deposit_balance + deposit_delta
         if min(balance_after, new_frozen, new_deposit) < _ZERO:
             raise HTTPException(400, "钱包余额不足，资金操作已取消")
+        if tx_type in (WalletTransactionType.WITHDRAWAL_FREEZE, WalletTransactionType.ESCROW_HOLD,
+                       WalletTransactionType.DEPOSIT_HOLD, WalletTransactionType.CANCEL_COMPENSATION_DEDUCT):
+            from app.services.after_sale_service import pending_refund_reserve
+            reserve = await pending_refund_reserve(self._db, wallet.user_id)
+            if balance_after + new_deposit < reserve:
+                raise HTTPException(400, f"售后处理中，需保留 ¥{reserve}，请减少金额")
         if max(balance_after, new_frozen, new_deposit, wallet.total_income + income_delta,
                wallet.total_withdrawn + withdrawn_delta) >= Decimal("10000000000"):
             raise HTTPException(400, "金额超过钱包账本精度上限")
@@ -1454,17 +1460,6 @@ class WalletService:
         # 渠道开关校验：被后台关闭的支付宝/微信渠道不允许新增提现（BANK 不受限）。
         await ensure_channel_enabled(self._db, channel)
 
-        # 售后处理中（PENDING）的打手禁止提现：等平台裁定结案后再试。
-        # 延迟导入：售后结算未来要在 after_sale_service 里调用钱包原语，
-        # 模块级导入会形成循环依赖。
-        from app.services.after_sale_service import has_pending_after_sale_for_booster
-
-        if await has_pending_after_sale_for_booster(self._db, user.id):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="售后处理中，暂不能提现，请等待售后结案后再试",
-            )
-
         withdrawal = WithdrawalRequest(
             user_id=user.id,
             amount=amount,
@@ -1515,6 +1510,7 @@ class WalletService:
         *,
         approve: bool,
         reason: str | None = None,
+        receipt_batch_id: int | None = None,
     ) -> WithdrawalRequest:
         """
         Admin reviews a PENDING withdrawal.
@@ -1534,6 +1530,9 @@ class WalletService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="提现记录不存在",
             )
+
+        if withdrawal.in_transit_at is not None and (receipt_batch_id is None or receipt_batch_id != withdrawal.payout_batch_id):
+            raise HTTPException(409, "提现已进入渠道代付，请在批次中核对并导入渠道回执")
 
         if withdrawal.status != WithdrawalStatus.PENDING:
             raise HTTPException(
@@ -1575,6 +1574,7 @@ class WalletService:
         admin: User,
         *,
         payment_reference: str,
+        receipt_batch_id: int | None = None,
     ) -> WithdrawalRequest:
         """
         Admin marks an APPROVED withdrawal as PAID: deducts the frozen
@@ -1591,6 +1591,9 @@ class WalletService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="提现记录不存在",
             )
+
+        if withdrawal.in_transit_at is not None and (receipt_batch_id is None or receipt_batch_id != withdrawal.payout_batch_id):
+            raise HTTPException(409, "提现已进入渠道代付，请在批次中核对并导入渠道回执")
 
         if withdrawal.status != WithdrawalStatus.APPROVED:
             raise HTTPException(

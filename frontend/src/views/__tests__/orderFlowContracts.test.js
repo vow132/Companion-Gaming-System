@@ -56,7 +56,7 @@ describe('order-flow view contracts', () => {
     // 否则用户只看到按钮闪一下"打开中..."，错误藏在页面顶部的 errorMessage 里。
     expect(detailSource).toContain('const chatError = ref(\'\')')
 
-    const handlerStart = detailSource.indexOf('async function handleStartConversation()')
+    const handlerStart = detailSource.indexOf('async function handleStartConversation(')
     const handlerEnd = detailSource.indexOf('async function fetchReviews(', handlerStart)
     const handler = detailSource.slice(handlerStart, handlerEnd)
     expect(handler).toMatch(/chatError\.value = ''/)
@@ -82,7 +82,7 @@ describe('order-flow view contracts', () => {
     expect(detailSource).toMatch(/const chatFloatingOpen = ref\(false\)/)
     expect(detailSource).toMatch(/const chatFloatingConversationId = ref\(null\)/)
 
-    const handlerStart = detailSource.indexOf('async function handleStartConversation()')
+    const handlerStart = detailSource.indexOf('async function handleStartConversation(')
     const handlerEnd = detailSource.indexOf('// 悬浮聊天窗关闭', handlerStart)
     const handler = detailSource.slice(handlerStart, handlerEnd)
     expect(handler).toMatch(/chatFloatingConversationId\.value = result\.data\.id/)

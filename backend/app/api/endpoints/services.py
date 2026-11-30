@@ -23,6 +23,7 @@ from app.schemas.booster_service import (
 from app.schemas.order import OrderResponse
 from app.schemas.user import MessageResponse
 from app.services.chat_service import get_chat_service
+from app.services.checkout_service import reserve_checkout
 from app.services.order_service import get_order_service
 
 router = APIRouter(prefix="/services", tags=["services"])
@@ -197,6 +198,9 @@ async def order_from_service(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> OrderResponse:
+    intent, existing = await reserve_checkout(db, current_user.id, "service", service_id, payload)
+    if existing is not None:
+        return OrderResponse.model_validate(existing)
     service = await _get_service_or_404(db, service_id)
     if not service.is_available:
         raise HTTPException(
@@ -211,6 +215,8 @@ async def order_from_service(
         current_user=current_user,
     )
 
+    if intent is not None:
+        intent.order_id = order.id
     await notify_user(
         db, user_id=service.booster_id, type=NotificationType.ORDER_ACCEPTED,
         title="服务卡收到新订单", content=order.title, link=f"/orders/{order.id}", ref_id=order.id,

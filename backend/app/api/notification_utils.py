@@ -70,10 +70,7 @@ async def notify_user(
 
     should_push = (type == NotificationType.SYSTEM_ANNOUNCEMENT and "新订单" in title) or type in (NotificationType.ORDER_ACCEPTED, NotificationType.NEW_MESSAGE)
     if should_push:
-        try:
-            await push_user_notification(db, user_id, payload)
-        except Exception:
-            logger.debug("Web Push failed for user %s", user_id, exc_info=True)
+        await run_after_commit(lambda: push_user_notification(user_id, payload))
 
 
 @dataclass(frozen=True)

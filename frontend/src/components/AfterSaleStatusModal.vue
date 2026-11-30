@@ -50,14 +50,14 @@ const assistLoading = ref(false)
 // 只操作进行中的那笔；没有（已被后台处理）时只展示最近一条终态
 const pendingItems = computed(() => items.value.filter((item) => item.status === 'PENDING'))
 const selectedCase = ref(null)
-const pending = computed(() => pendingItems.value.find((item) => item.id === selectedCase.value) || pendingItems.value[0] || null)
+const display = computed(() => items.value.find((item) => item.id === selectedCase.value) || items.value[0] || null)
+const pending = computed(() => display.value?.status === 'PENDING' ? display.value : null)
+const nonMonetary = computed(() => display.value != null && Number(display.value.amount) === 0)
 watch(selectedCase, () => {
   confirmWithdraw.value = false
   confirmAccept.value = false
   lightbox.value = { visible: false, index: 0 }
 })
-const latest = computed(() => (items.value.length ? items.value[0] : null))
-const display = computed(() => pending.value || latest.value)
 // 打手同意退款时实际最多扣款额：后端按平台承担服务费后的净额计算；
 // 旧接口没有该字段时回落到申请金额，避免按钮空白。
 const boosterPayableAmount = computed(() => {
@@ -94,7 +94,7 @@ async function load() {
   loading.value = false
   if (result.success) {
     items.value = result.data || []
-    selectedCase.value = pendingItems.value[0]?.id ?? null
+    selectedCase.value = pendingItems.value[0]?.id ?? items.value[0]?.id ?? null
   } else {
     items.value = []
     error.value = result.error || '加载售后信息失败'
@@ -147,10 +147,10 @@ async function handleAccept() {
   const result = await store.acceptAfterSale(props.orderId, target.id)
   accepting.value = false
   if (!result.success) {
-    error.value = result.error || '同意退款失败，请稍后重试'
+    error.value = result.error || '处理售后失败，请稍后重试'
     return
   }
-  emit('accepted')
+  emit('accepted', { nonMonetary: Number(target.amount) === 0 })
   emit('update:modelValue', false)
 }
 
@@ -200,25 +200,33 @@ function close() {
         </div>
 
         <template v-else-if="display">
-          <label v-if="!isBoosterView && pendingItems.length > 1" class="mt-4 block">
-            <span class="label">进行中的售后</span>
-            <select v-model="selectedCase" class="input" :disabled="withdrawing">
-              <option v-for="item in pendingItems" :key="item.id" :value="item.id">#{{ item.id }} · {{ item.booster?.username || '打手' }} #{{ item.booster_id }} · {{ formatPrice(item.amount) }}</option>
+          <label v-if="items.length > 1" class="mt-4 block">
+            <span class="label">售后记录</span>
+            <select v-model="selectedCase" class="input" :disabled="withdrawing || accepting">
+              <option v-for="item in items" :key="item.id" :value="item.id">#{{ item.id }} · {{ getAfterSaleStatusLabel(item.status) }} · {{ item.booster?.username || '打手' }} #{{ item.booster_id }} · {{ formatPrice(item.amount) }}</option>
             </select>
           </label>
-          <p class="mt-3 text-sm text-ink-2">
-            <template v-if="isBoosterView">
-              老板发起了售后，平台核实处理期间该单暂不能提现；同意后将按你实际到账金额扣划给老板，平台已收取的服务费由平台承担，结案后提现限制解除。
+          <p v-if="pending" class="mt-3 text-sm text-ink-2">
+            <template v-if="nonMonetary">本次申请仅需服务协助，处理完结后双方均无资金变动。</template>
+            <template v-else-if="isBoosterView">
+              老板申请了退款。处理中仅预留本案预计扣款，其他可提现余额仍可使用。
             </template>
             <template v-else>
-              订单 #{{ display.order_id }} 的售后申请，平台核实处理期间该单打手暂不能提现。
+              订单 #{{ display.order_id }} 的退款申请正在处理，当前名额的预计扣款已预留。
             </template>
           </p>
           <dl class="mt-4 space-y-2 rounded-xl bg-surface-2 p-4 text-sm">
             <div class="flex items-center justify-between gap-3">
-              <dt class="text-ink-2">售后金额</dt>
+              <dt class="text-ink-2">申请金额</dt>
               <dd class="font-semibold tabular-nums text-price">{{ formatPrice(display.amount) }}</dd>
             </div>
+            <div v-if="display.refunded_amount != null" class="flex justify-between gap-3">
+              <dt>实际退款</dt><dd>{{ formatPrice(display.refunded_amount) }}</dd>
+            </div>
+            <div v-if="display.resolved_at" class="flex justify-between gap-3">
+              <dt>处理时间</dt><dd>{{ formatDateTime(display.resolved_at) }}</dd>
+            </div>
+            <div v-if="display.decision_reason" class="mt-2"><dt>处理意见</dt><dd>{{ display.decision_reason }}</dd></div>
             <div v-if="isBoosterView && pending" class="flex items-center justify-between gap-3">
               <dt class="text-ink-2">实际最多扣款</dt>
               <dd class="font-semibold tabular-nums text-price">{{ formatPrice(boosterPayableAmount) }}</dd>
@@ -287,7 +295,9 @@ function close() {
               {{
                 accepting
                   ? '同意中...'
-                  : confirmAccept
+                  : nonMonetary
+                    ? (confirmAccept ? '再点一次确认结案' : '确认处理')
+                    : confirmAccept
                     ? `再点一次确认退款 ${formatPrice(boosterPayableAmount)}`
                     : `同意退款 ${formatPrice(boosterPayableAmount)}`
               }}
@@ -303,11 +313,12 @@ function close() {
             </button>
           </div>
           <p v-if="pending" class="mt-2 text-xs text-ink-3">
-            <template v-if="isBoosterView">
-              同意退款将按你实际到账金额 {{ formatPrice(boosterPayableAmount) }} 扣划给老板并结案（平台已收服务费由平台承担，不会多扣）；有异议可先联系平台协助裁定。
+            <template v-if="nonMonetary">本案扣款 ¥0.00。{{ isBoosterView ? '请先与老板核实服务诉求，完成后确认结案。' : '可在处理完成前撤回申请。' }}</template>
+            <template v-else-if="isBoosterView">
+              确认后扣款 {{ formatPrice(boosterPayableAmount) }}，平台承担已收服务费。如有异议可先联系平台。
             </template>
             <template v-else>
-              撤回后打手提现限制立即解除，该订单可重新发起售后。
+              撤回后将释放本案预留金额。
             </template>
           </p>
         </template>

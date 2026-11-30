@@ -10,7 +10,7 @@ MySQL / 改备份逻辑后执行），失败即说明备份不可用，需要立
     # 校验本地文件（CI 用）
     python -m scripts.verify_backup_restore --file /tmp/backup.sql.gz
 
-需要 MYSQL_ROOT_PASSWORD（建/删临时库需要 root 权限；由独立恢复演练容器提供）。校验项：
+RESTORE_DB_URL 必须指向独立演练实例。DB_URL 只读生产数据。校验项：
 1. dump 能被 mysql 客户端完整导入（无报错）；
 2. 临时库的 alembic 版本与代码 head 一致；
 3. 临时库的表集合与生产库一致；
@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from sqlalchemy import text
@@ -36,7 +37,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import settings
 
-SCRATCH_SUFFIX = "_restore_check"
 _KEY_TABLES = ("users", "wallets", "wallet_transactions", "orders")
 
 
@@ -44,18 +44,39 @@ def _mysql_bin() -> str:
     return os.environ.get("MYSQL_BIN", "mysql")
 
 
-def _root_url(database: str | None = None):
-    url = make_url(settings.DB_URL)
-    return url.set(
-        username=os.environ.get("MYSQL_ROOT_USER", "root"),
-        password=os.environ.get("MYSQL_ROOT_PASSWORD", ""),
-        database=database,
-    )
+def _restore_url():
+    raw = os.environ.get("RESTORE_DB_URL")
+    if not raw:
+        raise RuntimeError("请配置独立演练数据库 RESTORE_DB_URL")
+    return make_url(raw)
+
+
+async def check_source_reader() -> None:
+    """Check the actual network identity and grants, including mandatory roles."""
+    source_url = make_url(settings.DB_URL)
+    engine = create_async_engine(source_url)
+    try:
+        async with engine.connect() as conn:
+            user, partial_revokes = (await conn.execute(
+                text("SELECT CURRENT_USER(), @@global.partial_revokes")
+            )).one()
+            grants = set((await conn.execute(text("SHOW GRANTS"))).scalars())
+        db = source_url.database or ""
+        grant_db = db if partial_revokes else db.replace("_", "\\_")
+        principal = "`gbp_restore_reader`@`%`"
+        expected = {
+            f"GRANT USAGE ON *.* TO {principal}",
+            f"GRANT SELECT ON `{grant_db}`.* TO {principal}",
+        }
+        if user != "gbp_restore_reader@%" or grants != expected:
+            raise RuntimeError("生产恢复读取账号必须仅具有业务库 SELECT 权限，请核查账号与角色授权")
+    finally:
+        await engine.dispose()
 
 
 def _defaults_file() -> Path:
     from app.services.db_backup_service import _quote_option_value
-    url = _root_url()
+    url = _restore_url()
     lines = [
         "[client]",
         f"host={_quote_option_value(url.host or '127.0.0.1')}",
@@ -63,6 +84,10 @@ def _defaults_file() -> Path:
         f"user={_quote_option_value(url.username)}",
         "default-character-set=utf8mb4",
     ]
+    if socket := url.query.get("unix_socket"):
+        lines.extend(["protocol=SOCKET", f"socket={_quote_option_value(socket)}"])
+    else:
+        lines.append("protocol=TCP")
     if url.password:
         lines.append(f"password={_quote_option_value(url.password)}")
     fd, name = tempfile.mkstemp(prefix="restore-check-", suffix=".cnf")
@@ -87,7 +112,9 @@ def _import_dump(dump_path: Path, database: str) -> None:
     try:
         command = [
             _mysql_bin(),
-            f"--defaults-extra-file={defaults}",
+            f"--defaults-file={defaults}",
+            "--binary-mode",
+            "--local-infile=0",
             *_client_tls_args(),
             database,
         ]
@@ -173,15 +200,23 @@ def _code_head() -> str:
 
 async def verify(dump_path: Path) -> list[str]:
     source_db = make_url(settings.DB_URL).database
-    scratch = f"{source_db}{SCRATCH_SUFFIX}"
-    root = create_async_engine(_root_url(), pool_pre_ping=False)
+    scratch = "restore_" + uuid.uuid4().hex
+    if not source_db:
+        raise RuntimeError("未指定源数据库")
+    source = create_async_engine(settings.DB_URL, pool_pre_ping=False)
+    created = False
+    root = create_async_engine(_restore_url(), pool_pre_ping=False)
     problems: list[str] = []
     try:
+        source_uuid = await _scalar(source, "SELECT @@server_uuid")
+        target_uuid = await _scalar(root, "SELECT @@server_uuid")
+        if not source_uuid or not target_uuid or source_uuid == target_uuid:
+            raise RuntimeError("恢复目标与源数据库必须是独立的 MySQL 实例")
         async with root.begin() as conn:
-            await conn.execute(text(f"DROP DATABASE IF EXISTS `{scratch}`"))
             await conn.execute(
                 text(f"CREATE DATABASE `{scratch}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
             )
+        created = True
         await asyncio.to_thread(_import_dump, dump_path, scratch)
 
         restored_tables = await _tables(root, scratch)
@@ -193,7 +228,7 @@ async def verify(dump_path: Path) -> list[str]:
         if restored_version != head:
             problems.append(f"alembic 版本不一致：备份 {restored_version}，代码 {head}")
 
-        source_tables = await _tables(root, source_db)
+        source_tables = await _tables(source, source_db)
         missing = sorted(source_tables - restored_tables)
         if missing:
             problems.append(f"恢复后缺少表：{missing}")
@@ -201,16 +236,20 @@ async def verify(dump_path: Path) -> list[str]:
         for table in _KEY_TABLES:
             if table not in restored_tables:
                 continue
-            live = int(await _scalar(root, f"SELECT COUNT(*) FROM `{source_db}`.`{table}`") or 0)
+            live = int(await _scalar(source, f"SELECT COUNT(*) FROM `{table}`") or 0)
             restored = int(await _scalar(root, f"SELECT COUNT(*) FROM `{scratch}`.`{table}`") or 0)
             # 备份是某个时间点的快照，之后的新数据只会让生产库更多；恢复出来的
             # 行数明显少于生产（低于一半）说明备份不完整。
             if live > 0 and restored * 2 < live:
                 problems.append(f"{table} 行数异常：生产 {live}，恢复 {restored}")
     finally:
-        async with root.begin() as conn:
-            await conn.execute(text(f"DROP DATABASE IF EXISTS `{scratch}`"))
-        await root.dispose()
+        try:
+            if created:
+                async with root.begin() as conn:
+                    await conn.execute(text(f"DROP DATABASE `{scratch}`"))
+        finally:
+            await root.dispose()
+            await source.dispose()
     return problems
 
 

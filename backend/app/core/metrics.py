@@ -129,7 +129,9 @@ class MetricsMiddleware:
             await self.app(scope, receive, send_wrapper)
         finally:
             route = scope.get("route")
-            template = getattr(route, "path", None) or "unmatched"
+            # Included FastAPI routers keep their local route and the full matched template separately.
+            effective = scope.get("fastapi", {}).get("effective_route_context")
+            template = getattr(effective, "path_format", None) or getattr(route, "path", None) or "unmatched"
             if scope.get("path", "").startswith("/uploads/"):
                 template = "/uploads/*"
             method = scope.get("method", "GET")

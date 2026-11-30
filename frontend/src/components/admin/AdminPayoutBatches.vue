@@ -30,8 +30,9 @@ function noticeClass(type) {
 // OPEN=待导回执（警示色），CLOSED=已导回执（成功色），与提现状态标签同一套语义色
 function batchStatusMeta(status) {
   if (status === 'CLOSED') {
-    return { label: '已导回执', tagClass: '!bg-success-soft !text-success' }
+    return { label: '已核销', tagClass: '!bg-success-soft !text-success' }
   }
+  if (status === 'PARTIAL') return { label: '部分核销', tagClass: '!bg-warning-soft !text-warning' }
   return { label: '待导回执', tagClass: '!bg-warning-soft !text-warning' }
 }
 
@@ -77,6 +78,7 @@ function isExportDisabled(batch) {
 }
 
 async function handleExport(batch) {
+  if (batch.exported_at && !window.confirm('已导出过此批次。重新下载前请核对渠道提交记录，避免重复打款。')) return
   notice.value = { type: '', text: '' }
   payoutStore.clearError()
   actionKey.value = `export-${batch.id}`
@@ -84,6 +86,7 @@ async function handleExport(batch) {
   actionKey.value = ''
   if (result.success) {
     batch.can_edit = false
+    batch.exported_at ||= new Date().toISOString()
     notice.value = { type: 'success', text: `已导出付款文件：${result.filename || '付款文件.xls'}` }
   } else {
     notice.value = { type: 'error', text: result.error || '导出付款文件失败' }
@@ -147,6 +150,28 @@ async function removeFromBatch(batch, item = null) {
   }
 }
 
+async function reviewException(batch, entry) {
+  const reason = window.prompt('请填写向渠道核实后的处理说明。此次复核只关闭这条异常，提现金额和钱包保持原值。')
+  if (!reason?.trim() || busy.value) return
+  if (reason.trim().length > 200) {
+    notice.value = { type: 'error', text: '处理说明最多 200 字' }
+    return
+  }
+  actionKey.value = 'review'
+  try {
+    const result = await payoutStore.reviewException(batch.id, entry.key, reason.trim())
+    await Promise.all([payoutStore.fetchBatch(batch.id), payoutStore.fetchBatches({ page: pagination.value.page })])
+    notice.value = result.success ? { type: 'success', text: '已记录复核说明' } : { type: 'error', text: result.error }
+  } finally {
+    actionKey.value = ''
+  }
+}
+
+function canReviewException(entry, items) {
+  const withdrawal = items.find(item => item.id === (entry.withdrawal_id || entry.seq))
+  return entry.key && !(withdrawal?.receipt_issue || ['PENDING', 'APPROVED'].includes(withdrawal?.status))
+}
+
 function closeImportResult() {
   importResult.value = null
 }
@@ -191,6 +216,7 @@ onMounted(() => {
             <div class="flex flex-wrap items-center gap-2">
               <h3 class="text-xl font-semibold text-ink-1">#{{ batch.id }} {{ categoryLabel(batch.category) }}分类</h3>
               <span class="tag" :class="batchStatusMeta(batch.status).tagClass">{{ batchStatusMeta(batch.status).label }}</span>
+              <span v-if="batch.status === 'PARTIAL'" class="text-xs text-warning">待核销 {{ batch.remaining_count }} 笔 · 待核对回执行 {{ batch.unresolved_rows }} 行</span>
             </div>
             <p class="mt-2 text-sm text-ink-2">{{ batch.remark || '（无备注）' }}</p>
             <p class="mt-1 text-xs text-ink-3">创建于 {{ formatDateTime(batch.created_at) }} · 共 {{ batch.item_count }} 笔</p>
@@ -199,7 +225,7 @@ onMounted(() => {
         </div>
 
         <!-- 已导回执：导入时间 / 渠道批次号 / 成功与失败快照 -->
-        <div v-if="batch.status === 'CLOSED'" class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div v-if="batch.imported_at" class="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div class="info-tile">
             <p class="info-tile__label">导入时间</p>
             <p class="info-tile__value">{{ formatDateTime(batch.imported_at) }}</p>
@@ -252,6 +278,13 @@ onMounted(() => {
             <p class="text-xs text-ink-3">
               仍可导出 {{ payoutStore.currentBatch.exportable_count ?? 0 }} 笔（待审核 / 待打款）；已打款、已驳回的提现不再导出。
             </p>
+            <ul v-if="payoutStore.currentBatch.receipt_exceptions?.length" class="mt-2 space-y-1 text-sm text-warning">
+              <li v-for="(entry, index) in payoutStore.currentBatch.receipt_exceptions" :key="index">
+                <span v-if="entry.reference_no">渠道批次 {{ entry.reference_no }} · </span><span v-if="entry.row_number">明细第 {{ entry.row_number }} 行 · </span>回执序号 {{ entry.seq ?? '未提供' }} · {{ entry.status }} · {{ entry.reason }}
+                <button v-if="canReviewException(entry, payoutStore.currentBatch.items)"
+                        class="btn-ghost" type="button" :disabled="busy" @click="reviewException(batch, entry)">记录复核说明</button>
+              </li>
+            </ul>
             <div class="mt-2 overflow-x-auto">
               <table class="data-table">
                 <thead>
@@ -263,7 +296,7 @@ onMounted(() => {
                     <th>金额</th>
                     <th>状态</th>
                     <th v-if="batch.can_edit">操作</th>
-                    <th v-if="batch.status === 'CLOSED'">打款结果</th>
+                    <th v-if="batch.imported_at">打款结果</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -284,8 +317,8 @@ onMounted(() => {
                       </span>
                     </td>
                     <td v-if="batch.can_edit"><button type="button" class="btn-ghost" :disabled="busy" @click="removeFromBatch(batch, item)">移出</button></td>
-                    <td v-if="batch.status === 'CLOSED'" :class="payoutResultClass(item.payout_result)">
-                      {{ payoutResultLabel(item.payout_result) }}
+                    <td v-if="batch.imported_at" :class="payoutResultClass(item.payout_result)">
+                      {{ item.receipt_issue || payoutResultLabel(item.payout_result) }}
                     </td>
                   </tr>
                 </tbody>

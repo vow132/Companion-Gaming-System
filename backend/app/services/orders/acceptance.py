@@ -445,7 +445,7 @@ class OrderAcceptanceMixin:
             )
         # 平台商品订单：与大厅可见范围同口径（勾选了该商品、等级满足规格）。
         product_eligible = await self._db.execute(
-            select(Order.id).where(Order.id == order_id, _product_hall_scope(booster))
+            select(Order.id).where(Order.id == order_id, _product_hall_scope(locked_booster))
         )
         if product_eligible.scalar_one_or_none() is None:
             raise HTTPException(
@@ -641,6 +641,12 @@ class OrderAcceptanceMixin:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="订单不存在",
             )
+
+        if order.product_id is not None:
+            legacy_level = select(ProductSku.required_level).where(ProductSku.id == Order.sku_id).scalar_subquery()
+            required = await self._db.scalar(select(purchased_level(legacy_level)).where(Order.id == order.id))
+            if required == BoosterLevel.ACE.value and locked_booster.booster_level != BoosterLevel.ACE.value:
+                raise HTTPException(400, "该订单需要王牌打手，请选择符合购买规格的打手")
 
         if order.status != OrderStatus.PENDING:
             raise HTTPException(

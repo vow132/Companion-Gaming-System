@@ -9,6 +9,7 @@
   发布者一律不收服务费，全局设置只对老板自己的账号生效）。
 """
 
+from uuid import uuid4
 from decimal import Decimal
 
 from httpx import AsyncClient
@@ -515,7 +516,7 @@ async def test_service_card_order_bakes_global_rate(
     service_id = await _create_service()
     resp = await client.post(
         f"/services/{service_id}/order",
-        json={"price": "100.00"},
+        json={"price": "100.00", "checkout": {"intent_id": str(uuid4()), "unit_price": "50", "payable": "100"}},
         headers=auth_header(admin_user),
     )
     assert resp.status_code == 201, resp.text
@@ -528,7 +529,7 @@ async def test_service_card_order_bakes_global_rate(
     service_id = await _create_service()
     resp = await client.post(
         f"/services/{service_id}/order",
-        json={"price": "100.00"},
+        json={"price": "100.00", "checkout": {"intent_id": str(uuid4()), "unit_price": "50", "payable": "100"}},
         headers=auth_header(admin_user),
     )
     assert resp.status_code == 201, resp.text

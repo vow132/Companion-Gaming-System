@@ -10,6 +10,7 @@ import { syncServerTime } from '@/utils/display'
 import { getNextRetryDelayMs, shouldRetryRequest } from '@/utils/apiRetry'
 import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
 import { announceRefresh, findRefreshedTokens, isNewerRefresh, refreshClaims } from '@/utils/tokenStorage'
+import { privateSessionEpoch } from '@/utils/privateSession'
 import { pendingSessionRotation } from '@/utils/sessionRotation'
 
 const rawApiBaseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
@@ -34,6 +35,10 @@ const api = axios.create({
 api.interceptors.request.use(
   (config) => {
     const authStore = useAuthStore()
+    if (config.privateEpoch != null && config.privateEpoch !== privateSessionEpoch()) {
+      return Promise.reject({ stale: true, message: '登录会话已切换' })
+    }
+    config.privateEpoch = privateSessionEpoch()
     const token = authStore.accessToken
     config.authGeneration = authStore.sessionGeneration
     
@@ -152,11 +157,17 @@ function readRetryAfterSeconds(error) {
 api.interceptors.response.use(
   // 每个响应的 Date 头用于校准服务器时钟（倒计时锚点），见 display.js
   (response) => {
+    if (response.config?.privateEpoch != null && response.config.privateEpoch !== privateSessionEpoch()) {
+      return Promise.reject({ stale: true, message: '登录会话已切换' })
+    }
     syncServerTime(response.headers?.date)
     return response
   },
   async (error) => {
     const originalRequest = error.config
+    if (error.stale || (originalRequest?.privateEpoch != null && originalRequest.privateEpoch !== privateSessionEpoch())) {
+      return Promise.reject({ stale: true, message: '登录会话已切换' })
+    }
     const authStore = useAuthStore()
 
     // 网络层失败（超时/连接被重置，没收到任何响应）且为幂等 GET：

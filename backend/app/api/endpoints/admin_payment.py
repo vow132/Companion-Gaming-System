@@ -60,7 +60,7 @@ def _settings_response(
     setting: PaymentSetting, gateways: list[PaymentGateway]
 ) -> PaymentSettingResponse:
     """全局设置 + 网关列表；顶层旧字段镜像「当前启用」的那一家。"""
-    active = next((item for item in gateways if item.is_active), None)
+    active = payment_gateway_service.selected_gateway(gateways)
     return PaymentSettingResponse(
         enabled=setting.enabled,
         min_amount=setting.min_amount,
@@ -109,7 +109,7 @@ async def update_payment_settings(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> PaymentSettingResponse:
-    setting = await recharge_service.get_or_create_payment_setting(db)
+    setting = await payment_gateway_service.lock_gateway_settings(db)
     setting.enabled = payload.enabled
     setting.min_amount = Decimal(str(payload.min_amount)).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -125,8 +125,12 @@ async def update_payment_settings(
         or payload.wxpay_enabled is not None
     )
     if legacy_touched:
-        gateways = await payment_gateway_service.list_gateways(db)
-        active = next((item for item in gateways if item.is_active), None)
+        await db.flush()
+        gateways = await payment_gateway_service.list_gateways(db, lock=True)
+        selected = [item for item in gateways if item.is_active]
+        if len(selected) > 1:
+            raise HTTPException(409, "历史网关选择冲突，请在支付设置中重新选定当前使用的网关")
+        active = selected[0] if selected else None
         if active is None and gateways:
             # 有网关但都不是「当前使用」：旧前端没有这个概念，落到第一条上
             active = gateways[0]
@@ -147,32 +151,22 @@ async def update_payment_settings(
                     enabled=True,
                 )
         else:
-            if payload.pay_address:
-                # 旧字段同样要过新规则：只填域名必须当场报错，
-                # 否则会静默打到根路径下另一个商户入口
-                try:
-                    payment_gateway_service.normalize_submit_url(
-                        payload.pay_address, append_submit_php=active.append_submit_php
-                    )
-                except payment_gateway_service.GatewayAddressError as err:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST, detail=str(err)
-                    ) from err
-                active.submit_url = payload.pay_address
-            if payload.epay_id:
-                active.merchant_id = payload.epay_id
-            if payload.epay_key:
-                active.secret_key = payload.epay_key
-            if payload.alipay_enabled is not None:
-                active.alipay_enabled = payload.alipay_enabled
-            if payload.wxpay_enabled is not None:
-                active.wxpay_enabled = payload.wxpay_enabled
+            active = await payment_gateway_service.get_gateway(db, active.id, lock=True)
+            await payment_gateway_service.update_gateway(
+                db, active.id, name=active.name, submit_url=payload.pay_address or active.submit_url,
+                append_submit_php=active.append_submit_php, merchant_id=payload.epay_id or active.merchant_id,
+                secret_key=payload.epay_key, query_url=active.query_url, enabled=active.enabled,
+                alipay_enabled=active.alipay_enabled if payload.alipay_enabled is None else payload.alipay_enabled,
+                wxpay_enabled=active.wxpay_enabled if payload.wxpay_enabled is None else payload.wxpay_enabled,
+            )
 
+    if audit := db.info.get("admin_audit"):
+        audit.reason = "保存支付设置字段 " + "、".join(sorted(payload.model_fields_set))
     setting.updated_by = current_admin.id
     await db.flush()
     await db.refresh(setting)
 
-    gateways = await payment_gateway_service.list_gateways(db)
+    gateways = await payment_gateway_service.list_gateways(db, lock=True)
     return _settings_response(setting, gateways)
 
 

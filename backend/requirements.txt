@@ -2,23 +2,24 @@
 # Python 3.12+
 
 # Web Framework
-fastapi==0.115.12
+fastapi==0.165.0
+starlette==1.10.0
 uvicorn[standard]==0.34.0
-python-multipart==0.0.20
+python-multipart==0.0.34
 
 # Database
 sqlalchemy[asyncio]==2.0.40
-aiomysql==0.2.0
+aiomysql==0.3.2
 alembic==1.15.2
 
 # Configuration & Validation
 pydantic==2.10.6
 pydantic-settings==2.8.1
-python-dotenv==1.1.0
+python-dotenv==1.2.4
 
 # Authentication & Security
-PyJWT==2.10.1
-cryptography==44.0.2
+PyJWT==2.15.1
+cryptography==50.0.2
 
 bcrypt==4.2.1
 
@@ -30,7 +31,7 @@ httpx==0.28.1
 email-validator==2.2.0
 python-dateutil==2.9.0.post0
 captcha==0.7.1
-Pillow==11.3.0
+Pillow==13.0.0
 nh3==0.3.8
 
 # Excel (legacy .xls) for payout receipt import/export

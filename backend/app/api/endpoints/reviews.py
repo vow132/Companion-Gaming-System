@@ -3,14 +3,14 @@
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 from app.models.order import Order, OrderClaim
-from app.models.user import UserRole
+from app.models.user import User, UserRole
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.notification_utils import notify_user
 from app.models.notification import NotificationType
 from app.schemas.review import (
     ReviewCreate,
-    ReviewListResponse,
+    ReviewListResponse, PublicReviewList,
     ReviewResponse,
     ReviewUpdate,
 )
@@ -86,19 +86,25 @@ async def get_order_reviews(
         if claim is None:
             raise HTTPException(403, "仅订单参与者可以查看评价")
     reviews = await service.get_order_reviews(order_id)
+    if current_user.role != UserRole.ADMIN and current_user.id != order.user_id:
+        reviews = [r for r in reviews if current_user.id in (r.reviewer_id, r.target_id)]
     return ReviewListResponse(items=reviews, total=len(reviews))
 
 
 @router.get(
     "/users/{user_id}/reviews",
-    response_model=ReviewListResponse,
+    response_model=PublicReviewList,
     summary="获取用户收到的评价",
 )
 async def get_user_reviews(
     user_id: int,
     db: DatabaseSession,
-) -> ReviewListResponse:
+) -> PublicReviewList:
     """List reviews received by a user. Public endpoint."""
     service = get_review_service(db)
+    target = await db.get(User, user_id)
+    if target is None or target.role != UserRole.BOOSTER or not target.is_active:
+        raise HTTPException(404, "达人不存在")
     reviews, avg = await service.get_user_reviews(user_id)
-    return ReviewListResponse(items=reviews, total=len(reviews), average_rating=avg)
+    from app.services.product_service import public_review
+    return PublicReviewList(items=[public_review(r) for r in reviews], total=len(reviews), average_rating=avg)

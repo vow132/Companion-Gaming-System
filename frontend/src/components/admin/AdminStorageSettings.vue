@@ -357,7 +357,7 @@ onUnmounted(() => {
           <div>
             <p class="text-sm font-semibold text-ink-1">腾讯云 COS 配置</p>
             <p class="mt-1 text-xs leading-5 text-ink-3">
-              当前使用本地存储，下面配置仍可填写和测试；保存后切换存储方式才真正生效。
+              更换媒体桶前，先复制历史媒体并保留原桶读取权限。请在维护时段切回本地写入、补齐增量，再保存新桶以核验内容。本地写入期间，仅存于云端的旧附件可能暂时无法打开。
             </p>
           </div>
           <button

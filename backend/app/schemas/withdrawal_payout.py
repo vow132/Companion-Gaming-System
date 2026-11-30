@@ -77,6 +77,8 @@ class PayoutBatchItemResponse(BaseModel):
     account_no: str = Field(description="收款账号")
     status: str = Field(description="提现状态")
     created_at: datetime = Field(description="申请时间")
+    in_transit_at: datetime | None = None
+    receipt_issue: str | None = None
     payout_result: str | None = Field(default=None, description="回执导入后的打款结果：PAID / REJECTED / SKIPPED；批次未导回执时为 null")
 
     @field_serializer("created_at")
@@ -95,9 +97,12 @@ class PayoutBatchSummaryResponse(BaseModel):
     item_count: int = Field(description="批次笔数")
     total_amount: Decimal = Field(description="批次总金额")
     status: WithdrawalPayoutBatchStatus = Field(description="批次状态：OPEN / CLOSED")
+    remaining_count: int = 0
+    unresolved_rows: int = 0
     can_edit: bool = False
     created_by: int | None = Field(default=None, description="创建管理员ID")
     created_at: datetime = Field(description="创建时间")
+    exported_at: datetime | None = None
     imported_at: datetime | None = Field(default=None, description="导入回执时间")
     imported_by: int | None = Field(default=None, description="导入回执管理员ID")
     reference_no: str | None = Field(default=None, description="渠道批次号")
@@ -106,16 +111,21 @@ class PayoutBatchSummaryResponse(BaseModel):
     fail_count: int | None = Field(default=None, description="导入回执时实际失败笔数")
     fail_amount: Decimal | None = Field(default=None, description="导入回执时实际失败金额")
 
-    @field_serializer("created_at", "imported_at")
+    @field_serializer("created_at", "imported_at", "exported_at")
     def serialize_dt(self, value: datetime | None) -> str | None:
         return serialize_datetime_utc(value)
 
     model_config = ConfigDict(from_attributes=True)
 
 
+class ReceiptExceptionReview(BaseModel):
+    reason: str = Field(min_length=1, max_length=200)
+
+
 class PayoutBatchDetailResponse(PayoutBatchSummaryResponse):
     """打款批次详情 = 汇总 + 可导出笔数 + 明细列表。"""
 
+    receipt_exceptions: list[dict] = Field(default_factory=list, description="尚待核对的回执行")
     exportable_count: int = Field(description="仍可导出的提现笔数（待审核/待打款）")
     items: list[PayoutBatchItemResponse] = Field(description="批次明细（按提现ID升序）")
 

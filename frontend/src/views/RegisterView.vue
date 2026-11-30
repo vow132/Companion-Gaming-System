@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import { authDestination } from '@/utils/authDestination'
 import AuthShell from '@/components/auth/AuthShell.vue'
 import { useCountdown } from '@/composables/useCountdown'
 import { useAuthStore } from '@/stores/auth'
@@ -206,7 +207,7 @@ async function handleRegister() {
     { emailCode: emailCodeRequired.value ? emailCode.value : '', remember: remember.value, inviteCode: inviteCode.value },
   )
   if (result.success) {
-    router.push('/')
+    router.push(authDestination(router, route.query.redirect) || '/')
     return
   }
 
@@ -421,7 +422,7 @@ onMounted(async () => {
       <div class="cyber-divider"></div>
 
       <div class="grid gap-3 sm:grid-cols-2">
-        <router-link to="/login" class="btn-secondary w-full py-3">
+        <router-link :to="{ name: 'login', query: { redirect: authDestination(router, route.query.redirect) } }" class="btn-secondary w-full py-3">
           {{ copy.alreadyHaveOne }}
         </router-link>
         <router-link to="/" class="btn-ghost w-full py-3">

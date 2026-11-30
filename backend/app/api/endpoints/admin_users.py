@@ -326,6 +326,18 @@ async def set_admin_user_status(
     user = await _load_user(user_id, db)
     if user.id == current_admin.id and not payload.is_active:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能禁用自己的账户")
+    if not payload.is_active and user.role == UserRole.ADMIN:
+        # Lock every administrator in a fixed order. Authentication may have
+        # finished before another administrator revoked this caller.
+        enabled_ids = set(await db.scalars(select(User.id).where(
+            User.role == UserRole.ADMIN, User.is_active.is_(True)
+        ).order_by(User.id).with_for_update()))
+        if current_admin.id not in enabled_ids:
+            raise HTTPException(403, "当前管理员账号已停用")
+        if not (enabled_ids - {user.id}):
+            raise HTTPException(409, "必须保留至少一名启用的管理员")
+    if audit := db.info.get("admin_audit"):
+        audit.reason = "启用账户" if payload.is_active else "停用账户并吊销设备会话"
     user.is_active = payload.is_active
     if not payload.is_active:
         # 禁用账号：吊销全部设备会话，并断开已建立的 WebSocket
@@ -450,9 +462,9 @@ async def adjust_admin_user_deposit(
         wallet,
         delta=payload.delta,
         tx_type=(
-            WalletTransactionType.DEPOSIT_TRANSFER_IN
+            WalletTransactionType.ADMIN_DEPOSIT_IN
             if payload.delta > 0
-            else WalletTransactionType.DEPOSIT_TRANSFER_OUT
+            else WalletTransactionType.ADMIN_DEPOSIT_OUT
         ),
         operator_id=current_admin.id,
         remark=payload.remark,

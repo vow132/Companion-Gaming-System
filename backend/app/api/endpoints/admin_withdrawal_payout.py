@@ -31,6 +31,7 @@ from app.schemas.withdrawal_payout import (
     PayoutBatchDetailResponse,
     PayoutBatchListResponse,
     PayoutBatchSummaryResponse,
+    ReceiptExceptionReview,
     SelectableWithdrawalsResponse,
 )
 from app.services.withdrawal_payout_service import WithdrawalPayoutService
@@ -136,6 +137,12 @@ async def list_selectable_withdrawals(
     )
 
 
+@router.post("/withdrawals/payout-batches/{batch_id}/exceptions/{key}/review", status_code=204)
+async def review_receipt_exception(batch_id: int, key: str, payload: ReceiptExceptionReview,
+                                   db: DatabaseSession, admin: Annotated[User, Depends(get_current_admin)]):
+    await WithdrawalPayoutService(db).review_receipt_exception(batch_id, key, payload.reason)
+
+
 @router.delete("/withdrawals/payout-batches/{batch_id}", status_code=204)
 async def disband_batch(batch_id: int, db: DatabaseSession, current_admin: Annotated[User, Depends(get_current_admin)]):
     await WithdrawalPayoutService(db).remove_from_batch(batch_id)
@@ -174,7 +181,7 @@ async def export_payout_batch(
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> Response:
     svc = WithdrawalPayoutService(db)
-    content, filename = await svc.export_batch_xls(batch_id)
+    content, filename = await svc.export_batch_xls(batch_id, current_admin.id)
     return Response(
         content=content,
         media_type="application/vnd.ms-excel",

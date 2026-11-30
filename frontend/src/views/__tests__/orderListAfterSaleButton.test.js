@@ -100,7 +100,7 @@ describe('售后申请路由', () => {
     const routeStart = routerSource.indexOf("name: 'afterSaleApply'")
     const route = routerSource.slice(routeStart - 200, routeStart + 400)
     // 2026-11-29：允许附加 bossShell（老板访问时套老板端外壳）
-    expect(route).toMatch(/meta: \{ title: '售后申请', requiresAuth: true(, bossShell: '[^']+')? \}/)
+    expect(route).toMatch(/meta: \{[^}]*requiresAuth: true[^}]*objectView: true[^}]*\}/)
     // 挂在订单详情路由旁边（动态段兼容）
     expect(routerSource.indexOf("name: 'afterSaleApply'"))
       .toBeGreaterThan(routerSource.indexOf("name: 'order-detail'"))
@@ -147,9 +147,9 @@ describe('售后申请页（AfterSaleApplyView）', () => {
   })
 
   it('bounds the amount by the discounted price per claim', () => {
-    expect(applySource).toMatch(/:max="orderPrice \|\| undefined"/)
+    expect(applySource).toMatch(/:max="orderPrice"/)
     expect(applySource).toMatch(/售后金额不能超过每个名额的实付金额 \$\{formatPrice\(orderPrice\.value\)\}/)
-    expect(applySource).toMatch(/售后金额必须大于 0/)
+    expect(applySource).toMatch(/售后金额不能为负数/)
   })
 
   it('submits reason/amount/images and goes back on success', () => {
@@ -163,7 +163,7 @@ describe('售后申请页（AfterSaleApplyView）', () => {
   })
 })
 
-describe('钱包页售后禁提现（WalletView）', () => {
+describe('钱包页售后保留金额（WalletView）', () => {
   it('compiles WalletView with the after-sale guard', () => {
     compileView(walletSource, 'WalletView.vue')
   })
@@ -178,12 +178,12 @@ describe('钱包页售后禁提现（WalletView）', () => {
     expect(mounted).toMatch(/fetchAfterSaleGuard\(\)/)
   })
 
-  it('blocks withdrawal while an after-sale is pending and shows the notice', () => {
+  it('shows a reserve notice and permits requesting the unreserved balance', () => {
     const blocked = slice(walletSource, 'const afterSaleWithdrawBlocked = computed(', '\n)')
     expect(blocked).toMatch(/afterSalesStore\.hasPendingBoosterAfterSale/)
     expect(blocked).toMatch(/!authStore\.isAdmin/)
-    expect(walletSource).toMatch(/v-if="afterSaleWithdrawBlocked" class="message-warning mt-4">售后处理中，暂不能提现，请等待售后结案/)
-    expect(walletSource).toMatch(/:disabled="submittingWithdrawal \|\| walletStore\.submitting \|\| withdrawQuotaNotice\.blocked \|\| afterSaleWithdrawBlocked"/)
+    expect(walletSource).toMatch(/v-if="afterSaleWithdrawBlocked" class="message-warning mt-4">有待处理的售后。如涉及退款，提现后需保留相应金额。/)
+    expect(walletSource).toMatch(/:disabled="submittingWithdrawal \|\| walletStore\.submitting \|\| withdrawQuotaNotice\.blocked"/)
   })
 
   it('raises the same block when the backend rejects the submit with the after-sale copy', () => {
@@ -258,7 +258,7 @@ describe('管理后台售后管理 tab（AdminView）', () => {
   })
 
   it('states the platform bears the service fee in the approve confirmation', () => {
-    expect(adminSource).toMatch(/v-if="modal\.type === 'after-sale-approve'" class="message-warning">\s*通过后老板将收到 \{\{ formatPrice\(modal\.amount\) \}\}；平台已收取的订单服务费由平台承担，打手只按实际到账金额扣划。/)
+    expect(adminSource).toMatch(/v-else-if="modal\.type === 'after-sale-approve'" class="message-warning">\s*通过后老板将收到 \{\{ formatPrice\(modal\.amount\) \}\}；平台已收取的订单服务费由平台承担，打手只按实际到账金额扣划。/)
     expect(adminSource).toMatch(/if \(modal\.value\?\.type === 'after-sale-approve'\) return '通过售后申请'/)
     expect(adminSource).toMatch(/if \(modal\.value\?\.type === 'after-sale-reject'\) return '驳回售后申请'/)
   })

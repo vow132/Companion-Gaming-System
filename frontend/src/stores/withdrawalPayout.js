@@ -97,6 +97,15 @@ export const useWithdrawalPayoutStore = defineStore('withdrawalPayout', () => {
     }
   }
 
+  async function reviewException(batchId, key, reason) {
+    try {
+      await api.post('/admin/withdrawals/payout-batches/' + batchId + '/exceptions/' + key + '/review', { reason })
+      return { success: true }
+    } catch (e) {
+      return { success: false, error: e.message }
+    }
+  }
+
   async function removeFromBatch(batchId, withdrawalId) {
     const path = `/admin/withdrawals/payout-batches/${batchId}`
     try {
@@ -199,6 +208,7 @@ export const useWithdrawalPayoutStore = defineStore('withdrawalPayout', () => {
     fetchBatches,
     createBatch,
     removeFromBatch,
+    reviewException,
     fetchBatch,
     exportBatch,
     importReceipt,

@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from urllib.parse import parse_qs, urlsplit
 
+from app.schemas.checkout import CheckoutConfirmation
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from app.services.media_access import is_public_key
@@ -265,6 +266,7 @@ class BoosterProductSelectionResponse(BaseModel):
 
 
 class ProductOrderCreate(BaseModel):
+    checkout: CheckoutConfirmation | None = None
     sku_id: int = Field(ge=1)
     quantity: int = Field(default=1, ge=1, le=99)
     designated_booster_id: int | None = Field(default=None, ge=1)

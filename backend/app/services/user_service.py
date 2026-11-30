@@ -578,6 +578,7 @@ class UserService:
                 detail="管理员账号无需申请成为代练",
             )
 
+        user.booster_application_version = (user.booster_application_version or 0) + 1
         user.booster_application_status = BoosterApplicationStatus.PENDING
         user.booster_application_game = game_name
         user.booster_application_current_rank = current_rank
@@ -619,7 +620,7 @@ class UserService:
         admin: User,
         target_user_id: int,
         approve: bool,
-        booster_quota: int,
+        version: int | None = None,
         review_note: str | None = None,
     ) -> User:
         """Approve or reject a booster application."""
@@ -629,7 +630,8 @@ class UserService:
                 detail="只有管理员可以审核申请",
             )
 
-        user = await self.get_user_by_id(target_user_id)
+        user = await self._db.scalar(select(User).where(User.id == target_user_id).with_for_update()
+            .execution_options(populate_existing=True))
         if user is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -641,13 +643,16 @@ class UserService:
                 detail="不能审核管理员账号",
             )
 
+        if (user.booster_application_status != BoosterApplicationStatus.PENDING or
+            (version is not None and version != user.booster_application_version) or
+            (version is None and user.booster_application_version > 1)):
+            raise HTTPException(409, "申请已变更，请刷新待审列表")
         user.reviewed_by_admin_id = admin.id
         user.reviewed_at = datetime.now(timezone.utc)
         user.review_note = review_note
 
         if approve:
             user.role = UserRole.BOOSTER
-            user.booster_quota = booster_quota
             user.booster_application_status = BoosterApplicationStatus.APPROVED
             user.is_verified = True
         else:

@@ -46,6 +46,7 @@ frontend/node_modules/
 .claude/
 .superpowers/
 .worktrees/
+/.work/
 docs/superpowers/
 
 # Assets (large binary files)
@@ -61,6 +62,7 @@ config.md
 /scripts/*
 !/scripts/init-env.sh
 !/scripts/e2e_stack.py
+!/scripts/e2e_role_browser.py
 
 .venv/
 

@@ -155,11 +155,11 @@ async def test_adjust_deposit_credit_and_debit(
     # 流水：两条 DEPOSIT_TRANSFER_IN / OUT，操作人与备注齐全
     rows = await _tx_rows(db_session, user_id)
     assert len(rows) == 2
-    assert rows[0].type == WalletTransactionType.DEPOSIT_TRANSFER_IN
+    assert rows[0].type == WalletTransactionType.ADMIN_DEPOSIT_IN
     assert rows[0].amount == Decimal("15.50")
     assert rows[0].operator_id == admin_user["user"]["id"]
     assert rows[0].remark == "活动补偿存入"
-    assert rows[1].type == WalletTransactionType.DEPOSIT_TRANSFER_OUT
+    assert rows[1].type == WalletTransactionType.ADMIN_DEPOSIT_OUT
     assert rows[1].amount == Decimal("-5.50")
     assert rows[1].operator_id == admin_user["user"]["id"]
     assert rows[1].remark == "违规扣减"
@@ -170,8 +170,8 @@ async def test_adjust_deposit_credit_and_debit(
     )
     assert response.status_code == 200
     types = [item["type"] for item in response.json()["items"]]
-    assert "DEPOSIT_TRANSFER_IN" in types
-    assert "DEPOSIT_TRANSFER_OUT" in types
+    assert "ADMIN_DEPOSIT_IN" in types
+    assert "ADMIN_DEPOSIT_OUT" in types
 
 
 async def test_adjust_deposit_requires_remark(client: AsyncClient, registered_user: dict, admin_user: dict):
