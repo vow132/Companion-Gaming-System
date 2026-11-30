@@ -28,12 +28,12 @@
 
 ### 使用已发布的镜像
 
-| 服务 | 部署变量 | 当前可用的 GHCR 镜像地址 |
+| 包说明 | 部署变量 | GHCR 镜像地址 |
 | --- | --- | --- |
-| Companion Gaming System-前端 | `FRONTEND_IMAGE` | `ghcr.io/vow132/game-boosting-platform-frontend` |
-| Companion Gaming System-后端 | `BACKEND_IMAGE` | `ghcr.io/vow132/game-boosting-platform-backend` |
+| Companion Gaming System-前端 | `FRONTEND_IMAGE` | `ghcr.io/vow132/companion-gaming-system-frontend` |
+| Companion Gaming System-后端 | `BACKEND_IMAGE` | `ghcr.io/vow132/companion-gaming-system-backend` |
 
-发布流程已配置新包名 `companion-gaming-system-frontend` 和 `companion-gaming-system-backend`。首次成功发布并验证新包前，部署请使用上表的现有地址。
+已有部署如果在 `.env` 或服务器环境变量中指定了旧镜像地址，请在下次拉取前替换为上表的地址，并选用新包已发布的标签。
 
 1. 在 `.env` 中设置 `BACKEND_IMAGE` 和 `FRONTEND_IMAGE`。两个地址都追加同一次发布的 `:sha-<完整提交号>` 标签。已获得包读取权限的账号可先运行 `docker login ghcr.io`。
 2. 执行 `docker compose pull && docker compose up -d --wait`。后端启动时执行数据库迁移。按上述本机端口配置打开[俱乐部首页](http://127.0.0.1:8080)，使用初始化信息登录管理员账户。
