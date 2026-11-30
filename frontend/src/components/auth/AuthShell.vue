@@ -1,13 +1,6 @@
 <script setup>
-/**
- * 登录 / 注册外壳（2026-11-29 换成老板端新设计）：流体主视觉 + 衬线大标题 + 玻璃表单卡。
- * 表单内部仍是 LoginView / RegisterView 原有的 .input / .btn-* 结构，这里用作用域样式
- * 统一成 .bx 的视觉，不改表单逻辑。
- */
 import { computed } from 'vue'
 
-import FluidHero from '@/components/boss/FluidHero.vue'
-import { useSettingsStore } from '@/stores/settings'
 import { useSiteStore } from '@/stores/site'
 
 defineProps({
@@ -19,16 +12,13 @@ defineProps({
   spotlightMeta: { type: String, default: '' },
 })
 
-const settingsStore = useSettingsStore()
 const siteStore = useSiteStore()
-const isDark = computed(() => settingsStore.resolvedTheme === 'dark')
 const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
 const benefits = ['资金托管，确认后结算', '平台统一定价', '可指定心仪达人']
 </script>
 
 <template>
   <div class="bx auth">
-    <FluidHero :dark="isDark" />
     <div class="auth__inner bx-container">
       <section class="auth__story">
         <router-link :to="{ name: 'home' }" class="inline-flex items-center gap-2.5">
@@ -70,11 +60,9 @@ const benefits = ['资金托管，确认后结算', '平台统一定价', '可�
 .auth__panel {
   padding: 28px;
   border-radius: 28px;
-  background: var(--bx-glass);
+  background: var(--bx-surface);
   border: 1px solid var(--bx-line-strong);
-  backdrop-filter: blur(24px) saturate(150%);
-  -webkit-backdrop-filter: blur(24px) saturate(150%);
-  box-shadow: var(--bx-shadow-pop);
+  box-shadow: var(--bx-shadow);
 }
 
 /* —— 把旧表单控件统一成新设计 —— */

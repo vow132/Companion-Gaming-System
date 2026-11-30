@@ -298,3 +298,17 @@ export function serviceFeeBreakdown(price, ratePercent) {
   const net = (cents - feeCents) / 100
   return { ratePercent: rate, fee, net }
 }
+
+/** 按每个名额估算打手收入。已审核的实际金额应读取报名记录的快照。 */
+export function boosterFeeBreakdown(order, commission) {
+  if (order?.price == null || !Number.isFinite(Number(order.price))) return null
+  let rate = order.service_fee_rate
+  if (order.service_fee_source === 'OFF') rate = 0
+  if (order.service_fee_source === 'GLOBAL') {
+    if (commission?.enabled == null) return null
+    // 未命中档位时结算仍用发单时的费率，不跟随后台后来调整的全局费率。
+    if (commission.enabled && commission.current_name) rate = commission.current_rate
+  }
+  if (rate == null || String(rate).trim() === '' || !Number.isFinite(Number(rate))) return null
+  return serviceFeeBreakdown(order.price, rate)
+}

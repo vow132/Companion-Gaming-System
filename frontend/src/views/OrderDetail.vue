@@ -19,7 +19,7 @@ import { useOrdersStore } from '@/stores/orders'
 import { useSiteStore } from '@/stores/site'
 import { getGameImage } from '@/data/gameImages'
 import api from '@/utils/api'
-import { formatDateTime, formatDueCountdown, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay, formatShortDate, getAcceptWaitMeta, payoutDelayInfo, serverNow, serviceFeeBreakdown } from '@/utils/display'
+import { boosterFeeBreakdown, formatDateTime, formatDueCountdown, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay, formatShortDate, getAcceptWaitMeta, payoutDelayInfo, serverNow } from '@/utils/display'
 import { CANCEL_PENDING_CLAIM_META, getClaimSettlementMeta, getOrderStatusBadgeClass, getOrderStatusLabel, getOrderStatusMeta, getHumanStatusLabel, getHumanStatusSubtitle } from '@/utils/order'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
 
@@ -655,13 +655,32 @@ watch(isBooster, async (enabled) => {
 }, { immediate: true })
 
 const serviceFeeView = computed(() => {
-  if (viewRole.value === 'booster' && myCommission.value?.enabled && order.value?.service_fee_source === 'GLOBAL') {
-    const breakdown = serviceFeeBreakdown(order.value.price, myCommission.value.current_rate)
-    return breakdown.fee > 0 ? { ...breakdown, rate: formatFeeRate(breakdown.ratePercent) } : null
+  if (viewRole.value === 'booster') {
+    const claim = myClaim.value
+    const settled = claim?.status === 'SETTLED' ||
+      (!claim && order.value?.status === 'COMPLETED' && isAssignedBooster.value)
+    if (settled || claim?.approved_at || claim?.approved_payout_amount != null) {
+      return {
+        label: settled ? '结算金额' : '审核确定金额',
+        net: claim?.approved_payout_amount,
+        hint: settled ? '查看钱包流水' : '待核对',
+        settled,
+      }
+    }
+    if (claim?.status === 'CANCELLED' || order.value?.status === 'CANCELLED') return null
+    const estimate = boosterFeeBreakdown(order.value, myCommission.value)
+    const label = Number(order.value?.max_claims) > 1 ? '每人预计到手' : '预计到手'
+    if (!estimate) return { label, hint: '服务费待确认' }
+    return {
+      ...estimate, label,
+      free: estimate.ratePercent === 0,
+      rate: formatFeeRate(estimate.ratePercent),
+    }
   }
   const fee = Number(order.value?.service_fee_amount ?? 0)
   if (!(fee > 0)) return null
   return {
+    label: '预计到手',
     rate: formatFeeRate(order.value?.service_fee_rate),
     fee,
     net: Number(order.value?.net_amount ?? 0),
@@ -1765,17 +1784,19 @@ onBeforeUnmount(() => {
       <section class="surface-card od-key p-6 sm:p-8">
         <h2 class="text-lg font-semibold text-ink-1">关键信息</h2>
         <div class="od-key__grid mt-4">
-          <div class="od-key__item od-key__item--price">
-            <p class="info-tile__label">金额</p>
+          <div v-if="!serviceFeeView?.free" class="od-key__item od-key__item--price">
+            <p class="info-tile__label">{{ Number(order.max_claims) > 1 ? '每人订单金额' : '订单金额' }}</p>
             <p class="od-key__price">{{ formatOrderPrice(order) }}</p>
           </div>
-          <div v-if="serviceFeeView" class="od-key__item">
+          <div v-if="serviceFeeView?.fee != null && !serviceFeeView.free" class="od-key__item">
             <p class="info-tile__label">服务费 {{ serviceFeeView.rate }}</p>
             <p class="info-tile__value tabular-nums text-warning">-{{ formatMoneyFixed(serviceFeeView.fee) }}</p>
           </div>
           <div v-if="serviceFeeView" class="od-key__item">
-            <p class="info-tile__label">实际到账</p>
-            <p class="od-key__price">{{ formatMoneyFixed(serviceFeeView.net) }}</p>
+            <p class="info-tile__label">{{ serviceFeeView.label }}<template v-if="serviceFeeView.free"> · 免服务费</template></p>
+            <p v-if="serviceFeeView.net != null" class="od-key__price">{{ formatMoneyFixed(serviceFeeView.net) }}</p>
+            <router-link v-else-if="serviceFeeView.settled" :to="{ name: 'wallet' }" class="text-sm text-primary underline">{{ serviceFeeView.hint }}</router-link>
+            <p v-else class="text-sm text-ink-2">{{ serviceFeeView.hint }}</p>
           </div>
           <div v-if="order.server" class="od-key__item">
             <p class="info-tile__label">区服</p>

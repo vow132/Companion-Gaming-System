@@ -28,6 +28,7 @@ import AdminRechargeRecords from '@/components/admin/AdminRechargeRecords.vue'
 import AdminServiceFeeSettings from '@/components/admin/AdminServiceFeeSettings.vue'
 import AdminWithdrawalRuleSettings from '@/components/admin/AdminWithdrawalRuleSettings.vue'
 import AdminWithdrawalCategorySettings from '@/components/admin/AdminWithdrawalCategorySettings.vue'
+import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 import AdminPayoutBatches from '@/components/admin/AdminPayoutBatches.vue'
 import AdminDepositSettings from '@/components/admin/AdminDepositSettings.vue'
 import AdminDepositLedger from '@/components/admin/AdminDepositLedger.vue'
@@ -76,25 +77,13 @@ const adminUsers = useAdminUsersStore()
 const afterSalesStore = useAfterSalesStore()
 const withdrawalPayoutStore = useWithdrawalPayoutStore()
 
-const TAB_KEYS = ['dashboard', 'orders', 'products', 'boosterApplications', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'mail', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests', 'finance', 'marketing', 'audit']
+const visibleGroups = computed(() => adminModuleGroups(isAdmin.value))
+const activeTab = computed(() => resolveAdminTab(route.query.tab, visibleGroups.value))
 
-function normalizeTab(tab) {
-  const value = Array.isArray(tab) ? tab[0] : tab
-  return TAB_KEYS.includes(value) ? value : 'dashboard'
+function selectModule(tab) {
+  if (tab === activeTab.value) return
+  router.push({ name: 'admin', query: { ...route.query, tab }, hash: route.hash })
 }
-
-// 支持 /admin?tab=orders 直达指定 tab（大厅管理员「发布订单」入口跳转用）
-const activeTab = ref(normalizeTab(route.query.tab))
-
-watch(
-  () => route.query.tab,
-  (tab) => {
-    const next = normalizeTab(tab)
-    if (next !== activeTab.value) {
-      activeTab.value = next
-    }
-  }
-)
 
 const orders = ref([])
 const loadingOrders = ref(false)
@@ -376,7 +365,7 @@ async function submitPayoutBatch() {
   showPayoutBatchModal.value = false
   clearWithdrawalSelection()
   message.value = { type: 'success', text: `已创建打款批次：${count} 笔，合计 ${totalText}` }
-  activeTab.value = 'payout-batches'
+  selectModule('payout-batches')
 }
 
 function withdrawalApplicant(item) {
@@ -1228,7 +1217,7 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
 
 <template>
   <div class="page-shell space-y-6">
-    <section v-if="activeTab !== 'orders'" class="admin-overview surface-card">
+    <section v-if="activeTab !== 'orders'" class="admin-overview surface-card hidden md:block">
       <h1 class="text-lg font-semibold text-ink-1">运营管理台</h1>
 
     </section>
@@ -1236,52 +1225,29 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
     <div v-if="message.text" :class="messageClass(message.type)">{{ message.text }}</div>
 
     <section class="surface-card p-4 sm:p-5">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <nav class="tab-bar tab-bar--grouped flex-1" aria-label="管理台模块">
-          <!-- 按职能分组：模块多了以后一排平铺找不到（2026-11-29） -->
-          <div class="tab-group" role="group" aria-label="运营">
-            <span class="tab-group__label">运营</span>
-            <button type="button" :class="activeTab === 'dashboard' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'dashboard'">数据看板</button>
-            <button type="button" :class="activeTab === 'orders' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'orders'">派单管理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'order-analytics' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'order-analytics'">发单数据</button>
-            <button type="button" :class="activeTab === 'afterSales' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'afterSales'">售后管理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'announcements' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'announcements'">公告管理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'publishRequests' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'publishRequests'">发单申请</button>
+      <div class="flex items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <label class="flex items-center gap-3 md:hidden">
+            <span class="shrink-0 text-sm text-ink-2">切换模块</span>
+            <select class="input min-h-[44px] flex-1" :value="activeTab" @change="selectModule($event.target.value)">
+              <optgroup v-for="group in visibleGroups" :key="group.label" :label="group.label">
+                <option v-for="item in group.items" :key="item.key" :value="item.key">{{ item.label }}</option>
+              </optgroup>
+            </select>
+          </label>
+          <div class="hidden md:block">
+            <nav class="tab-bar tab-bar--grouped" aria-label="管理台模块">
+              <div v-for="group in visibleGroups" :key="group.label" class="tab-group" role="group" :aria-label="group.label">
+                <span class="tab-group__label">{{ group.label }}</span>
+                <button v-for="item in group.items" :key="item.key" type="button"
+                        :class="activeTab === item.key ? 'tab-pill-active' : 'tab-pill'"
+                        :aria-current="activeTab === item.key ? 'page' : undefined" @click="selectModule(item.key)">
+                  {{ item.label }}
+                </button>
+              </div>
+            </nav>
           </div>
-          <div class="tab-group" role="group" aria-label="达人">
-            <span class="tab-group__label">达人</span>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'boosterApplications' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'boosterApplications'">入驻审核</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'users' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'users'">用户管理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'deposit' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'deposit'">保证金管理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'depositLedger' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'depositLedger'">保证金流水</button>
-          </div>
-          <div class="tab-group" role="group" aria-label="资金">
-            <span class="tab-group__label">资金</span>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'finance' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'finance'">财务报表</button>
-            <button type="button" :class="activeTab === 'withdrawals' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'withdrawals'">提现处理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'payout-batches' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'payout-batches'">打款批次</button>
-            <button type="button" :class="activeTab === 'wallet-adjust' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'wallet-adjust'">钱包调账</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'recharges' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'recharges'">支付记录</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'service-fee' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'service-fee'">服务费设置</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'withdrawal-rule' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'withdrawal-rule'">提现规则</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'withdrawal-category' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'withdrawal-category'">提现分类</button>
-          </div>
-          <div class="tab-group" role="group" aria-label="营销与商品">
-            <span class="tab-group__label">营销与商品</span>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'marketing' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'marketing'">营销管理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'products' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'products'">商品管理</button>
-            <button type="button" :class="activeTab === 'games' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'games'">游戏管理</button>
-          </div>
-          <div class="tab-group" role="group" aria-label="系统">
-            <span class="tab-group__label">系统</span>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'audit' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'audit'">审计日志</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'site' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'site'">站点管理</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'payment' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'payment'">支付设置</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'mail' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'mail'">邮件设置</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'storage' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'storage'">对象存储</button>
-            <button v-if="isAdmin" type="button" :class="activeTab === 'sounds' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'sounds'">通知音频</button>
-          </div>
-        </nav>
+        </div>
         <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard()">刷新</button>
       </div>
     </section>

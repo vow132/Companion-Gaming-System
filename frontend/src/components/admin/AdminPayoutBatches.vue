@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 
 import { useWithdrawalPayoutStore } from '@/stores/withdrawalPayout'
 import { WITHDRAWAL_STATUS_META } from '@/stores/wallet'
@@ -12,6 +12,7 @@ const payoutStore = useWithdrawalPayoutStore()
 const expandedId = ref(null)
 const notice = ref({ type: '', text: '' })
 const importResult = ref(null)
+const pendingReceipt = ref(null)
 // 导出 / 导入共用 store.submitting，用本地 key 区分是哪个按钮在转圈
 const actionKey = ref('')
 
@@ -27,13 +28,13 @@ function noticeClass(type) {
   return 'message-info'
 }
 
-// OPEN=待导回执（警示色），CLOSED=已导回执（成功色），与提现状态标签同一套语义色
-function batchStatusMeta(status) {
-  if (status === 'CLOSED') {
+function batchStatusMeta(batch) {
+  if (batch.status === 'CLOSED') {
     return { label: '已核销', tagClass: '!bg-success-soft !text-success' }
   }
-  if (status === 'PARTIAL') return { label: '部分核销', tagClass: '!bg-warning-soft !text-warning' }
-  return { label: '待导回执', tagClass: '!bg-warning-soft !text-warning' }
+  if (batch.status === 'PARTIAL') return { label: '部分核销', tagClass: '!bg-warning-soft !text-warning' }
+  if (batch.exported_at) return { label: '待导入回执', tagClass: '!bg-warning-soft !text-warning' }
+  return { label: '待导出付款文件', tagClass: '!bg-surface-3 !text-ink-2' }
 }
 
 function categoryLabel(category) {
@@ -93,20 +94,34 @@ async function handleExport(batch) {
   }
 }
 
-async function handleImportReceipt(batch, event) {
+async function selectReceipt(batch, event) {
   const file = event.target.files?.[0]
-  // 重置 input：同一个文件连续选两次也能再次触发 change
   event.target.value = ''
-  if (!file) return
+  if (!file || busy.value) return
+  pendingReceipt.value = { batchId: batch.id, file }
+  await nextTick()
+  document.getElementById(`receipt-confirm-${batch.id}`)?.focus()
+}
+
+async function cancelReceipt(id) {
+  pendingReceipt.value = null
+  await nextTick()
+  document.getElementById(`receipt-file-${id}`)?.focus()
+}
+
+async function confirmReceipt(batch) {
+  const selected = pendingReceipt.value
+  if (busy.value || selected?.batchId !== batch.id) return
   notice.value = { type: '', text: '' }
   payoutStore.clearError()
   actionKey.value = `import-${batch.id}`
-  const result = await payoutStore.importReceipt(batch.id, file)
+  const result = await payoutStore.importReceipt(batch.id, selected.file)
   if (!result.success) {
     actionKey.value = ''
     notice.value = { type: 'error', text: result.error || '导入回执失败' }
     return
   }
+  pendingReceipt.value = null
   importResult.value = result.data || null
   // 回执会改写提现单状态与批次快照：明细和列表都要刷新（列表停留当前页）
   await Promise.all([
@@ -177,10 +192,11 @@ function closeImportResult() {
 }
 
 function handlePage(page) {
-  if (page < 1 || page > pagination.value.pages || page === pagination.value.page) return
+  if (busy.value || page < 1 || page > pagination.value.pages || page === pagination.value.page) return
   // 翻页后展开态与导入结果都不再对应当前页数据，一并收起
   expandedId.value = null
   importResult.value = null
+  pendingReceipt.value = null
   payoutStore.fetchBatches({ page })
 }
 
@@ -215,7 +231,7 @@ onMounted(() => {
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
               <h3 class="text-xl font-semibold text-ink-1">#{{ batch.id }} {{ categoryLabel(batch.category) }}分类</h3>
-              <span class="tag" :class="batchStatusMeta(batch.status).tagClass">{{ batchStatusMeta(batch.status).label }}</span>
+              <span class="tag" :class="batchStatusMeta(batch).tagClass">{{ batchStatusMeta(batch).label }}</span>
               <span v-if="batch.status === 'PARTIAL'" class="text-xs text-warning">待核销 {{ batch.remaining_count }} 笔 · 待核对回执行 {{ batch.unresolved_rows }} 行</span>
             </div>
             <p class="mt-2 text-sm text-ink-2">{{ batch.remark || '（无备注）' }}</p>
@@ -247,7 +263,8 @@ onMounted(() => {
         <div class="mt-5 flex flex-wrap items-center gap-2">
           <button
             type="button"
-            class="btn-secondary min-h-[44px] !px-4 !py-2"
+            class="min-h-[44px] !px-4 !py-2"
+            :class="batch.status === 'OPEN' && !batch.exported_at ? 'btn-primary' : 'btn-secondary'"
             :disabled="busy || isExportDisabled(batch)"
             :title="isExportDisabled(batch) ? '暂无可导出的提现（均已处理或已驳回）' : ''"
             @click="handleExport(batch)"
@@ -256,20 +273,34 @@ onMounted(() => {
           </button>
           <button v-if="batch.can_edit" type="button" class="btn-ghost" :disabled="busy" @click="removeFromBatch(batch)">解散批次</button>
           <!-- 隐藏 file input + 样式化 label（与游戏管理「上传 Logo」同一套写法） -->
-          <label class="btn-secondary min-h-[44px] !px-4 !py-2" :class="{ 'pointer-events-none opacity-50': busy }">
+          <label class="min-h-[44px] cursor-pointer !px-4 !py-2 focus-within:outline focus-within:outline-2"
+                 :class="[batch.status === 'PARTIAL' || (batch.status === 'OPEN' && batch.exported_at) ? 'btn-primary' : 'btn-secondary', { 'pointer-events-none opacity-50': busy }]">
             <input
+              :id="`receipt-file-${batch.id}`"
               type="file"
               accept=".xls,.csv"
               class="sr-only"
               :disabled="busy"
-              @change="handleImportReceipt(batch, $event)"
+              @change="selectReceipt(batch, $event)"
             />
-            {{ actionKey === `import-${batch.id}` ? '导入中...' : '导入回执' }}
+            {{ actionKey === `import-${batch.id}` ? '导入中…' : '选择回执文件' }}
           </label>
           <button type="button" class="btn-ghost !px-4 !py-2" :disabled="busy" @click="toggleDetail(batch)">
             {{ expandedId === batch.id ? '收起明细' : '查看明细' }}
           </button>
         </div>
+
+        <section v-if="pendingReceipt?.batchId === batch.id"
+                 :id="`receipt-confirm-${batch.id}`" tabindex="-1"
+                 :aria-labelledby="`receipt-heading-${batch.id}`" class="info-tile mt-4">
+          <h4 :id="`receipt-heading-${batch.id}`" class="font-semibold text-ink-1">核对回执</h4>
+          <p class="mt-2 break-all text-sm text-ink-1">批次 #{{ batch.id }} · {{ categoryLabel(batch.category) }} · {{ pendingReceipt.file.name }}</p>
+          <p class="mt-1 text-sm text-ink-2">确认后，系统会将匹配的成功记录标记为已打款，失败记录将驳回并退回金额。</p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button type="button" class="btn-primary" :disabled="busy" @click="confirmReceipt(batch)">确认导入并核销</button>
+            <button type="button" class="btn-secondary" :disabled="busy" @click="cancelReceipt(batch.id)">取消</button>
+          </div>
+        </section>
 
         <!-- 批次明细抽屉 -->
         <div v-if="expandedId === batch.id" class="mt-5">
@@ -383,14 +414,14 @@ onMounted(() => {
       <div class="flex items-center gap-2">
         <button
           class="btn-secondary !px-4 !py-2"
-          :disabled="pagination.page <= 1 || payoutStore.batchesLoading"
+          :disabled="busy || pagination.page <= 1 || payoutStore.batchesLoading"
           @click="handlePage(pagination.page - 1)"
         >
           上一页
         </button>
         <button
           class="btn-secondary !px-4 !py-2"
-          :disabled="pagination.page >= pagination.pages || payoutStore.batchesLoading"
+          :disabled="busy || pagination.page >= pagination.pages || payoutStore.batchesLoading"
           @click="handlePage(pagination.page + 1)"
         >
           下一页

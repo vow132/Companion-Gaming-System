@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
+import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 const adminSource = readFileSync(new URL('../AdminView.vue', import.meta.url), 'utf8')
 const componentSource = readFileSync(
@@ -47,28 +48,20 @@ describe('admin storage tab wiring', () => {
     compileView(componentSource, 'AdminStorageSettings.vue')
   })
 
-  it('adds storage to TAB_KEYS so ?tab=storage is a valid deep link', () => {
-    const tabKeys = adminSource.match(/const TAB_KEYS = \[[\s\S]*?\]/)
-    expect(tabKeys).not.toBeNull()
-    expect(tabKeys[0]).toContain("'storage'")
-    // 顺序固定在站点管理之后、支付设置之前，与后台导航布局一致
-    expect(tabKeys[0].indexOf("'storage'")).toBeGreaterThan(tabKeys[0].indexOf("'site'"))
-    expect(tabKeys[0].indexOf("'storage'")).toBeLessThan(tabKeys[0].indexOf("'payment'"))
+  it('resolves storage deep links for administrators', () => {
+    expect(resolveAdminTab('storage', adminModuleGroups(true))).toBe('storage')
+    expect(resolveAdminTab(['storage'], adminModuleGroups(true))).toBe('storage')
+    expect(resolveAdminTab('storage', adminModuleGroups(false))).toBe('dashboard')
+    expect(adminSource).toContain('resolveAdminTab(route.query.tab, visibleGroups.value)')
   })
 
-  it('renders an admin-only 对象存储 tab right after 站点管理', () => {
-    const siteTabIndex = adminSource.indexOf('>站点管理</button>')
-    const storageTabIndex = adminSource.indexOf('>对象存储</button>')
-    expect(siteTabIndex).toBeGreaterThan(-1)
-    expect(storageTabIndex).toBeGreaterThan(siteTabIndex)
-
-    const storageButton = adminSource.slice(
-      adminSource.lastIndexOf('<button', storageTabIndex),
-      storageTabIndex + '>对象存储</button>'.length,
-    )
-    expect(storageButton).toMatch(/v-if="isAdmin"/)
-    expect(storageButton).toMatch(/activeTab === 'storage' \? 'tab-pill-active' : 'tab-pill'/)
-    expect(storageButton).toMatch(/@click="activeTab = 'storage'"/)
+  it('lists 对象存储 between 站点管理 and 支付设置 for administrators', () => {
+    const items = adminModuleGroups(true).find(group => group.label === '系统').items
+    const index = items.findIndex(item => item.key === 'storage')
+    expect(index).toBeGreaterThan(0)
+    expect(items.slice(index - 1, index + 2).map(item => item.label))
+      .toEqual(['站点管理', '对象存储', '支付设置'])
+    expect(items[index].adminOnly).toBe(true)
   })
 
   it('imports and renders AdminStorageSettings like AdminSiteSettings', () => {

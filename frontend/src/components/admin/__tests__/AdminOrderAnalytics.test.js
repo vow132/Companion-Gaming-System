@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/utils/api', () => ({ default: { get: vi.fn() } }))
 
 import { useAdminOrderAnalytics, useMyOrderAnalytics } from '../useAdminOrderAnalytics'
+import { adminModuleGroups } from '../adminModules'
 
 const componentSource = readFileSync(new URL('../../OrderAnalyticsPanel.vue', import.meta.url), 'utf8')
 const adminSource = readFileSync(new URL('../../../views/AdminView.vue', import.meta.url), 'utf8')
@@ -34,7 +35,10 @@ describe('admin order analytics', () => {
     expect(componentSource).toContain('重试')
     expect(componentSource).toContain('role="alert"')
     expect(adminSource).toContain("'order-analytics'")
-    expect(adminSource).toContain('发单数据')
+    expect(adminModuleGroups(true).flatMap(group => group.items)).toContainEqual(
+      expect.objectContaining({ key: 'order-analytics', label: '发单数据' }),
+    )
+    expect(adminModuleGroups(false).flatMap(group => group.items).map(item => item.key)).not.toContain('order-analytics')
     expect(adminWrapperSource).toContain('scope="admin"')
     expect(myViewSource).toContain('scope="self"')
     expect(routerSource).toContain("path: '/my-order-analytics'")

@@ -7,6 +7,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/utils/api'
+import { privateSessionEpoch } from '@/utils/privateSession'
 
 // ── Display metadata shared by wallet views ──
 
@@ -192,6 +193,9 @@ export const useWalletStore = defineStore('wallet', () => {
   // State
   const wallet = ref(null)
   const walletLoading = ref(false)
+  const walletError = ref(null)
+  const walletUpdatedAt = ref(null)
+  let walletRequest = 0
   const transactions = ref([])
   const transactionsLoading = ref(false)
   const transactionsPagination = ref({ page: 1, pageSize: 10, total: 0, pages: 1 })
@@ -231,26 +235,33 @@ export const useWalletStore = defineStore('wallet', () => {
 
   // Actions
   async function fetchWallet() {
+    const request = ++walletRequest
+    const epoch = privateSessionEpoch()
+    const isCurrent = () => request === walletRequest && epoch === privateSessionEpoch()
     walletLoading.value = true
-    error.value = null
 
     try {
-      const response = await api.get('/wallet')
-      const data = response.data || {}
-      // 数值可能以字符串返回，统一转 Number 容错
+      const { data } = await api.get('/wallet')
+      if (!isCurrent()) return { success: false, stale: true }
+      const amount = (value) => value == null || String(value).trim() === '' ? null : toNumber(value, null)
+      const balance = amount(data?.available_balance)
+      if (balance === null) throw new Error('余额数据不完整')
       wallet.value = {
-        available_balance: toNumber(data.available_balance),
-        frozen_balance: toNumber(data.frozen_balance),
-        deposit_balance: toNumber(data.deposit_balance),
-        total_income: toNumber(data.total_income),
-        total_withdrawn: toNumber(data.total_withdrawn),
+        available_balance: balance,
+        frozen_balance: amount(data.frozen_balance),
+        deposit_balance: amount(data.deposit_balance),
+        total_income: amount(data.total_income),
+        total_withdrawn: amount(data.total_withdrawn),
       }
+      walletError.value = null
+      walletUpdatedAt.value = new Date().toISOString()
       return { success: true, data: wallet.value }
     } catch (err) {
-      error.value = err.message
-      return { success: false, error: err.message }
+      if (!isCurrent()) return { success: false, stale: true }
+      walletError.value = err.message || '余额暂时无法读取'
+      return { success: false, error: walletError.value }
     } finally {
-      walletLoading.value = false
+      if (isCurrent()) walletLoading.value = false
     }
   }
 
@@ -294,9 +305,6 @@ export const useWalletStore = defineStore('wallet', () => {
 
   // 上传提现收款二维码：POST /withdrawals/qrcode（multipart file）→ {url,name,size,content_type}
   async function uploadWithdrawalQrcode(file) {
-    submitting.value = true
-    error.value = null
-
     try {
       const form = new FormData()
       form.append('file', file)
@@ -305,10 +313,7 @@ export const useWalletStore = defineStore('wallet', () => {
       })
       return { success: true, data: response.data }
     } catch (err) {
-      error.value = err.message
       return { success: false, error: err.message }
-    } finally {
-      submitting.value = false
     }
   }
 
@@ -759,6 +764,8 @@ export const useWalletStore = defineStore('wallet', () => {
     // State
     wallet,
     walletLoading,
+    walletError,
+    walletUpdatedAt,
     transactions,
     transactionsLoading,
     transactionsPagination,

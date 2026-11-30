@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
+import DashboardSection from '@/components/admin/DashboardSection.vue'
 import EChart from '@/components/charts/EChart.vue'
 import api from '@/utils/api'
 import { formatMoneyFixed } from '@/utils/display'
@@ -13,9 +14,9 @@ const orderTrend = ref(null)
 const gameDist = ref(null)
 const boosterRank = ref(null)
 const userGrowth = ref(null)
-const loading = ref(true)
 const trendPeriod = ref('day')
-const trendDays = ref(30)
+const trendDays = 30
+const periodLabels = { day: '日', week: '周', month: '月' }
 
 // 主题感知：读 CSS 变量的实际值（亮/暗各自取色），class 翻转时 bump 让图表选项重算
 const themeTick = ref(0)
@@ -53,7 +54,7 @@ const overviewCards = computed(() => {
     { label: '总用户', value: o.total_users, color: 'text-ink-1' },
     { label: '打手', value: o.total_boosters, color: 'text-info' },
     { label: '总派单', value: o.total_orders, color: 'text-ink-1' },
-    { label: '成交额', value: `¥${o.total_revenue.toFixed(2)}`, color: 'text-price' },
+    { label: '成交额', value: formatMoneyFixed(o.total_revenue), color: 'text-price' },
     // 平台服务费净收入（仅后台可见）：订单服务费收入减去售后退款时平台
     // 承担的服务费，累计与本月同卡展示。后端金额可能以字符串下发（Decimal
     // 序列化），统一交给 formatMoneyFixed 做数值归一。
@@ -188,36 +189,35 @@ const userGrowthOption = computed(() => {
   }
 })
 
-async function fetchAll() {
-  loading.value = true
+const sources = {
+  overview: { target: overview, fetch: () => api.get('/admin/dashboard/overview') },
+  orderTrend: { target: orderTrend, fetch: () => api.get('/admin/dashboard/order-trend', { params: { period: trendPeriod.value, days: trendDays } }) },
+  gameDist: { target: gameDist, fetch: () => api.get('/admin/dashboard/game-distribution') },
+  boosterRank: { target: boosterRank, fetch: () => api.get('/admin/dashboard/booster-ranking', { params: { limit: 10 } }) },
+  userGrowth: { target: userGrowth, fetch: () => api.get('/admin/dashboard/user-growth', { params: { days: trendDays } }) },
+}
+const sectionStatus = reactive(Object.fromEntries(Object.keys(sources).map(key => [key, 'loading'])))
+const requests = new Map()
+
+async function loadSection(key) {
+  const source = sources[key]
+  const request = Symbol(key)
+  requests.set(key, request)
+  sectionStatus[key] = 'loading'
   try {
-    const [ovRes, trendRes, distRes, rankRes, growthRes] = await Promise.all([
-      api.get('/admin/dashboard/overview'),
-      api.get('/admin/dashboard/order-trend', { params: { period: trendPeriod.value, days: trendDays.value } }),
-      api.get('/admin/dashboard/game-distribution'),
-      api.get('/admin/dashboard/booster-ranking', { params: { limit: 10 } }),
-      api.get('/admin/dashboard/user-growth', { params: { days: trendDays.value } }),
-    ])
-    overview.value = ovRes.data
-    orderTrend.value = trendRes.data
-    gameDist.value = distRes.data
-    boosterRank.value = rankRes.data
-    userGrowth.value = growthRes.data
+    const { data } = await source.fetch()
+    if (requests.get(key) !== request) return
+    source.target.value = data
+    sectionStatus[key] = 'ready'
   } catch {
-    // handled by interceptor
-  } finally {
-    loading.value = false
+    if (requests.get(key) === request) sectionStatus[key] = 'error'
   }
 }
 
-async function changeTrendPeriod(period) {
+function changeTrendPeriod(period) {
+  if (period === trendPeriod.value) return
   trendPeriod.value = period
-  try {
-    const res = await api.get('/admin/dashboard/order-trend', { params: { period, days: trendDays.value } })
-    orderTrend.value = res.data
-  } catch {
-    // ignore
-  }
+  loadSection('orderTrend')
 }
 
 function levelColor(level) {
@@ -244,9 +244,8 @@ function hexToRgba(hex, alpha) {
   return `rgba(${red}, ${green}, ${blue}, ${alpha})`
 }
 
-onMounted(fetchAll)
-
 onMounted(() => {
+  for (const key of Object.keys(sources)) loadSection(key)
   if (typeof MutationObserver === 'undefined') {
     return
   }
@@ -257,6 +256,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  requests.clear()
   themeObserver?.disconnect()
   themeObserver = null
 })
@@ -264,19 +264,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="space-y-6">
-    <!-- Loading -->
-    <div v-if="loading" class="space-y-6" aria-busy="true">
-      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div v-for="n in 8" :key="`ov-skeleton-${n}`" class="skeleton h-24 !rounded-tile"></div>
-      </div>
-      <div class="grid gap-6 xl:grid-cols-[1.2fr_0.8fr]">
-        <div class="skeleton h-[380px] !rounded-card"></div>
-        <div class="skeleton h-[380px] !rounded-card"></div>
-      </div>
-    </div>
-
-    <template v-else>
-      <!-- Overview cards -->
+    <DashboardSection :status="sectionStatus.overview" label="运营总览" @retry="loadSection('overview')">
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <article v-for="card in overviewCards" :key="card.label" class="stat-card">
           <p class="text-[13px] text-ink-2">{{ card.label }}</p>
@@ -285,54 +273,66 @@ onBeforeUnmount(() => {
         </article>
       </div>
 
-      <!-- Charts row: Order Trend + Game Distribution -->
-      <div class="grid gap-6 xl:grid-cols-[1.2fr_0.8fr]">
-        <section class="surface-card p-5">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <h3 class="text-lg font-semibold text-ink-1">派单趋势</h3>
-            <div class="flex gap-2">
-              <button
-                v-for="p in ['day', 'week', 'month']"
-                :key="p"
-                class="filter-pill !py-1.5 text-xs"
-                :class="trendPeriod === p ? 'filter-pill-active' : ''"
-                @click="changeTrendPeriod(p)"
-              >
-                {{ p === 'day' ? '日' : p === 'week' ? '周' : '月' }}
-              </button>
-            </div>
+    </DashboardSection>
+
+    <!-- 派单趋势与游戏分布 -->
+    <div class="grid gap-6 xl:grid-cols-[1.2fr_0.8fr]">
+      <section class="surface-card p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h3 class="text-lg font-semibold text-ink-1">派单趋势</h3>
+          <div class="flex gap-2">
+            <button
+              v-for="(label, p) in periodLabels"
+              :key="p"
+              type="button"
+              :aria-pressed="trendPeriod === p"
+              class="filter-pill !py-1.5 text-xs"
+              :class="trendPeriod === p ? 'filter-pill-active' : ''"
+              @click="changeTrendPeriod(p)"
+            >
+              {{ label }}
+            </button>
           </div>
+        </div>
+        <p class="mt-2 text-xs text-ink-2">最近 {{ trendDays }} 天 · 按{{ periodLabels[trendPeriod] }}汇总</p>
+        <DashboardSection :status="sectionStatus.orderTrend" label="派单趋势" @retry="loadSection('orderTrend')">
           <EChart v-if="orderTrendOption" :option="orderTrendOption" height="320px" class="mt-4" />
           <div v-else class="empty-state mt-4 !py-10">
             <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">📈</div>
             <p class="empty-state__copy">暂无趋势数据</p>
           </div>
-        </section>
+        </DashboardSection>
+      </section>
 
-        <section class="surface-card p-5">
-          <h3 class="text-lg font-semibold text-ink-1">游戏分布</h3>
+      <section class="surface-card p-5">
+        <h3 class="text-lg font-semibold text-ink-1">游戏分布</h3>
+        <DashboardSection :status="sectionStatus.gameDist" label="游戏分布" @retry="loadSection('gameDist')">
           <EChart v-if="gameDistOption" :option="gameDistOption" height="320px" class="mt-4" />
           <div v-else class="empty-state mt-4 !py-10">
             <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">🎮</div>
             <p class="empty-state__copy">暂无分布数据</p>
           </div>
-        </section>
-      </div>
+        </DashboardSection>
+      </section>
+    </div>
 
-      <!-- Charts row: User Growth -->
-      <section class="surface-card p-5">
-        <h3 class="text-lg font-semibold text-ink-1">用户增长</h3>
+    <!-- Charts row: User Growth -->
+    <section class="surface-card p-5">
+      <h3 class="text-lg font-semibold text-ink-1">用户增长</h3>
+      <DashboardSection :status="sectionStatus.userGrowth" label="用户增长" @retry="loadSection('userGrowth')">
         <EChart v-if="userGrowthOption" :option="userGrowthOption" height="280px" class="mt-4" />
         <div v-else class="empty-state mt-4 !py-10">
           <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">👥</div>
           <p class="empty-state__copy">暂无增长数据</p>
         </div>
-      </section>
+      </DashboardSection>
+    </section>
 
-      <!-- Booster ranking table -->
-      <section class="surface-card p-5">
-        <h3 class="text-lg font-semibold text-ink-1">打手排行榜</h3>
+    <!-- Booster ranking table -->
+    <section class="surface-card p-5">
+      <h3 class="text-lg font-semibold text-ink-1">打手排行榜</h3>
 
+      <DashboardSection :status="sectionStatus.boosterRank" label="打手排行榜" @retry="loadSection('boosterRank')">
         <div v-if="!boosterRank?.items?.length" class="empty-state mt-4 !py-10">
           <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">🏆</div>
           <p class="empty-state__copy">暂无排行数据</p>
@@ -374,13 +374,13 @@ onBeforeUnmount(() => {
                   </span>
                 </td>
                 <td class="text-ink-1">{{ b.total_completed }}</td>
-                <td class="text-warning">{{ b.avg_rating.toFixed(1) }}</td>
-                <td class="font-semibold tabular-nums text-price">¥{{ b.total_revenue.toFixed(2) }}</td>
+                <td class="text-warning">{{ Number(b.avg_rating).toFixed(1) }}</td>
+                <td class="font-semibold tabular-nums text-price">{{ formatMoneyFixed(b.total_revenue) }}</td>
               </tr>
             </tbody>
           </table>
         </div>
-      </section>
-    </template>
+      </DashboardSection>
+    </section>
   </div>
 </template>

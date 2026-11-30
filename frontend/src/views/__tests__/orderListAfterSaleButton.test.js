@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
+import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 const listSource = readFileSync(new URL('../OrderList.vue', import.meta.url), 'utf8')
 const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
@@ -183,7 +184,10 @@ describe('钱包页售后保留金额（WalletView）', () => {
     expect(blocked).toMatch(/afterSalesStore\.hasPendingBoosterAfterSale/)
     expect(blocked).toMatch(/!authStore\.isAdmin/)
     expect(walletSource).toMatch(/v-if="afterSaleWithdrawBlocked" class="message-warning mt-4">有待处理的售后。如涉及退款，提现后需保留相应金额。/)
-    expect(walletSource).toMatch(/:disabled="submittingWithdrawal \|\| walletStore\.submitting \|\| withdrawQuotaNotice\.blocked"/)
+    expect(walletSource).toContain(':disabled="withdrawalDisabled"')
+    const disabled = slice(walletSource, 'const withdrawalDisabled = computed(', '\n\n')
+    expect(disabled).toContain('withdrawQuotaNotice.value.blocked')
+    expect(disabled).not.toContain('afterSaleWithdrawBlocked')
   })
 
   it('raises the same block when the backend rejects the submit with the after-sale copy', () => {
@@ -201,8 +205,10 @@ describe('管理后台售后管理 tab（AdminView）', () => {
   })
 
   it('registers the afterSales tab key, button and lazy fetch', () => {
-    expect(adminSource).toMatch(/const TAB_KEYS = \[[^\]]*'afterSales'[^\]]*\]/)
-    expect(adminSource).toMatch(/activeTab === 'afterSales' \? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'afterSales'">售后管理/)
+    const groups = adminModuleGroups(true)
+    expect(resolveAdminTab('afterSales', groups)).toBe('afterSales')
+    expect(groups.find(group => group.label === '运营').items)
+      .toContainEqual({ key: 'afterSales', label: '售后管理' })
     expect(adminSource).toContain('watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })')
     expect(adminSource).toContain("if (tab === 'afterSales') return fetchAfterSales(1)")
   })

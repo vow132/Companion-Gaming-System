@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
+import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 function read(relativePath) {
   return readFileSync(new URL(relativePath, import.meta.url), 'utf8')
@@ -57,13 +58,11 @@ describe('发单权限 UI 契约', () => {
     expect(adminSource).toMatch(/'publishRequests'/)
     expect(adminSource).toMatch(/import AdminPublishApplications from '@\/components\/admin\/AdminPublishApplications\.vue'/)
 
-    const announcementsIndex = adminSource.indexOf("activeTab === 'announcements'")
-    const publishTabIndex = adminSource.indexOf("activeTab === 'publishRequests'")
-    expect(publishTabIndex).toBeGreaterThan(announcementsIndex)
-
-    const tabButton = adminSource.slice(publishTabIndex - 100, publishTabIndex + 120)
-    expect(tabButton).toMatch(/v-if="isAdmin"/)
-    expect(tabButton).toMatch(/发单申请/)
+    const operations = adminModuleGroups(true).find(group => group.label === '运营').items
+    const announcementsIndex = operations.findIndex(item => item.key === 'announcements')
+    expect(announcementsIndex).toBeGreaterThan(-1)
+    expect(operations[announcementsIndex + 1]).toEqual({ key: 'publishRequests', label: '发单申请', adminOnly: true })
+    expect(resolveAdminTab('publishRequests', adminModuleGroups(false))).toBe('dashboard')
 
     expect(adminSource).toMatch(/<AdminPublishApplications v-else-if="activeTab === 'publishRequests'" \/>/)
     // 原有公告/支付记录 section 顺序不动

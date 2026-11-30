@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
+import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 const adminSource = readFileSync(new URL('../../views/AdminView.vue', import.meta.url), 'utf8')
 const recordsSource = readFileSync(
@@ -23,18 +24,17 @@ describe('admin payment records (支付记录)', () => {
 
   it('registers a 支付记录 tab wired to the records component', () => {
     expect(adminSource).toMatch(/'recharges'/)
-    expect(adminSource).toMatch(/支付记录/)
+    expect(adminModuleGroups(true).find(group => group.label === '资金').items)
+      .toContainEqual({ key: 'recharges', label: '支付记录', adminOnly: true })
     expect(adminSource).toMatch(/AdminRechargeRecords/)
     expect(adminSource).toMatch(/activeTab === 'recharges'/)
   })
 
   it('is admin-only, same as 支付设置', () => {
-    // tab 按钮必须带 v-if="isAdmin"，否则普通用户也能看到入口
-    const tabBlock = adminSource.slice(
-      adminSource.indexOf("activeTab === 'recharges'") - 120,
-      adminSource.indexOf("activeTab === 'recharges'") + 40
-    )
-    expect(tabBlock).toMatch(/v-if="isAdmin"/)
+    for (const tab of ['recharges', 'payment']) {
+      expect(resolveAdminTab(tab, adminModuleGroups(false))).toBe('dashboard')
+      expect(resolveAdminTab(tab, adminModuleGroups(true))).toBe(tab)
+    }
   })
 
   it('lists every user recharge and shows callback state', () => {

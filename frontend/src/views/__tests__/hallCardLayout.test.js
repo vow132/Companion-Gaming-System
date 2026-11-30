@@ -6,7 +6,7 @@ const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url)
 
 // 大厅卡片区域：从网格 section 开始，到卡片 article 结束（避开下方「今日已接单」列表）
 const cardZone = (() => {
-  const start = hallSource.indexOf("<article\n        v-for=\"order in visibleOrders\"")
+  const start = hallSource.indexOf("<article\n        v-for=\"{ order, price } in visibleCards\"")
   expect(start, 'missing hall order card article').toBeGreaterThan(-1)
   const end = hallSource.indexOf('</article>', start)
   expect(end).toBeGreaterThan(start)

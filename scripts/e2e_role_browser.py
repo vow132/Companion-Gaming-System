@@ -97,7 +97,28 @@ async def check_role_journey(client, base, admin_headers, admin_account, boss_ac
                 json={"ids": [(await withdrawal.json())["id"]], "category": "ALIPAY", "remark": "合成打款批次"},
             )
             batch.raise_for_status()
-            await admin.goto(base + "/admin?tab=payout-batches")
-            await expect(admin.get_by_text("合成打款批次", exact=True).first).to_be_visible()
+            await admin.set_viewport_size({"width": 390, "height": 844})
+            await admin.get_by_role("combobox", name="切换模块").select_option("payout-batches")
+            await expect(admin).to_have_url(re.compile(r"[?&]tab=payout-batches(?:&|$)"))
+            await admin.reload()
+            batch_id = batch.json()["id"]
+            card = admin.get_by_role("article").filter(
+                has=admin.get_by_role("heading", name=re.compile(rf"^#{batch_id}\s"))
+            )
+            await expect(card.get_by_text("待导出付款文件", exact=True)).to_be_visible()
+            async with admin.expect_download():
+                await card.get_by_role("button", name="导出付款文件").click()
+            await expect(card.get_by_text("待导入回执", exact=True)).to_be_visible()
+            imports = []
+            admin.on("request", lambda req: imports.append(req.url) if req.url.endswith("/import-receipt") else None)
+            await card.locator('input[type="file"]').set_input_files({
+                "name": "review.csv", "mimeType": "text/csv", "buffer": b"test",
+            })
+            await expect(card.get_by_role("button", name="确认导入并核销")).to_be_visible()
+            await card.get_by_role("button", name="取消", exact=True).click()
+            await expect(card.get_by_role("button", name="确认导入并核销")).to_be_hidden()
+            assert not imports, "Selecting or cancelling a receipt must not import it"
+            await admin.go_back()
+            await expect(admin.get_by_role("heading", name="提现处理", exact=True)).to_be_visible()
         finally:
             await browser.close()

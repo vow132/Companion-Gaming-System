@@ -11,7 +11,7 @@ import { useSiteStore } from '@/stores/site'
 import LeaderboardWidget from '@/components/leaderboard/LeaderboardWidget.vue'
 // 带签名 URL 解析与过期重试的图片组件（COS 私有读图片直连对象存储）
 import SignedImage from '@/components/SignedImage.vue'
-import { formatCount, formatPayoutDelay, formatPrice, formatShortDate, getAcceptWaitMeta, serverNow, serviceFeeBreakdown } from '@/utils/display'
+import { boosterFeeBreakdown, formatCount, formatPayoutDelay, formatPrice, formatShortDate, getAcceptWaitMeta, serverNow } from '@/utils/display'
 import { getHallOrderDisplayBadgeClass, getHallOrderDisplayStatus } from '@/utils/order'
 import api from '@/utils/api'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
@@ -84,7 +84,10 @@ function isOrderClaimable(order) {
 }
 
 // 大厅固定只显示「可抢」订单：非可抢/历史订单请到「我的订单」等专用页面查看。
-const visibleOrders = computed(() => orders.value.filter((order) => isOrderClaimable(order)))
+const visibleCards = computed(() => orders.value.filter(isOrderClaimable).map(order => ({
+  order,
+  price: getCardPrice(order),
+})))
 
 function getOrderDisplayStatus(order) {
   return getHallOrderDisplayStatus(order)
@@ -217,11 +220,6 @@ function getOrderUnreadCount(orderId) {
   return Number(unreadMap.value[orderId] || 0)
 }
 
-function getPriceLabel(order) {
-  // 固定价展示：只显示 ¥price（区间价格已下线）
-  return formatPrice(order?.price)
-}
-
 function getClaimMeta(order) {
   const claimed = Number(order.claimed_count ?? order.accepted_count ?? 0)
   const max = Number(order.max_claims ?? order.max_boosters ?? 0)
@@ -248,24 +246,28 @@ async function loadMyCommission() {
   }
 }
 
-// 打手到手金额：有服务费时才显示（费率 0 时到手 = 价格，不重复展示）
-function getTakeHome(order) {
-  const price = Number(order?.price)
-  if (!Number.isFinite(price) || price <= 0) return null
-  const tierApplies = myCommission.value?.enabled && order.service_fee_source === 'GLOBAL'
-  const rate = tierApplies ? Number(myCommission.value.current_rate) : Number(order.service_fee_rate || 0)
-  if (!Number.isFinite(rate) || rate <= 0) return null
-  return serviceFeeBreakdown(price, rate).net
+function getCardPrice(order) {
+  // price 是每个名额的价格，平台托管总额才需要再乘 max_claims。
+  const multiple = getClaimMeta(order).max > 1
+  const grossLabel = multiple ? '每人订单金额' : '订单金额'
+  const gross = order.price == null ? '—' : formatPrice(order.price)
+  if (!authStore.isBooster) return { label: grossLabel, value: gross }
+
+  const estimate = boosterFeeBreakdown(order, myCommission.value)
+  if (!estimate) {
+    return { label: grossLabel, value: gross, detail: '服务费待确认' }
+  }
+  return {
+    label: multiple ? '每人预计到手' : '预计到手',
+    value: formatPrice(estimate.net),
+    detail: estimate.ratePercent === 0 ? '免服务费' : `${grossLabel} ${gross} · 服务费 ${formatPrice(estimate.fee)}`,
+  }
 }
 
 // 元信息拆成独立 chip：炸单赔偿 / 到账时效 / 当前情况各自换行也不互相截断。
 // tone 只影响底色，文案与卡片原先单行拼接的片段一一对应。
 function getMetaChips(order) {
   const chips = []
-  const takeHome = authStore.isBooster ? getTakeHome(order) : null
-  if (takeHome != null) {
-    chips.push({ key: 'net', label: `到手约 ${formatPrice(takeHome)}`, tone: 'net' })
-  }
   if (order.compensation_amount) {
     chips.push({
       key: 'compensation',
@@ -286,7 +288,6 @@ function getMetaChips(order) {
 
 function getMetaChipClass(chip) {
   // 当前情况是接单决策的关键数字，用更实的底色；其余两条保持中性，避免卡片内颜色过多。
-  if (chip?.tone === 'net') return 'tag tabular-nums !bg-success-soft !text-success'
   if (chip?.tone === 'claims') return 'tag tabular-nums !bg-surface-3 !text-ink-1'
   return 'tag tabular-nums !bg-surface-3 !text-ink-2'
 }
@@ -851,19 +852,23 @@ onUnmounted(() => {
     </section>
 
     <section
-      v-else-if="isAuthenticated && visibleOrders.length"
+      v-else-if="isAuthenticated && visibleCards.length"
       class="grid grid-cols-1 gap-4 md:gap-3 md:grid-cols-2 xl:grid-cols-3"
       :aria-busy="loading"
     >
       <article
-        v-for="order in visibleOrders"
+        v-for="{ order, price } in visibleCards"
         :key="order.id"
         :class="['catalog-card cursor-pointer hall-order-card !rounded-[12px] !p-4', { 'hall-order-card--full': isFullOrder(order) }]"
         @click="goToOrder(order.id)"
       >
         <!-- 层级：价格 + 状态徽标 → 标题（最多 2 行）→ 摘要 → 元信息 chips → 分隔线 → 归属与操作 -->
         <div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
-          <p class="shrink-0 text-2xl font-semibold tabular-nums leading-7 text-price">{{ getPriceLabel(order) }}</p>
+          <div>
+            <p class="text-xs text-ink-2">{{ price.label }}</p>
+            <p class="mt-1 text-2xl font-semibold tabular-nums leading-7 text-price">{{ price.value }}</p>
+            <p v-if="price.detail" class="mt-1 text-xs tabular-nums text-ink-2">{{ price.detail }}</p>
+          </div>
           <!-- 徽标组可换行：已抢空 / 拉黑限制 / 指定单 与价格并列时不互相挤 -->
           <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
             <span v-if="getDesignationBadgeLabel(order)" class="tag !bg-primary-soft !text-primary">{{ getDesignationBadgeLabel(order) }}</span>

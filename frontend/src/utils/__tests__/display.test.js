@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  boosterFeeBreakdown,
   formatFeeRate,
   formatMoneyFixed,
   formatDueCountdown,
@@ -138,5 +139,24 @@ describe('serviceFeeBreakdown', () => {
   it('价格非法时归零', () => {
     expect(serviceFeeBreakdown('', 8)).toEqual({ ratePercent: 0, fee: 0, net: 0 })
     expect(serviceFeeBreakdown(0, 8)).toEqual({ ratePercent: 0, fee: 0, net: 0 })
+  })
+})
+
+describe('打手单个名额的预计收入', () => {
+  const order = { price: '100.01', max_claims: 3, service_fee_rate: '8', service_fee_source: 'GLOBAL' }
+  const tier = { enabled: true, current_name: '精英', current_rate: '3' }
+
+  it('使用个人匹配的档位；无档位时使用订单发出时的费率', () => {
+    expect(boosterFeeBreakdown(order, tier)).toEqual({ ratePercent: 3, fee: 3, net: 97.01 })
+    expect(boosterFeeBreakdown(order, { ...tier, current_name: null }).net).toBe(92.01)
+    expect(boosterFeeBreakdown(order, { enabled: false }).net).toBe(92.01)
+    expect(boosterFeeBreakdown(order, null)).toBeNull()
+  })
+
+  it('区分自定义、免服务费和缺失费率，保留有费率的历史订单', () => {
+    expect(boosterFeeBreakdown({ ...order, service_fee_source: 'CUSTOM' }, tier).net).toBe(92.01)
+    expect(boosterFeeBreakdown({ ...order, service_fee_source: 'OFF' }, null).net).toBe(100.01)
+    expect(boosterFeeBreakdown({ price: 20, service_fee_rate: 0 }, null).net).toBe(20)
+    expect(boosterFeeBreakdown({ price: 20 }, null)).toBeNull()
   })
 })

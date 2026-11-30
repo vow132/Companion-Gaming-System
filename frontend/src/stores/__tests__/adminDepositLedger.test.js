@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
+import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 const adminSource = readFileSync(new URL('../../views/AdminView.vue', import.meta.url), 'utf8')
 const ledgerSource = readFileSync(
@@ -23,14 +24,12 @@ describe('admin deposit ledger (保证金流水)', () => {
 
   it('registers an admin-only 保证金流水 tab wired to the ledger component', () => {
     expect(adminSource).toMatch(/'depositLedger'/)
-    expect(adminSource).toMatch(/保证金流水/)
+    expect(adminModuleGroups(true).find(group => group.label === '达人').items)
+      .toContainEqual({ key: 'depositLedger', label: '保证金流水', adminOnly: true })
     expect(adminSource).toMatch(/AdminDepositLedger/)
     expect(adminSource).toMatch(/activeTab === 'depositLedger'/)
-    const tabBlock = adminSource.slice(
-      adminSource.indexOf("activeTab === 'depositLedger'") - 120,
-      adminSource.indexOf("activeTab === 'depositLedger'") + 60
-    )
-    expect(tabBlock).toMatch(/v-if="isAdmin"/)
+    expect(resolveAdminTab('depositLedger', adminModuleGroups(true))).toBe('depositLedger')
+    expect(resolveAdminTab('depositLedger', adminModuleGroups(false))).toBe('dashboard')
   })
 
   it('queries the deposit transfer endpoint through the store', () => {

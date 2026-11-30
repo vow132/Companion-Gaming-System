@@ -4,7 +4,7 @@ import { checkoutDraft, setCheckoutTrade } from '@/utils/checkoutDraft'
 import { rawKeyFor } from '@/utils/signedImage'
 import SignedImage from '@/components/SignedImage.vue'
 import BoosterIncomePanel from '@/components/wallet/BoosterIncomePanel.vue'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
@@ -310,46 +310,42 @@ const currentChannelDisabled = computed(() => {
 })
 
 // ── 收款二维码（ALIPAY / WECHAT 可选，PNG/JPEG/WebP ≤10MB）──
-const qrcode = ref(null) // 上传成功后 {url,name,size,content_type}
-const qrcodeUploading = ref(false)
-const qrcodeError = ref('')
+function emptyQrcode() { return { image: null, uploading: false, error: '' } }
+const channelQrcodes = reactive({ ALIPAY: emptyQrcode(), WECHAT: emptyQrcode() })
+const channelQrcode = computed(() => channelQrcodes[withdrawForm.value.channel])
 const QRCODE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const QRCODE_MAX_SIZE = 10 * 1024 * 1024
 
-// BANK 渠道隐藏上传控件；切换渠道保留已传二维码，仅按渠道显隐
-const showQrcodeUpload = computed(() => ['ALIPAY', 'WECHAT'].includes(withdrawForm.value.channel))
-
 async function handleQrcodeChange(event) {
+  // 捕获本次上传所属的数据，即使用户在等待期间切换渠道也不会串码。
+  const attachment = channelQrcode.value
   const file = event.target.files?.[0]
   event.target.value = ''
-  if (!file) return
-  qrcodeError.value = ''
+  if (!file || !attachment || attachment.uploading || submittingWithdrawal.value) return
+  attachment.error = ''
   if (!QRCODE_TYPES.includes((file.type || '').toLowerCase())) {
-    qrcodeError.value = '二维码仅支持 PNG、JPEG、WebP 图片'
+    attachment.error = '二维码仅支持 PNG、JPEG、WebP 图片'
     return
   }
   if (file.size > QRCODE_MAX_SIZE) {
-    qrcodeError.value = '二维码图片不能超过 10MB'
+    attachment.error = '二维码图片不能超过 10MB'
     return
   }
-  qrcodeUploading.value = true
-  const result = await walletStore.uploadWithdrawalQrcode(file)
-  qrcodeUploading.value = false
-  if (result.success) {
-    qrcode.value = result.data
-  } else {
-    qrcodeError.value = result.error || '二维码上传失败'
+  attachment.uploading = true
+  try {
+    const result = await walletStore.uploadWithdrawalQrcode(file)
+    if (result.success) attachment.image = result.data
+    else attachment.error = result.error || '二维码上传失败'
+  } finally {
+    attachment.uploading = false
   }
 }
 
-function removeQrcode() {
-  qrcode.value = null
-  qrcodeError.value = ''
+function balanceText(field) {
+  const value = walletStore.wallet?.[field]
+  return value == null ? '—' : formatPrice(value)
 }
-
-const walletInfo = computed(() =>
-  walletStore.wallet || { available_balance: 0, frozen_balance: 0, total_income: 0, total_withdrawn: 0 }
-)
+const balanceReady = computed(() => walletStore.wallet != null && !walletStore.walletError && !walletStore.walletLoading)
 
 // 提现机会提示：now 每秒推进，跨过刷新点（如下午 12:00 / 间隔到期）时自动解除禁用
 const withdrawQuotaNotice = computed(() => quotaNotice(walletStore.quota, now.value))
@@ -421,18 +417,12 @@ async function contactPlatformForAfterSale() {
 
 // 统计卡＝白卡同款，仅数字颜色区分语义（文档 5 节：可用余额/提现=ink-1、冻结=warning、收入=success）
 // 老板只下单不接单：没有「订单收入」，冻结的钱就是发单托管，按老板的说法展示
-const statCards = computed(() => (authStore.isBoss
-  ? [
-      { label: '可用余额', value: formatPrice(walletInfo.value.available_balance), valueClass: 'text-ink-1', cardClass: 'stat-card' },
-      { label: '托管中', value: formatPrice(walletInfo.value.frozen_balance), valueClass: 'text-warning', cardClass: 'stat-card' },
-      { label: '累计提现', value: formatPrice(walletInfo.value.total_withdrawn), valueClass: 'text-ink-1', cardClass: 'stat-card' },
-    ]
-  : [
-      { label: '可用余额', value: formatPrice(walletInfo.value.available_balance), valueClass: 'text-ink-1', cardClass: 'stat-card' },
-      { label: '冻结金额', value: formatPrice(walletInfo.value.frozen_balance), valueClass: 'text-warning', cardClass: 'stat-card' },
-      { label: '累计收入', value: formatPrice(walletInfo.value.total_income), valueClass: 'text-success', cardClass: 'stat-card' },
-      { label: '累计提现', value: formatPrice(walletInfo.value.total_withdrawn), valueClass: 'text-ink-1', cardClass: 'stat-card' },
-    ]))
+const statCards = computed(() => [
+  { label: '可用余额', field: 'available_balance', valueClass: 'text-ink-1' },
+  { label: authStore.isBoss ? '托管中' : '冻结金额', field: 'frozen_balance', valueClass: 'text-warning' },
+  ...(authStore.isBoss ? [] : [{ label: '累计收入', field: 'total_income', valueClass: 'text-success' }]),
+  { label: '累计提现', field: 'total_withdrawn', valueClass: 'text-ink-1' },
+])
 
 const transactions = computed(() => walletStore.transactions)
 const transactionsPagination = computed(() => walletStore.transactionsPagination)
@@ -502,7 +492,7 @@ function transactionAmountClass(item) {
 function validateWithdrawForm() {
   const errors = {}
 
-  const amountError = validateWithdrawAmount(withdrawForm.value.amount, walletInfo.value.available_balance)
+  const amountError = validateWithdrawAmount(withdrawForm.value.amount, walletStore.wallet.available_balance)
   if (amountError) {
     errors.amount = amountError
   }
@@ -519,7 +509,11 @@ function validateWithdrawForm() {
   return Object.keys(errors).length === 0
 }
 
+const withdrawalDisabled = computed(() => !balanceReady.value || submittingWithdrawal.value ||
+  walletStore.submitting || channelQrcode.value?.uploading || currentChannelDisabled.value || withdrawQuotaNotice.value.blocked)
+
 async function submitWithdrawal() {
+  if (withdrawalDisabled.value) return
   withdrawMessage.value = { type: '', text: '' }
   if (!validateWithdrawForm()) {
     return
@@ -532,8 +526,9 @@ async function submitWithdrawal() {
     account_name: withdrawForm.value.account_name.trim(),
     account_no: withdrawForm.value.account_no.trim(),
   }
-  if (qrcode.value?.url) {
-    payload.qrcode_url = rawKeyFor(qrcode.value.url) || qrcode.value.url
+  const image = channelQrcode.value?.image
+  if (image?.url) {
+    payload.qrcode_url = rawKeyFor(image.url) || image.url
   }
   const result = await walletStore.createWithdrawal(payload)
 
@@ -552,7 +547,8 @@ async function submitWithdrawal() {
       account_no: withdrawForm.value.account_no,
     }
     formErrors.value = {}
-    removeQrcode()
+    channelQrcodes.ALIPAY = emptyQrcode()
+    channelQrcodes.WECHAT = emptyQrcode()
     await Promise.all([
       walletStore.fetchWallet(),
       walletStore.fetchMyWithdrawals({ page: 1 }),
@@ -656,13 +652,18 @@ onUnmounted(() => {
         </div>
 
         <!-- 手机 2×2 统计卡，桌面端一行四张 -->
-        <div class="grid w-full grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-          <article v-for="card in statCards" :key="card.label" :class="card.cardClass">
+        <div class="grid w-full grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4" :aria-busy="walletStore.walletLoading">
+          <article v-for="card in statCards" :key="card.field" class="stat-card">
             <p class="text-xs font-medium uppercase tracking-[0.16em] text-ink-2">{{ card.label }}</p>
-            <p class="mt-2 text-xl font-semibold tabular-nums sm:mt-2.5 sm:text-2xl" :class="card.valueClass">{{ card.value }}</p>
+            <p class="mt-2 text-xl font-semibold tabular-nums sm:mt-2.5 sm:text-2xl" :class="card.valueClass">{{ balanceText(card.field) }}</p>
           </article>
         </div>
       </div>
+      <p v-if="walletStore.walletError || walletStore.walletLoading" class="mt-3 text-sm text-ink-2" role="status">
+        {{ walletStore.walletLoading ? '正在读取余额…' : '余额暂时无法读取。' }}
+        <template v-if="walletStore.walletUpdatedAt">上次更新 {{ formatDateTime(walletStore.walletUpdatedAt) }}。</template>
+        <button v-if="walletStore.walletError && !walletStore.walletLoading" type="button" class="underline" @click="walletStore.fetchWallet()">重试读取余额</button>
+      </p>
     </section>
 
     <!-- 审核中订单：已交付汇报、等待订单发布人审核打款的接单记录 -->
@@ -902,6 +903,7 @@ onUnmounted(() => {
           <input
             id="withdraw-amount"
             v-model="withdrawForm.amount"
+            :disabled="submittingWithdrawal"
             type="number"
             min="1"
             step="1"
@@ -934,7 +936,7 @@ onUnmounted(() => {
 
         <div>
           <label class="label" for="withdraw-channel">收款渠道</label>
-          <select id="withdraw-channel" v-model="withdrawForm.channel" class="input">
+          <select id="withdraw-channel" v-model="withdrawForm.channel" class="input" :disabled="submittingWithdrawal">
             <option v-for="channel in channelOptions" :key="channel.value" :value="channel.value" :disabled="!channel.enabled">
               {{ channel.label }}
             </option>
@@ -947,6 +949,7 @@ onUnmounted(() => {
           <input
             id="withdraw-account-name"
             v-model="withdrawForm.account_name"
+            :disabled="submittingWithdrawal"
             type="text"
             class="input"
             :class="{ 'input-error': formErrors.account_name }"
@@ -960,6 +963,7 @@ onUnmounted(() => {
           <input
             id="withdraw-account-no"
             v-model="withdrawForm.account_no"
+            :disabled="submittingWithdrawal"
             type="text"
             class="input"
             :class="{ 'input-error': formErrors.account_no }"
@@ -968,16 +972,15 @@ onUnmounted(() => {
           <p v-if="formErrors.account_no" class="mt-2 text-xs text-danger">{{ formErrors.account_no }}</p>
         </div>
 
-        <!-- 收款二维码：仅支付宝 / 微信渠道显示（切换渠道保留已传图，仅按渠道显隐） -->
-        <div v-if="showQrcodeUpload" class="lg:col-span-2">
-          <label class="label" for="withdraw-qrcode">收款二维码（可选）</label>
-          <div v-if="qrcode" class="flex flex-wrap items-center gap-4">
+        <div v-if="channelQrcode" :key="withdrawForm.channel" class="lg:col-span-2">
+          <label class="label" for="withdraw-qrcode">{{ getChannelLabel(withdrawForm.channel) }}收款二维码（可选）</label>
+          <div v-if="channelQrcode.image" class="flex flex-wrap items-center gap-4">
             <SignedImage
-              :raw-url="qrcode.url"
+              :raw-url="channelQrcode.image.url"
               alt="收款二维码"
               class="h-24 w-24 rounded-tile border border-line-1 bg-surface-2 object-cover"
             />
-            <button type="button" class="btn-secondary min-h-[44px] !px-4 !py-2" :disabled="qrcodeUploading" @click="removeQrcode">
+            <button type="button" class="btn-secondary min-h-[44px] !px-4 !py-2" :disabled="submittingWithdrawal" @click="channelQrcode.image = null">
               删除二维码
             </button>
           </div>
@@ -987,16 +990,20 @@ onUnmounted(() => {
             type="file"
             accept="image/png,image/jpeg,image/webp"
             class="input min-h-[44px]"
-            :disabled="qrcodeUploading"
+            :disabled="channelQrcode.uploading || submittingWithdrawal"
             @change="handleQrcodeChange"
           />
-          <p class="mt-1.5 text-xs text-ink-3">支持 PNG、JPEG、WebP，不超过 10MB；上传后管理员打款时可直接扫码。</p>
-          <p v-if="qrcodeUploading" class="mt-2 text-sm text-primary">二维码上传中…</p>
-          <p v-if="qrcodeError" class="mt-2 text-xs text-danger">{{ qrcodeError }}</p>
+          <p class="mt-1.5 text-xs text-ink-3">各渠道分别保存收款码。支持 PNG、JPEG、WebP，最大 10MB。</p>
+          <p v-if="channelQrcode.uploading" class="mt-2 text-sm text-primary" role="status">二维码上传中…</p>
+          <p v-if="channelQrcode.error" class="mt-2 text-xs text-danger" role="alert">{{ channelQrcode.error }}</p>
         </div>
 
         <div class="lg:col-span-2">
-          <button class="btn-primary w-full py-3 sm:w-auto sm:!px-10" :disabled="submittingWithdrawal || walletStore.submitting || withdrawQuotaNotice.blocked">
+          <p v-if="!balanceReady" class="mb-2 text-sm text-ink-2" role="status">
+            {{ walletStore.walletLoading ? '正在确认可提现余额…' : '读取可用余额后即可申请提现。' }}
+            <button v-if="walletStore.walletError && !walletStore.walletLoading" type="button" class="underline" @click="walletStore.fetchWallet()">重新读取</button>
+          </p>
+          <button class="btn-primary w-full py-3 sm:w-auto sm:!px-10" :disabled="withdrawalDisabled">
             {{ submittingWithdrawal ? '提交中...' : '提交申请' }}
           </button>
           <p class="helper-text">
@@ -1142,7 +1149,7 @@ onUnmounted(() => {
           </div>
 
           <p class="mt-1 text-sm text-ink-3">
-            当前余额 {{ formatPrice(walletInfo.available_balance) }}，充值后自动计入可用余额。
+            {{ walletStore.walletError && walletStore.wallet ? '上次读取余额' : '当前余额' }} {{ balanceText('available_balance') }}，充值后自动计入可用余额。
           </p>
 
           <div v-if="rechargeMessage.text" class="mt-4" :class="messageClass(rechargeMessage.type)">

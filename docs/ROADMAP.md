@@ -262,7 +262,7 @@
   - `src/assets/boss.css`：`.bx` 作用域下的 token 和组件类（亮色 = `.bx`，暗色 = `html.dark .bx`）。
   - 展示字体用 `@fontsource/instrument-serif`，本地打包。
   - **boss.css 必须在 main.css 之前引入**（见 `main.js`），否则 `.bx-btn` 等组件类会压过 Tailwind 的 `hidden` / `md:flex`。
-  - 组件在 `src/components/boss/`：`BossShell`（顶栏 + 手机底部五栏）、`FluidHero`（WebGL 流体 + 颗粒，离开视口暂停；减少动态或无 WebGL 时降级）、`ProductCard`、`BoosterCard`、`BottomSheet`、`EmptyState`、`BxIcon`。
+  - `src/components/boss/` 下的 `BossShell` 提供顶栏和手机底部导航，`ProductCard` 与商品详情共用 `ProductCoverFallback` 显示无图商品。其他组件包括 `BoosterCard`、`BottomSheet`、`EmptyState` 和 `BxIcon`。
   - `src/composables/useReveal.js` 提供 v-reveal 渐显；接口封装在 `src/api/boss.js`。
 - 路由（2.2）：
   - `/` 改为老板端首页；原大厅移到 `/hall`（meta `boosterOnly`，老板访问会跳到 `/apply`）。

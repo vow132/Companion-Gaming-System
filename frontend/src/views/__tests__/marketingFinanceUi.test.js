@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
+import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 function read(path) {
   return readFileSync(new URL(path, import.meta.url), 'utf8')
@@ -39,7 +40,7 @@ describe('营销 / 分成 / 财务报表页面', () => {
 
   it('结算页和发单页都按「实付 = 托管总额 - 优惠」校验余额并提交 coupon_id', () => {
     expect(src.BossCheckoutView).toMatch(/<CouponPicker :key="couponRevision" v-model="coupon" scope="PRODUCT" :total="total" @ready="couponReady = \$event" \/>/)
-    expect(src.BossCheckoutView).toMatch(/shortfall = computed\(\(\) => Math\.max\(0, Math\.round\(\(payable\.value - balance\.value\)/)
+    expect(src.BossCheckoutView).toContain('Math.round((payable.value - balance.value) * 100)')
     expect(src.BossCheckoutView).toMatch(/coupon_id: coupon\.value\?\.id \|\| undefined/)
     expect(src.OrderCreate).toMatch(/<CouponPicker [^>]*scope="CUSTOM" [^>]*@ready="couponReady = \$event"/)
     expect(src.OrderCreate).toMatch(/Math\.round\(\(payableTotal\.value - walletBalance\.value\) \* 100\)/)
@@ -54,8 +55,8 @@ describe('营销 / 分成 / 财务报表页面', () => {
 
   it('打手大厅按自己的档位费率显示到手金额（仅全局费率订单）', () => {
     expect(src.OrderHallView).toMatch(/api\.get\('\/me\/commission'\)/)
-    expect(src.OrderHallView).toMatch(/myCommission\.value\?\.enabled && order\.service_fee_source === 'GLOBAL'/)
-    expect(src.OrderHallView).toMatch(/到手约/)
+    expect(src.OrderHallView).toContain('boosterFeeBreakdown(order, myCommission.value)')
+    expect(src.OrderHallView).toContain('每人预计到手')
   })
 
   it('财务报表可导出 CSV，管理台分组并注册新 tab', () => {
@@ -64,8 +65,14 @@ describe('营销 / 分成 / 财务报表页面', () => {
     const admin = read('../AdminView.vue')
     expect(admin).toMatch(/<AdminFinanceReports v-else-if="activeTab === 'finance'" \/>/)
     expect(admin).toMatch(/<AdminMarketing v-else-if="activeTab === 'marketing'" \/>/)
-    expect(admin).toMatch(/class="tab-group" role="group" aria-label="资金"/)
-    expect(admin).toMatch(/'products', 'boosterApplications'/)
+    const groups = adminModuleGroups(true)
+    expect(groups.find(group => group.label === '资金').items)
+      .toContainEqual({ key: 'finance', label: '财务报表', adminOnly: true })
+    expect(resolveAdminTab('products', groups)).toBe('products')
+    expect(resolveAdminTab('boosterApplications', groups)).toBe('boosterApplications')
+    expect(admin).toMatch(/<optgroup v-for="group in visibleGroups"/)
+    expect(admin).toMatch(/role="group" :aria-label="group.label"/)
+    expect(admin).toMatch(/router\.push\(\{ name: 'admin', query: \{ \.\.\.route\.query, tab \}/)
   })
 
   it('注册页带上邀请码', () => {

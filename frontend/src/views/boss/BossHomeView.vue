@@ -31,7 +31,7 @@ const page = ref(1)
 const pages = ref(1)
 
 const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
-const notice = computed(() => siteStore.settings.announcement || '下单后资金由平台托管，完成确认后才结算给打手')
+const notice = computed(() => siteStore.settings.announcement || '下单资金由平台托管，验收后结算')
 
 // 老板最常用的是「发需求」，放第一位（原来只能在「我的」列表里找到）；
 // 客户点单榜仍可在排行榜页切换查看。
@@ -100,7 +100,7 @@ onMounted(() => {
 <template>
   <BossShell overlay>
     <!-- ── 主视觉 ─────────────────────────────────────── -->
-    <section class="relative min-h-[560px] overflow-hidden md:min-h-[680px]">
+    <section class="relative overflow-hidden">
       <picture class="home-photo" aria-hidden="true">
         <img
           src="/media/field-operation.webp"
@@ -109,15 +109,15 @@ onMounted(() => {
           width="1600" height="1067" alt="" fetchpriority="high"
         />
       </picture>
-      <div class="bx-container relative flex min-h-[560px] flex-col justify-end pb-10 pt-28 md:min-h-[680px] md:pb-16">
-        <p v-reveal class="bx-reveal bx-eyebrow !text-[color:var(--bx-ink-2)]">{{ siteName }} · 专业电竞护航</p>
-        <h1 v-reveal class="bx-reveal bx-display mt-4 max-w-4xl text-[52px] md:text-[96px]" style="--bx-delay: 80ms">
+      <div class="home-intro bx-container relative flex flex-col justify-end pb-5 md:min-h-[560px] md:pb-12 md:pt-28">
+        <p v-reveal class="bx-reveal bx-eyebrow hidden !text-[color:var(--bx-ink-2)] md:block">{{ siteName }} · 专业电竞护航</p>
+        <h1 v-reveal class="bx-reveal bx-display max-w-4xl text-[36px] md:mt-4 md:text-[80px]" style="--bx-delay: 80ms">
           挑一位大神，<br /><em class="not-italic" style="color: var(--bx-accent)">今晚</em>就上分。
         </h1>
-        <p v-reveal class="bx-reveal mt-5 max-w-lg text-[15px] leading-relaxed bx-muted md:text-lg" style="--bx-delay: 160ms">
-          平台统一定价、资金托管、完成后才结算。选好服务，指定达人或交给大厅里最快接单的那一位。
+        <p v-reveal class="bx-reveal mt-2 max-w-lg text-sm leading-relaxed bx-muted md:mt-4 md:text-lg" style="--bx-delay: 160ms">
+          选服务、找搭子，也可以发布需求等达人接单。
         </p>
-        <form v-reveal class="bx-reveal search-bar mt-8" style="--bx-delay: 240ms" role="search" @submit.prevent="search">
+        <form v-reveal class="bx-reveal search-bar mt-4 md:mt-6" style="--bx-delay: 240ms" role="search" @submit.prevent="search">
           <BxIcon name="search" :size="20" class="ml-1 shrink-0 bx-faint" />
           <input v-model="keyword" type="search" class="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[color:var(--bx-ink-3)]" placeholder="搜索服务、项目或玩法" aria-label="搜索服务" />
           <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
@@ -127,26 +127,27 @@ onMounted(() => {
     </section>
 
     <!-- ── 入口卡片 ───────────────────────────────────── -->
-    <section class="bx-container -mt-2 md:mt-4">
-      <div class="grid grid-cols-2 gap-3 md:grid-cols-4 md:gap-4">
+    <section class="bx-container md:mt-4">
+      <nav class="entry-nav" aria-label="俱乐部服务入口">
         <router-link
           v-for="(entry, index) in entries"
           :key="entry.key"
           v-reveal
           :to="entry.to"
           class="bx-reveal entry-card group"
+          :class="{ 'entry-card--secondary': index > 1 }"
           :style="{ '--bx-delay': `${index * 70}ms` }"
         >
           <span class="entry-card__icon"><BxIcon :name="entry.icon" :size="20" /></span>
-          <span class="mt-6 block text-[17px] font-semibold md:mt-10 md:text-xl">{{ entry.title }}</span>
-          <span class="mt-1 flex items-center justify-between text-xs bx-muted md:text-sm">
+          <span class="entry-card__title">{{ entry.title }}</span>
+          <span class="entry-card__description bx-muted">
             {{ entry.sub }}
             <BxIcon name="arrow" :size="16" class="transition-transform duration-300 group-hover:translate-x-1" />
           </span>
         </router-link>
-      </div>
+      </nav>
 
-      <div class="notice mt-4">
+      <div class="notice mt-1 md:mt-3">
         <span class="bx-tag shrink-0">公告</span>
         <p class="truncate text-sm bx-muted">{{ notice }}</p>
       </div>
@@ -159,19 +160,18 @@ onMounted(() => {
     </div>
 
     <!-- ── 精选 ───────────────────────────────────────── -->
-    <section v-if="featured.length" class="bx-container mt-16 md:mt-24">
+    <section v-if="featured.length" class="bx-container mt-6 md:mt-10">
       <div v-reveal class="bx-reveal flex items-end justify-between">
         <div>
-          <p class="bx-eyebrow">Featured</p>
-          <h2 class="bx-display mt-2 text-4xl md:text-5xl">本周精选</h2>
+          <h2 class="bx-display text-3xl md:text-5xl">本周精选</h2>
         </div>
-        <router-link :to="{ name: 'boss-category' }" class="hidden items-center gap-1 text-sm bx-muted hover:underline md:inline-flex">
+        <router-link :to="{ name: 'boss-category' }" class="inline-flex min-h-11 items-center gap-1 text-sm bx-muted hover:underline">
           全部服务 <BxIcon name="arrow" :size="16" />
         </router-link>
       </div>
-      <div class="bx-scroll-x -mx-4 mt-6 gap-3 px-4 pb-2 md:mx-0 md:grid md:grid-cols-4 md:gap-4 md:px-0">
-        <div v-for="product in featured" :key="product.id" class="w-[68vw] shrink-0 md:w-auto">
-          <ProductCard :product="product" />
+      <div class="bx-scroll-x -mx-4 mt-3 gap-3 px-4 pb-2 md:mx-0 md:mt-6 md:grid md:grid-cols-4 md:gap-4 md:px-0">
+        <div v-for="product in featured" :key="product.id" class="w-[85%] shrink-0 md:w-auto">
+          <ProductCard :product="product" featured-row />
         </div>
       </div>
     </section>
@@ -257,10 +257,11 @@ onMounted(() => {
 .home-photo-credit:hover { text-decoration: underline; }
 .home-photo-credit:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (max-width: 767px) {
+  .home-intro { padding-top: calc(3.5rem + clamp(128px, 38vw, 192px) + 8px); }
   .home-photo {
     inset: 3.5rem 0 auto;
     width: 100%;
-    height: clamp(150px, 45vw, 225px);
+    height: clamp(128px, 38vw, 192px);
     mask-image: linear-gradient(to bottom, transparent, #000 10%, #000 75%, transparent);
   }
   .home-photo-credit { top: 4.2rem; bottom: auto; right: .75rem; }
@@ -278,40 +279,47 @@ onMounted(() => {
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
+.entry-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
 .entry-card {
-  position: relative;
-  display: block;
-  overflow: hidden;
-  padding: 16px;
-  border-radius: 22px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 14px;
   background: var(--bx-surface);
   border: 1px solid var(--bx-line);
-  transition: border-color 0.3s, transform 0.5s var(--bx-ease);
+  transition: border-color 0.2s;
 }
-.entry-card:hover { border-color: var(--bx-line-strong); transform: translateY(-2px); }
-.entry-card::after {
-  content: '';
-  position: absolute;
-  right: -30%;
-  top: -40%;
-  width: 70%;
-  aspect-ratio: 1;
-  border-radius: 999px;
-  background: radial-gradient(circle, rgb(var(--bx-accent-rgb) / 0.16), transparent 70%);
-  pointer-events: none;
-}
+.entry-card:hover { border-color: var(--bx-line-strong); }
+.entry-card:focus-visible { outline: 2px solid var(--bx-accent); outline-offset: 2px; }
+.entry-card__title { font-weight: 600; }
+.entry-card__description { display: none; }
 .entry-card__icon {
   display: inline-flex;
-  height: 40px;
-  width: 40px;
+  height: 28px;
+  width: 28px;
   align-items: center;
   justify-content: center;
   border-radius: 12px;
   background: var(--bx-surface-2);
-  box-shadow: inset 0 0 0 1px var(--bx-line);
 }
+.entry-card--secondary {
+  min-height: 44px;
+  justify-content: center;
+  color: var(--bx-ink-2);
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+}
+.entry-card--secondary .entry-card__title { font-weight: 400; }
+.entry-card--secondary .entry-card__icon { display: none; }
+.entry-card--secondary:hover { text-decoration: underline; }
 @media (min-width: 768px) {
-  .entry-card { padding: 22px; }
+  .entry-nav { grid-template-columns: repeat(2, minmax(0, 2fr)) repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .entry-card { flex-wrap: wrap; padding: 16px 20px; }
+  .entry-card__description { display: flex; flex-basis: 100%; align-items: center; justify-content: space-between; font-size: 14px; }
+  .entry-card--secondary .entry-card__description { display: none; }
 }
 .notice {
   display: flex;

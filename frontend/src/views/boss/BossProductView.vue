@@ -8,6 +8,7 @@ import BossShell from '@/components/boss/BossShell.vue'
 import BottomSheet from '@/components/boss/BottomSheet.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import EmptyState from '@/components/boss/EmptyState.vue'
+import ProductCoverFallback from '@/components/boss/ProductCoverFallback.vue'
 import { LEVEL_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
 
 const route = useRoute()
@@ -26,13 +27,10 @@ const limitReached = computed(() => {
   const p = product.value
   return !!(p?.daily_limit && p.today_ordered != null && p.today_ordered >= p.daily_limit)
 })
-const images = computed(() => product.value?.cover_images || [])
-
-const PALETTE = ['#ff7a50', '#3b3fb5', '#f2efe9']
-const artStyle = computed(() => ({
-  background: `radial-gradient(90% 70% at 80% 15%, ${PALETTE[0]} 0%, transparent 55%),
-    radial-gradient(80% 70% at 10% 85%, ${PALETTE[1]} 0%, transparent 60%), #111113`,
-}))
+const images = computed(() => {
+  if (product.value?.cover_images?.length) return product.value.cover_images
+  return product.value?.cover_image ? [product.value.cover_image] : []
+})
 
 function book() {
   if (!sku.value) {
@@ -82,11 +80,7 @@ onMounted(async () => {
         <section class="-mx-4 md:mx-0">
           <div class="gallery">
             <img v-if="images.length" :src="images[activeImage]" :alt="product.title" class="h-full w-full object-cover" />
-            <div v-else class="absolute inset-0 flex flex-col justify-end p-6" :style="artStyle">
-              <span class="bx-eyebrow !text-white/70">{{ product.category_name || '平台精选' }}</span>
-              <span class="bx-display mt-2 text-5xl text-white/90 md:text-6xl">{{ product.game_name || 'Service' }}</span>
-              <div class="bx-grain" style="opacity: 0.14" />
-            </div>
+            <ProductCoverFallback v-else :product="product" />
           </div>
           <div v-if="images.length > 1" class="bx-scroll-x mt-3 px-4 md:px-0">
             <button

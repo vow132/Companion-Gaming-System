@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 import { useWalletStore } from '@/stores/wallet'
-import { formatPrice } from '@/utils/display'
+import { formatDateTime, formatPrice } from '@/utils/display'
 import { getUserRoleMeta } from '@/utils/order'
 
 const router = useRouter()
@@ -158,7 +158,12 @@ onMounted(async () => {
         <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <article class="stat-card xl:col-span-1">
             <p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-2">可用余额</p>
-            <p class="mt-2.5 text-2xl font-semibold tabular-nums text-ink-1">{{ formatPrice(walletStore.wallet?.available_balance ?? 0) }}</p>
+            <p class="mt-2.5 text-2xl font-semibold tabular-nums text-ink-1">{{ walletStore.wallet ? formatPrice(walletStore.wallet.available_balance) : '—' }}</p>
+            <p v-if="walletStore.walletError || walletStore.walletLoading" class="mt-2 text-xs text-ink-2" role="status">
+              {{ walletStore.walletLoading ? '正在读取余额…' : '读取余额失败。' }}
+              <template v-if="walletStore.walletUpdatedAt">上次更新 {{ formatDateTime(walletStore.walletUpdatedAt) }}。</template>
+              <button v-if="walletStore.walletError && !walletStore.walletLoading" type="button" class="underline" @click="walletStore.fetchWallet()">重试</button>
+            </p>
           </article>
           <router-link :to="{ name: 'deposit' }" class="stat-card group block border-primary/40 bg-primary-soft transition-colors duration-base hover:border-primary" aria-label="查看保证金权益">
             <div class="flex items-center justify-between gap-2">
