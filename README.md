@@ -71,6 +71,18 @@ docker compose --profile monitoring up -d prometheus
 
 完整的审查对应关系及旧钱包、提现批次、备份的处理方式见[审查修复与升级说明](docs/AUDIT.md)。
 
+### GitHub 自动部署
+
+推送到 `main` 后，GitHub Actions 先运行测试并发布前后端私有镜像，再用这次发布的两个镜像摘要更新服务器。部署完成前，工作流会检查容器健康状态，并通过前端访问游戏目录，确认数据库查询可以返回。
+
+首次接入服务器时，安装 Docker Engine、Compose 插件、Bash、curl 和 Python 3。以 root 创建 `/opt/companion-gaming-system`，将已初始化的生产 `.env` 放在该目录下，设置权限为 `600`。已有站点应先核对原 Compose 项目名和数据卷。CD 使用的项目名为 `companion-gaming-system`。
+
+1. 将本仓库的 `scripts/deploy-production.sh` 安装到服务器的 `/usr/local/sbin/companion-deploy`，属主为 root，权限为 `700`。为 GitHub 单独生成 SSH 密钥。在 root 的 `authorized_keys` 中，仅给这把公钥添加前缀 `restrict,command="/usr/local/sbin/companion-deploy"`。部署入口脚本变更时，需同步更新服务器上的副本。
+2. 在仓库的 GitHub 环境 `production` 中仅允许 `main` 部署。将 `DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`、`DEPLOY_SSH_KEY` 和 `DEPLOY_KNOWN_HOSTS` 写入该环境的 Secrets。最后一项使用经云控制台核对的 SSH 主机公钥记录；SSH 私钥仅用于触发受限的发布命令。拉取私有镜像使用当次工作流的短期令牌。
+3. 服务器准备就绪后，将仓库 Actions 变量 `PRODUCTION_DEPLOY_ENABLED` 设为 `true`。在 Actions 的 **Deploy production** 作业查看结果。重跑当前 `main` 的失败作业可以重试发布。
+
+服务器上的 `/opt/companion-gaming-system/current` 指向最近开始迁移的版本。进入该目录运行 `docker compose ps` 可查看服务状态。每次发布的日志保存在同级 `logs/`。升级已有实例前会将数据库、上传文件和生产配置保存到 `backups/`，请将重要备份另外保存到受限的异地存储。
+
 ## 开发与测试
 
 前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。需要联调时，按上面的源码方式构建本地后端镜像，准备好独立的开发环境配置，再在根目录运行以下命令。Vite 默认在宿主机回环地址的 3000 端口提供热更新，调试文档位于 `/api/v1/docs`，开发数据库使用回环地址的 3306 端口。

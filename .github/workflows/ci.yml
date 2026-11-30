@@ -8,10 +8,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# 同一分支 / PR 的新提交会取消还在跑的旧流水线，避免排队
+# main 发布和部署串行完成；开发分支和 PR 只保留最新检查。
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
 
 env:
   PYTHON_VERSION: "3.13"
@@ -375,6 +375,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      backend_digest: ${{ steps.backend_image.outputs.digest }}
+      frontend_digest: ${{ steps.frontend_image.outputs.digest }}
     env:
       BACKEND_TITLE: Companion Gaming System-后端
       FRONTEND_TITLE: Companion Gaming System-前端
@@ -473,3 +476,66 @@ jobs:
               echo "$image:$tag $actual" | tee -a "$GITHUB_STEP_SUMMARY"
             done
           done
+
+  deploy-production:
+    name: Deploy production
+    needs: publish-images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Deploy the verified image pair
+        env:
+          BACKEND_DIGEST: ${{ needs.publish-images.outputs.backend_digest }}
+          FRONTEND_DIGEST: ${{ needs.publish-images.outputs.frontend_digest }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          digest='^sha256:[0-9a-f]{64}$'
+          actor='^[a-zA-Z0-9][a-zA-Z0-9_-]*(\[bot\])?$'
+          [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $BACKEND_DIGEST =~ $digest && $FRONTEND_DIGEST =~ $digest ]] ||
+            fail "The verified image digests or commit are missing or invalid."
+          [[ $GITHUB_ACTOR =~ $actor ]] || fail "Invalid registry login name."
+          [[ $DEPLOY_HOST =~ ^[a-zA-Z0-9:][a-zA-Z0-9.:-]*$ && $DEPLOY_USER =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]] ||
+            fail "Check the production SSH host and user secrets."
+          [[ $DEPLOY_PORT =~ ^[0-9]{1,5}$ ]] && (( 10#$DEPLOY_PORT >= 1 && 10#$DEPLOY_PORT <= 65535 )) ||
+            fail "Check the production SSH port secret."
+          [[ -n $DEPLOY_SSH_KEY && -n $DEPLOY_KNOWN_HOSTS ]] || fail "Missing production SSH key or known hosts."
+
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/deploy.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$work/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$work/known_hosts"
+          ssh-keygen -y -P '' -f "$work/key" >/dev/null 2>&1 || fail "Invalid production SSH key."
+
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha') ||
+            fail "Could not verify the current main commit."
+          [[ $main_sha == "$GITHUB_SHA" ]] || fail "A newer main commit superseded this deployment."
+
+          status=0
+          printf '%s\n' "$GH_TOKEN" | ssh -T -F /dev/null -i "$work/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$work/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            -p "$DEPLOY_PORT" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" \
+            "deploy $GITHUB_SHA $BACKEND_DIGEST $FRONTEND_DIGEST $GITHUB_ACTOR" >/dev/null 2>&1 || status=$?
+          case "$status" in
+            0) printf 'Deployed verified images for `%s`.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY" ;;
+            255) fail "Production SSH connection, host verification, or authentication failed." ;;
+            *) fail "Production release failed (exit $status). Check the server deployment log." ;;
+          esac
