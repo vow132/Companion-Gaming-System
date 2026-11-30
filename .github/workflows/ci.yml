@@ -482,7 +482,7 @@ jobs:
     needs: publish-images
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     environment: production
     concurrency:
       group: deploy-production
@@ -491,8 +491,14 @@ jobs:
       contents: read
       packages: read
     steps:
+      - uses: actions/checkout@v4
+        if: vars.PRODUCTION_STREAM_LAYERS == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Deploy the verified image pair
         env:
+          STREAM_LAYERS: ${{ vars.PRODUCTION_STREAM_LAYERS }}
           BACKEND_DIGEST: ${{ needs.publish-images.outputs.backend_digest }}
           FRONTEND_DIGEST: ${{ needs.publish-images.outputs.frontend_digest }}
           GH_TOKEN: ${{ github.token }}
@@ -527,12 +533,16 @@ jobs:
             fail "Could not verify the current main commit."
           [[ $main_sha == "$GITHUB_SHA" ]] || fail "A newer main commit superseded this deployment."
 
+          ssh_args=(-T -F /dev/null -i "$work/key"
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+            -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$work/known_hosts"
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -p "$DEPLOY_PORT" -l "$DEPLOY_USER" -- "$DEPLOY_HOST")
+          if [[ $STREAM_LAYERS == true ]]; then
+            python3 scripts/stream-production-layers.py "${ssh_args[@]}"
+          fi
           status=0
-          printf '%s\n' "$GH_TOKEN" | ssh -T -F /dev/null -i "$work/key" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$work/known_hosts" \
-            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-            -p "$DEPLOY_PORT" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" \
+          printf '%s\n' "$GH_TOKEN" | ssh "${ssh_args[@]}" \
             "deploy $GITHUB_SHA $BACKEND_DIGEST $FRONTEND_DIGEST $GITHUB_ACTOR" >/dev/null 2>&1 || status=$?
           case "$status" in
             0) printf 'Deployed verified images for `%s`.\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY" ;;

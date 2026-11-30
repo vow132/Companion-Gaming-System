@@ -81,6 +81,8 @@ docker compose --profile monitoring up -d prometheus
 2. 在仓库的 GitHub 环境 `production` 中仅允许 `main` 部署。将 `DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`、`DEPLOY_SSH_KEY` 和 `DEPLOY_KNOWN_HOSTS` 写入该环境的 Secrets。最后一项使用经云控制台核对的 SSH 主机公钥记录；SSH 私钥仅用于触发受限的发布命令。拉取私有镜像使用当次工作流的短期令牌。
 3. 服务器准备就绪后，将仓库 Actions 变量 `PRODUCTION_DEPLOY_ENABLED` 设为 `true`。在 Actions 的 **Deploy production** 作业查看结果。重跑当前 `main` 的失败作业可以重试发布。
 
+服务器直连 GHCR 较慢时，可将 `scripts/warm-production-layers.py` 安装为 root 拥有的 `/usr/local/libexec/companion-warm-layers`，权限设为 `700`，再将仓库变量 `PRODUCTION_STREAM_LAYERS` 设为 `true`。使用 containerd 镜像存储的 Linux amd64 服务器可通过同一条部署 SSH 连接接收缺失的镜像层。两端根据 GHCR 发布清单核对摘要和字节数，已缓存的层会跳过。
+
 服务器上的 `/opt/companion-gaming-system/current` 指向最近开始迁移的版本。进入该目录运行 `docker compose ps` 可查看服务状态。每次发布的日志保存在同级 `logs/`。升级已有实例前会将数据库、上传文件和生产配置保存到 `backups/`，请将重要备份另外保存到受限的异地存储。
 
 ## 开发与测试

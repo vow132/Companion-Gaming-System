@@ -11,18 +11,26 @@ base=/opt/companion-gaming-system
 project=companion-gaming-system
 repository=vow132/Companion-Gaming-System
 prefix=ghcr.io/vow132/companion-gaming-system
-command_pattern='^deploy ([0-9a-f]{40}) (sha256:[0-9a-f]{64}) (sha256:[0-9a-f]{64}) ([a-zA-Z0-9][a-zA-Z0-9_-]*(\[bot\])?)$'
+command_pattern='^(deploy|warm) ([0-9a-f]{40}) (sha256:[0-9a-f]{64}) (sha256:[0-9a-f]{64}) ([a-zA-Z0-9][a-zA-Z0-9_-]*(\[bot\])?)$'
 [[ ${SSH_ORIGINAL_COMMAND:-} =~ $command_pattern ]] || die 'Invalid deployment command.'
-sha=${BASH_REMATCH[1]}
-backend="$prefix-backend@${BASH_REMATCH[2]}"
-frontend="$prefix-frontend@${BASH_REMATCH[3]}"
-actor=${BASH_REMATCH[4]}
+mode=${BASH_REMATCH[1]}
+sha=${BASH_REMATCH[2]}
+backend="$prefix-backend@${BASH_REMATCH[3]}"
+frontend="$prefix-frontend@${BASH_REMATCH[4]}"
+actor=${BASH_REMATCH[5]}
 [[ $EUID == 0 ]] || die 'The deployment command must run as root.'
 [[ -d $base && ! -L $base && $(stat -c %u "$base") == 0 ]] || die 'Missing root-owned production directory.'
 [[ -f $base/.env && ! -L $base/.env && $(stat -c '%u %a' "$base/.env") == '0 600' ]] ||
     die 'Provision the root-owned production .env with mode 600 first.'
 (( (8#$(stat -c %a "$base") & 8#022) == 0 )) || die 'Production directory must be writable only by root.'
 cd "$base"
+if [[ $mode == warm ]]; then
+    # stdout is the binary transfer protocol's control channel.
+    exec 9>"$base/.deploy.lock"
+    flock -w 600 9 || die 'Another production deployment holds the lock.'
+    exec timeout --kill-after=10s 40m /usr/bin/python3 -I /usr/local/libexec/companion-warm-layers \
+        "$sha" "${backend#*@}" "${frontend#*@}" "$actor"
+fi
 mkdir -p "$base/logs"
 log=$(mktemp "$base/logs/$(date -u +%Y%m%dT%H%M%SZ)-$sha-XXXXXXXX.log")
 exec > >(tee -a "$log") 2>&1
@@ -103,6 +111,10 @@ compose=(docker compose --project-name "$project" --env-file "$base/.env"
     -f "$release/docker-compose.yml" -f "$release/docker-compose.override.yml")
 "${compose[@]}" config --quiet
 "${compose[@]}" pull --policy missing
+if [[ -f /usr/local/libexec/companion-warm-layers ]]; then
+    /usr/bin/python3 -I /usr/local/libexec/companion-warm-layers --release-pins ||
+        printf 'Warm-layer pins will be released by the scheduled cleanup.\n' >&2
+fi
 for image in "$backend" "$frontend"; do
     [[ $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") == "$sha" ]] ||
         die 'Image revision does not match the requested commit.'
