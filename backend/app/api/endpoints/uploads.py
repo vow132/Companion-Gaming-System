@@ -158,6 +158,15 @@ async def presign_upload(
         )
     content_type = _normalize_content_type(payload.content_type)
     _validate_name(payload.filename)
+    # accept_order serializes by User -> Order. Acquire the issuer before
+    # registering a target (whose upsert itself may lock), then lock Target
+    # before any Order/Claim lock: User -> Target -> Order -> Claim.
+    await direct_upload_service.lock_issuer(db, current_user.id)
+    config = await storage_service.get_storage_config(db)
+    target = None
+    if config.mode == "COS":
+        target = await direct_upload_service.register_target(db, config)
+        await direct_upload_service.lock_target(db, target.id)
     order_service = get_order_service(db)
 
     if payload.scope == _SCOPE_ORDER_ATTACHMENT:
@@ -181,7 +190,6 @@ async def presign_upload(
         attachment_count = len(_delivery_attachment_items(claim.delivery_attachments))
 
     key = f"staging/{_scope_prefix(payload.scope)}{payload.order_id}/{current_user.id}/{uuid4().hex}{_SUFFIX_BY_TYPE[content_type]}"
-    config = await storage_service.get_storage_config(db)
     upload_url = await storage_service.presign_put(
         key, content_type, db, size=payload.size, expires=_PRESIGN_EXPIRES_SECONDS, config=config
     )
@@ -191,7 +199,8 @@ async def presign_upload(
             status_code=status.HTTP_409_CONFLICT,
             detail="当前未启用对象存储直传，请使用普通上传",
         )
-    target = await direct_upload_service.register_target(db, config)
+    if target is None:
+        raise HTTPException(409, "当前未启用对象存储直传，请使用普通上传")
     await direct_upload_service.reserve(
         db, key=key, user_id=current_user.id, order_id=payload.order_id,
         scope=payload.scope, size=payload.size, content_type=content_type,
@@ -233,6 +242,8 @@ async def commit_upload(
         raise HTTPException(400, "直传对象 key 与本次订单、用户或类型不匹配")
 
     order_service = get_order_service(db)
+    # Commit never acquires User/Target locks: Order -> Claim -> DirectUpload
+    # is a suffix of issuance order. Target/config reads below are nonlocking.
     if payload.scope == _SCOPE_ORDER_ATTACHMENT:
         owner = await lock_order_for_attachment(db, payload.order_id, current_user)
         field = "attachments"

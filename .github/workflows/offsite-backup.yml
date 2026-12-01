@@ -54,10 +54,17 @@ jobs:
               names = set(archive.getnames())
               assert {".env", "database.sql.gz", "manifest.json", "docker-compose.yml", "docker-compose.override.yml", "uploads"} <= names
               manifest = json.load(archive.extractfile("manifest.json"))
-              dump = archive.extractfile("database.sql.gz").read()
-              assert hashlib.sha256(dump).hexdigest() == manifest["database_sha256"]
-              sql = gzip.decompress(dump)
-              assert b"CREATE TABLE" in sql and b"alembic_version" in sql
+              digest = hashlib.sha256()
+              with archive.extractfile("database.sql.gz") as dump:
+                  for block in iter(lambda: dump.read(1024 * 1024), b""):
+                      digest.update(block)
+              assert digest.hexdigest() == manifest["database_sha256"]
+              found_table = found_version = False
+              with gzip.GzipFile(fileobj=archive.extractfile("database.sql.gz")) as sql:
+                  for line in sql:
+                      found_table |= b"CREATE TABLE" in line
+                      found_version |= b"alembic_version" in line
+              assert found_table and found_version
               files = sum(1 for m in archive if m.isfile() and m.name.startswith("uploads/"))
               assert files == manifest["upload_files"]
           print("Snapshot decrypted, archive and database checksum verified.")

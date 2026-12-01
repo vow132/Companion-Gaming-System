@@ -89,7 +89,7 @@ docker compose --profile monitoring up -d prometheus
 
 ### 加密异地备份
 
-`Encrypted offsite backup` 工作流每天北京时间 03:30 运行，也支持在 Actions 手动触发。它通过受限 SSH 命令 `backup` 获取 OpenPGP 加密的数据库、上传文件、生产配置和版本清单。工作流验证解密、数据库校验和及压缩文件完整性后，将加密文件保留 14 天。定时任务可能受 GitHub 调度延迟、Actions 用量和仓库停用影响，请关注失败通知并定期检查成功记录。
+`Encrypted offsite backup` 工作流每天北京时间 03:30 运行，也支持在 Actions 手动触发。它通过受限 SSH 命令 `backup` 获取 OpenPGP 加密的数据库、上传文件、生产配置和版本清单。复制数据库和文件期间会短暂暂停应用，随后立即恢复，以保持两者一致。此流程要求本地媒体模式；切到 COS 前需配置对象存储独立复制或备份，工作流在 COS 模式下会报错。工作流验证解密、数据库校验和及压缩文件完整性后，将加密文件保留 14 天。定时任务可能受 GitHub 调度延迟、Actions 用量和仓库停用影响，请关注失败通知并定期检查成功记录。
 
 接入时，将 `scripts/offsite-backup.sh` 安装为 root 拥有、权限 `700` 的 `/usr/local/libexec/companion-offsite-backup`，并同步安装新版部署入口。服务器需有 GnuPG。只将备份公钥导入 `/opt/companion-gaming-system/backup-keyring`（root、`700`），将完整公钥指纹写入同目录的 `backup-recipient` 文件（root、`600`）。将可导出的备份私钥写入 GitHub 的 `production` 环境 Secret `BACKUP_GPG_PRIVATE_KEY`，另行保管离线副本，再启用仓库变量 `OFFSITE_BACKUP_ENABLED=true`。工作流沿用部署用 SSH Secrets，服务器仅持有加密公钥。
 

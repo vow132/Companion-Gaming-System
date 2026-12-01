@@ -506,3 +506,201 @@ async def test_inventory_cursor_survives_delete_failure_and_bucket_switch(fake_c
     target = await db_session.get(UploadTarget, target_id)
     assert target.scan_marker == "next-marker"
     assert all(call["Bucket"] == cfg.bucket and call["Marker"] == "old-marker" for call in calls)
+
+
+@pytest.mark.usefixtures("registered_users_are_boosters")
+async def test_delivery_presigns_and_accept_follow_user_target_order_lock_order(
+    client, admin_user, booster_user, registered_user, fake_cos, db_session, monkeypatch,
+):
+    """Force the former three-transaction deadlock without timing sleeps.
+
+    Accept A holds User A. B holds the shared delivery Order. A's other-order
+    presign attempts User A. Previously that presign held Target first, so
+    resuming accept and B closed Order -> Target -> User -> Order.
+    """
+    import asyncio
+    from contextvars import ContextVar
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.api.endpoints import uploads
+
+    shared = await _create_order(client, admin_user, max_claims=3)
+    other = await _create_order(client, admin_user, max_claims=3)
+    for order, booster in ((shared, registered_user), (other, booster_user)):
+        response = await client.put(f"/orders/{order['id']}/accept", headers=auth_header(booster))
+        assert response.status_code == 200, response.text
+    cfg = await storage_service.get_storage_config(db_session)
+    await direct_upload_service.register_target(db_session, cfg)
+    await db_session.commit()
+
+    actor = ContextVar("upload_lock_test_actor", default="")
+    accept_has_user = asyncio.Event()
+    accept_may_continue = asyncio.Event()
+    accept_attempts_order = asyncio.Event()
+    b_has_order = asyncio.Event()
+    b_may_continue = asyncio.Event()
+    a_presign_attempts_user = asyncio.Event()
+    locks = {"a_presign": [], "b_presign": []}
+    original_execute = AsyncSession.execute
+    original_load_claim = uploads._load_claim_for_delivery
+
+    async def execute(session, statement, *args, **kwargs):
+        name = actor.get()
+        locking = getattr(statement, "_for_update_arg", None) is not None
+        sql = str(statement) if locking else ""
+        table = next((t for t in ("users", "upload_targets", "orders") if f"FROM {t}" in sql), None)
+        if name == "a_presign" and table == "users":
+            a_presign_attempts_user.set()
+        if name == "accept" and table == "orders":
+            accept_attempts_order.set()
+        result = await original_execute(session, statement, *args, **kwargs)
+        if name in locks and table:
+            locks[name].append(table)
+        if name == "accept" and table == "users":
+            accept_has_user.set()
+            await accept_may_continue.wait()
+        return result
+
+    async def load_claim(*args, **kwargs):
+        result = await original_load_claim(*args, **kwargs)
+        if actor.get() == "b_presign":
+            b_has_order.set()
+            await b_may_continue.wait()
+        return result
+
+    async def request(name, method, url, **kwargs):
+        token = actor.set(name)
+        try:
+            return await client.request(method, url, **kwargs)
+        finally:
+            actor.reset(token)
+
+    def body(order):
+        return {"scope": "delivery_attachment", "order_id": order["id"],
+                "filename": "a.png", "content_type": _PNG, "size": len(fake_cos["head"])}
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+    monkeypatch.setattr(uploads, "_load_claim_for_delivery", load_claim)
+    tasks = []
+    try:
+        tasks.append(asyncio.create_task(request("accept", "PUT", f"/orders/{shared['id']}/accept",
+                                                 headers=auth_header(booster_user))))
+        await asyncio.wait_for(accept_has_user.wait(), 10)
+        tasks.append(asyncio.create_task(request("b_presign", "POST", "/uploads/presign",
+                                                 json=body(shared), headers=auth_header(registered_user))))
+        await asyncio.wait_for(b_has_order.wait(), 10)
+        tasks.append(asyncio.create_task(request("a_presign", "POST", "/uploads/presign",
+                                                 json=body(other), headers=auth_header(booster_user))))
+        await asyncio.wait_for(a_presign_attempts_user.wait(), 10)
+        accept_may_continue.set()
+        await asyncio.wait_for(accept_attempts_order.wait(), 10)
+        b_may_continue.set()
+        responses = await asyncio.wait_for(asyncio.gather(*tasks), 15)
+        assert [r.status_code for r in responses] == [200, 200, 200], [r.text for r in responses]
+        assert all(trace[:3] == ["users", "upload_targets", "orders"] for trace in locks.values()), locks
+        reservations = (await db_session.scalars(select(DirectUpload))).all()
+        assert {(r.order_id, r.user_id, r.scope) for r in reservations} == {
+            (shared["id"], registered_user["user"]["id"], "delivery_attachment"),
+            (other["id"], booster_user["user"]["id"], "delivery_attachment"),
+        }
+    finally:
+        accept_may_continue.set()
+        b_may_continue.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.usefixtures("registered_users_are_boosters")
+async def test_delivery_commits_and_accept_preserve_each_multi_slot_claim(
+    client, admin_user, booster_user, registered_user, fake_cos, db_session, monkeypatch,
+):
+    import asyncio
+    from contextvars import ContextVar
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.api.endpoints import uploads
+    from app.models.order import OrderClaim
+
+    order = await _create_order(client, admin_user, max_claims=3)
+    response = await client.put(f"/orders/{order['id']}/accept", headers=auth_header(booster_user))
+    assert response.status_code == 200, response.text
+    keys = []
+    for _ in range(2):
+        response = await client.post("/uploads/presign", json={
+            "scope": "delivery_attachment", "order_id": order["id"],
+            "filename": "a.png", "content_type": _PNG, "size": len(fake_cos["head"]),
+        }, headers=auth_header(booster_user))
+        assert response.status_code == 200, response.text
+        keys.append(response.json()["key"])
+
+    actor = ContextVar("commit_lock_test_actor", default="")
+    first_has_order = asyncio.Event()
+    first_may_continue = asyncio.Event()
+    second_attempts_order = asyncio.Event()
+    accept_attempts_order = asyncio.Event()
+    original_execute = AsyncSession.execute
+    original_load_claim = uploads._load_claim_for_delivery
+
+    async def execute(session, statement, *args, **kwargs):
+        name = actor.get()
+        if getattr(statement, "_for_update_arg", None) is not None:
+            sql = str(statement)
+            if "FROM orders" in sql:
+                if name == "second":
+                    second_attempts_order.set()
+                if name == "accept":
+                    accept_attempts_order.set()
+            if name in ("first", "second"):
+                assert "FROM users" not in sql and "FROM upload_targets" not in sql
+        return await original_execute(session, statement, *args, **kwargs)
+
+    async def load_claim(*args, **kwargs):
+        result = await original_load_claim(*args, **kwargs)
+        if actor.get() == "first":
+            first_has_order.set()
+            await first_may_continue.wait()
+        return result
+
+    async def request(name, method, url, **kwargs):
+        token = actor.set(name)
+        try:
+            return await client.request(method, url, **kwargs)
+        finally:
+            actor.reset(token)
+
+    def commit_body(key):
+        return {"scope": "delivery_attachment", "order_id": order["id"],
+                "key": key, "name": "a.png", "content_type": _PNG}
+
+    monkeypatch.setattr(AsyncSession, "execute", execute)
+    monkeypatch.setattr(uploads, "_load_claim_for_delivery", load_claim)
+    tasks = []
+    try:
+        tasks.append(asyncio.create_task(request("first", "POST", "/uploads/commit",
+                                                 json=commit_body(keys[0]), headers=auth_header(booster_user))))
+        await asyncio.wait_for(first_has_order.wait(), 10)
+        tasks.append(asyncio.create_task(request("second", "POST", "/uploads/commit",
+                                                 json=commit_body(keys[1]), headers=auth_header(booster_user))))
+        tasks.append(asyncio.create_task(request("accept", "PUT", f"/orders/{order['id']}/accept",
+                                                 headers=auth_header(registered_user))))
+        await asyncio.wait_for(second_attempts_order.wait(), 10)
+        await asyncio.wait_for(accept_attempts_order.wait(), 10)
+        first_may_continue.set()
+        responses = await asyncio.wait_for(asyncio.gather(*tasks), 15)
+        assert [r.status_code for r in responses] == [200, 200, 200], [r.text for r in responses]
+        claims = (await db_session.scalars(select(OrderClaim).where(OrderClaim.order_id == order["id"]))).all()
+        by_user = {claim.booster_id: claim for claim in claims}
+        attachments = by_user[booster_user["user"]["id"]].delivery_attachments
+        assert len(attachments) == 2
+        assert {item["url"] for item in attachments} == {responses[0].json()["url"], responses[1].json()["url"]}
+        assert not by_user[registered_user["user"]["id"]].delivery_attachments
+    finally:
+        first_may_continue.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

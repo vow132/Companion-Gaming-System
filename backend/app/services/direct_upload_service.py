@@ -59,10 +59,22 @@ async def register_target(db, config):
     return target
 
 
+async def lock_issuer(db, user_id):
+    """Always called before target registration and Order/Claim locks."""
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
+async def lock_target(db, target_id):
+    """Serialize shared capacity after locking User and before locking Order."""
+    await db.execute(select(UploadTarget.id).where(UploadTarget.id == target_id).with_for_update())
+
+
 async def reserve(db, *, key, user_id, order_id, scope, size, content_type, target, attachment_count):
-    # The destination row serializes the shared bucket quota as well. The
-    # bounded reservation set is counted even after commit, until cleanup.
-    await db.execute(select(UploadTarget.id).where(UploadTarget.id == target.id).with_for_update())
+    """Reserve with User -> Target -> Order/Claim already locked by caller.
+
+    No upstream lock may be acquired here: accept_order uses User -> Order,
+    so taking User or Target for the first time after Order can deadlock.
+    """
     total_count, total_bytes = (
         await db.execute(
             select(func.count(), func.coalesce(func.sum(DirectUpload.size), 0)).where(
@@ -72,8 +84,6 @@ async def reserve(db, *, key, user_id, order_id, scope, size, content_type, targ
     ).one()
     if total_count >= MAX_TARGET_UPLOADS or total_bytes + size > MAX_TARGET_BYTES:
         raise HTTPException(429, "暂存容量已达上限，请稍后重试")
-    # Serialize cross-order issuance for this user across all workers.
-    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
     rows = list((await db.scalars(select(DirectUpload).where(DirectUpload.user_id == user_id))).all())
     order_rows = [r for r in rows if r.order_id == order_id and r.scope == scope]
     if (
