@@ -11,6 +11,9 @@ base=/opt/companion-gaming-system
 project=companion-gaming-system
 repository=vow132/Companion-Gaming-System
 prefix=ghcr.io/vow132/companion-gaming-system
+if [[ ${SSH_ORIGINAL_COMMAND:-} == backup ]]; then
+    exec /usr/local/libexec/companion-offsite-backup
+fi
 command_pattern='^(deploy|warm) ([0-9a-f]{40}) (sha256:[0-9a-f]{64}) (sha256:[0-9a-f]{64}) ([a-zA-Z0-9][a-zA-Z0-9_-]*(\[bot\])?)$'
 [[ ${SSH_ORIGINAL_COMMAND:-} =~ $command_pattern ]] || die 'Invalid deployment command.'
 mode=${BASH_REMATCH[1]}
@@ -24,6 +27,11 @@ actor=${BASH_REMATCH[5]}
     die 'Provision the root-owned production .env with mode 600 first.'
 (( (8#$(stat -c %a "$base") & 8#022) == 0 )) || die 'Production directory must be writable only by root.'
 cd "$base"
+restore_enabled=$(sed -n 's/^BACKUP_RESTORE_ENABLED=//p' "$base/.env")
+restore_enabled=${restore_enabled:-true}
+[[ $restore_enabled == true || $restore_enabled == false ]] || die 'BACKUP_RESTORE_ENABLED must be true or false.'
+services=(db redis backend frontend)
+if [[ $restore_enabled == true ]]; then services+=(restore-db restore-drill); fi
 if [[ $mode == warm ]]; then
     # stdout is the binary transfer protocol's control channel.
     exec 9>"$base/.deploy.lock"
@@ -133,7 +141,7 @@ site_health() {
 already_healthy() {
     local service id expected actual
     [[ -L $base/current && $(readlink -f "$base/current") == "$release" ]] || return 1
-    for service in db redis restore-db backend restore-drill frontend; do
+    for service in "${services[@]}"; do
         id=$("${compose[@]}" ps --quiet "$service") || return 1
         [[ -n $id && $id != *$'\n'* ]] || return 1
         [[ $(docker inspect --format '{{.State.Health.Status}}' "$id") == healthy ]] || return 1
@@ -147,6 +155,15 @@ already_healthy() {
     done
     site_health
 }
+if [[ $restore_enabled == false ]]; then
+    "${compose[@]}" stop --timeout 45 restore-drill restore-db
+    for service in restore-drill restore-db; do
+        ids=$("${compose[@]}" ps --all --quiet "$service")
+        if [[ -n $ids ]]; then
+            while IFS= read -r id; do docker update --restart=no "$id" >/dev/null; done <<< "$ids"
+        fi
+    done
+fi
 if already_healthy; then
     printf 'Release %s is already healthy.\n' "$sha"
     exit 0
@@ -230,7 +247,13 @@ ln -s "$release" "$scratch/current"
 # when startup fails and an operator needs to inspect the new containers.
 mv -Tf "$scratch/current" "$base/current"
 stopped=()
-"${compose[@]}" up -d --pull never --wait --wait-timeout 360
+"${compose[@]}" up -d --pull never --wait --wait-timeout 360 "${services[@]}"
+if [[ $restore_enabled == true ]]; then
+    for service in restore-drill restore-db; do
+        id=$("${compose[@]}" ps --quiet "$service")
+        docker update --restart=unless-stopped "$id" >/dev/null
+    done
+fi
 if ! site_health; then
     # Nginx resolves the backend container address when it starts.
     "${compose[@]}" restart --no-deps frontend

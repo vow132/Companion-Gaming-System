@@ -6,16 +6,18 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import String, Text, cast, func, or_, select
 
-from app.api.rate_limit import enforce_hall_list_limit
 from app.api.deps import DatabaseSession, OptionalCurrentUser
-from app.models.user import UserRole
+from app.api.rate_limit import enforce_hall_list_limit
 from app.core.security import escape_like
 from app.models.booster_service import BoosterService
 from app.models.game import Game, GameCategory, GamePlatform
-from app.models.order import ClaimStatus, Order, OrderStatus
+from app.models.order import Order
+from app.models.user import User, UserRole
 from app.schemas.booster_service import BoosterServiceListResponse, BoosterServiceResponse
 from app.schemas.order import OrderListResponse, OrderResponse
 from app.schemas.search import SearchResponse, SearchType
+from app.services.orders.common import build_public_hall_scope
+from app.services.profile_visibility import public_profile_condition
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -87,12 +89,7 @@ async def search(
         if current_user.role != UserRole.ADMIN:
             await enforce_hall_list_limit(current_user.id)
         # 搜索结果遵循公开大厅的开放状态与角色权限。
-        order_filters = [
-            Order.status == OrderStatus.PENDING,
-            Order.is_archived.is_(False),
-            Order.claim_status == ClaimStatus.OPEN,
-            Order.designated_booster_id.is_(None),
-        ]
+        order_filters = [build_public_hall_scope(current_user)]
         order_stmt = select(Order)
         order_count_stmt = select(func.count(Order.id))
 
@@ -137,7 +134,9 @@ async def search(
         order_results = _build_order_response(orders, order_total, page, page_size)
 
     if type in (SearchType.SERVICES, SearchType.ALL):
-        service_filters = [BoosterService.is_available.is_(True)]
+        service_filters = [BoosterService.is_available.is_(True), BoosterService.booster_id.in_(
+            select(User.id).where(public_profile_condition())
+        )]
         service_stmt = select(BoosterService)
         service_count_stmt = select(func.count(BoosterService.id))
 

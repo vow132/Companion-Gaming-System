@@ -5,16 +5,17 @@ from uuid import uuid4
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DatabaseSession
+from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
 from app.models.booster_service import BoosterService
 from app.models.user import BoosterApplicationStatus, User, UserRole
 from app.schemas.admin import BoosterApplicationResponse
 from app.schemas.booster_service import BoosterServiceResponse
 from app.schemas.user import BoosterProfileResponse
 from app.services import storage_service
-from app.services.url_signing import sign_urls_in_payload
-from app.services.file_service import validate_image_upload
 from app.services.credit_service import get_credit_service
+from app.services.file_service import validate_image_upload
+from app.services.profile_visibility import profile_access_condition
+from app.services.url_signing import sign_urls_in_payload
 from app.services.user_service import get_user_service
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -89,9 +90,10 @@ async def submit_booster_application(
 async def get_booster_profile(
     user_id: int,
     db: DatabaseSession,
+    viewer: OptionalCurrentUser,
 ) -> BoosterProfileResponse:
     """Public endpoint: fetch a booster's profile with reputation data."""
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(select(User).where(User.id == user_id, profile_access_condition(viewer)))
     user = result.scalar_one_or_none()
 
     if user is None:
@@ -141,12 +143,14 @@ async def recalculate_credit(
 async def get_booster_services(
     user_id: int,
     db: DatabaseSession,
+    viewer: OptionalCurrentUser,
 ) -> list[BoosterServiceResponse]:
     """Public endpoint: list all available services by a booster."""
     result = await db.execute(
-        select(BoosterService).where(
+        select(BoosterService).join(User, User.id == BoosterService.booster_id).where(
             BoosterService.booster_id == user_id,
             BoosterService.is_available.is_(True),
+            profile_access_condition(viewer),
         )
     )
     services = list(result.scalars().all())

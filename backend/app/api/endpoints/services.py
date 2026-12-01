@@ -6,12 +6,12 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select
 
-from app.api.notification_utils import notify_user
-from app.models.notification import NotificationType
 from app.api.chat_utils import send_order_system_message
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
+from app.api.notification_utils import notify_user
 from app.models.booster_service import BoosterService
 from app.models.game import Game
+from app.models.notification import NotificationType
 from app.models.user import User, UserRole
 from app.schemas.booster_service import (
     BoosterServiceCreate,
@@ -25,6 +25,7 @@ from app.schemas.user import MessageResponse
 from app.services.chat_service import get_chat_service
 from app.services.checkout_service import reserve_checkout
 from app.services.order_service import get_order_service
+from app.services.profile_visibility import profile_access_condition, public_profile_condition
 
 router = APIRouter(prefix="/services", tags=["services"])
 
@@ -138,7 +139,9 @@ async def list_services(
     page: Annotated[int, Query(ge=1, description="页码")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="每页数量")] = 20,
 ) -> BoosterServiceListResponse:
-    filters = [BoosterService.is_available.is_(True)]
+    filters = [BoosterService.is_available.is_(True), BoosterService.booster_id.in_(
+        select(User.id).where(public_profile_condition())
+    )]
     if game_id is not None:
         filters.append(BoosterService.game_id == game_id)
     if service_type:
@@ -254,6 +257,11 @@ async def get_service(
         current_user is not None
         and (current_user.role == UserRole.ADMIN or current_user.id == service.booster_id)
     )
+    owner_visible = await db.scalar(select(User.id).where(
+        User.id == service.booster_id, profile_access_condition(current_user),
+    ))
+    if owner_visible is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="服务不存在")
     if not service.is_available and not can_view_unavailable:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

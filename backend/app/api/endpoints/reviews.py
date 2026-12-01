@@ -2,18 +2,20 @@
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
-from app.models.order import Order, OrderClaim
-from app.models.user import User, UserRole
 
-from app.api.deps import CurrentUser, DatabaseSession
+from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
 from app.api.notification_utils import notify_user
 from app.models.notification import NotificationType
+from app.models.order import Order, OrderClaim
+from app.models.user import User, UserRole
 from app.schemas.review import (
+    PublicReviewList,
     ReviewCreate,
-    ReviewListResponse, PublicReviewList,
+    ReviewListResponse,
     ReviewResponse,
     ReviewUpdate,
 )
+from app.services.profile_visibility import profile_access_condition
 from app.services.review_service import get_review_service
 
 router = APIRouter(tags=["评价"])
@@ -99,11 +101,14 @@ async def get_order_reviews(
 async def get_user_reviews(
     user_id: int,
     db: DatabaseSession,
+    viewer: OptionalCurrentUser,
 ) -> PublicReviewList:
     """List reviews received by a user. Public endpoint."""
     service = get_review_service(db)
-    target = await db.get(User, user_id)
-    if target is None or target.role != UserRole.BOOSTER or not target.is_active:
+    target = await db.scalar(select(User).where(
+        User.id == user_id, User.role == UserRole.BOOSTER, profile_access_condition(viewer),
+    ))
+    if target is None:
         raise HTTPException(404, "达人不存在")
     reviews, avg = await service.get_user_reviews(user_id)
     from app.services.product_service import public_review

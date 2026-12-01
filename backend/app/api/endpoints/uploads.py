@@ -12,27 +12,28 @@
    复核大小/类型后写入业务字段（订单附件 / 交付凭证）。
 
 LOCAL 模式或预签名失败时，前端继续走原有的 multipart 端点，行为完全不变。
-预签名 PUT 不能限制体积，所以 commit 必须再核对一次大小（10MB 上限）。
+预签名绑定 Content-Length；数据库预约限额并由后台持续清理过期暂存。
 """
 
-from pathlib import Path
 import re
-
-import anyio
+from pathlib import Path
 from uuid import uuid4
 
+import anyio
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.endpoints.orders import (
     _attachment_items,
     _delivery_attachment_items,
 )
+from app.models.direct_upload import DirectUpload, UploadTarget
 from app.models.order import Order
 from app.models.user import User, UserRole
 from app.schemas.order import OrderAttachment, OrderDeliveryAttachment
-from app.services import storage_service
+from app.services import direct_upload_service, storage_service
 from app.services.file_service import _validate_and_normalize_image
 from app.services.order_attachments import lock_order_for_attachment
 from app.services.order_service import get_order_service
@@ -167,6 +168,7 @@ async def presign_upload(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="订单最多上传5张图片"
             )
+        attachment_count = len(_attachment_items(order))
     else:
         _order, claim = await _load_claim_for_delivery(
             db, order_service, payload.order_id, current_user
@@ -176,10 +178,12 @@ async def presign_upload(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="每单最多上传5张交付附件",
             )
+        attachment_count = len(_delivery_attachment_items(claim.delivery_attachments))
 
     key = f"staging/{_scope_prefix(payload.scope)}{payload.order_id}/{current_user.id}/{uuid4().hex}{_SUFFIX_BY_TYPE[content_type]}"
+    config = await storage_service.get_storage_config(db)
     upload_url = await storage_service.presign_put(
-        key, content_type, db, expires=_PRESIGN_EXPIRES_SECONDS
+        key, content_type, db, size=payload.size, expires=_PRESIGN_EXPIRES_SECONDS, config=config
     )
     if not upload_url:
         # 当前是本地存储（或 COS 凭据不完整）：直传不可用，前端回退旧路径。
@@ -187,6 +191,12 @@ async def presign_upload(
             status_code=status.HTTP_409_CONFLICT,
             detail="当前未启用对象存储直传，请使用普通上传",
         )
+    target = await direct_upload_service.register_target(db, config)
+    await direct_upload_service.reserve(
+        db, key=key, user_id=current_user.id, order_id=payload.order_id,
+        scope=payload.scope, size=payload.size, content_type=content_type,
+        target=target, attachment_count=attachment_count,
+    )
     return PresignResponse(
         key=key,
         upload_url=upload_url,
@@ -240,30 +250,51 @@ async def commit_upload(
     if len(items) >= _MAX_ATTACHMENTS:
         raise HTTPException(400, "最多上传5张图片")
 
-    info = await storage_service.object_info(key, db)
+    reservation = await db.scalar(select(DirectUpload).where(
+        DirectUpload.object_key == key, DirectUpload.user_id == current_user.id,
+        DirectUpload.order_id == payload.order_id, DirectUpload.scope == payload.scope,
+    ).with_for_update())
+    if reservation is None:
+        raise HTTPException(400, "直传申请未找到，请重新上传")
+    if reservation.expires_at <= direct_upload_service.utcnow():
+        raise HTTPException(400, "直传申请已过期，请重新上传")
+    if reservation.content_type != content_type:
+        raise HTTPException(400, "直传对象类型不匹配")
+    target = await db.get(UploadTarget, reservation.target_id)
+    config = direct_upload_service.target_config(target)
+    # Fail closed after a bucket switch rather than attach a URL which resolves
+    # against a different storage backend.
+    active_config = await storage_service.get_storage_config(db)
+    if (active_config.mode, active_config.bucket, active_config.region) != (config.mode, config.bucket, config.region):
+        raise HTTPException(409, "存储配置已变更，请重新上传")
+    info = await storage_service.object_info(key, db, config=config)
     if not info:
         raise HTTPException(400, "直传文件未找到")
     size, mime = info
     if not 0 < size <= _MAX_IMAGE_BYTES:
-        await storage_service.delete(key, db)
+        await storage_service.delete_for_config(key, config)
         raise HTTPException(400, "图片大小不能超过10MB")
+    if size != reservation.size:
+        await storage_service.delete_for_config(key, config)
+        raise HTTPException(400, "直传文件大小与申请不一致")
     if (mime or "").split(";")[0].lower().strip() not in ("", content_type, "application/octet-stream"):
-        await storage_service.delete(key, db)
+        await storage_service.delete_for_config(key, config)
         raise HTTPException(400, "直传对象类型不匹配")
 
     # Read a bounded snapshot so reusing the browser's PUT URL can only change
     # the staging object. Only backend-validated bytes reach the immutable key.
-    data = await storage_service.read_prefix(key, db, length=_MAX_IMAGE_BYTES + 1)
-    if not data or len(data) > _MAX_IMAGE_BYTES or not _looks_like_image(data, content_type):
-        await storage_service.delete(key, db)
+    data = await storage_service.read_prefix(key, db, length=reservation.size + 1, config=config)
+    if not data or len(data) != reservation.size or not _looks_like_image(data, content_type):
+        await storage_service.delete_for_config(key, config)
         raise HTTPException(400, "图片内容无效或超过10MB")
     normalized, suffix, content_type = await anyio.to_thread.run_sync(
         _validate_and_normalize_image, data, content_type, suffix
     )
     url = final_stem + suffix
-    await storage_service.save_bytes(normalized, url.removeprefix("/uploads/"), content_type, db)
+    await storage_service.save_bytes_for_config(normalized, url.removeprefix("/uploads/"), content_type, config)
     item = model(url=url, name=name, size=len(normalized), content_type=content_type)
     setattr(owner, field, [entry.model_dump() for entry in [*items, item]])
+    reservation.committed = True
     await db.flush()
-    await storage_service.delete(key, db)
+    await storage_service.delete_for_config(key, config)
     return item

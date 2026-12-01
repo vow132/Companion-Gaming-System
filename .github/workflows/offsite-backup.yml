@@ -1,0 +1,73 @@
+name: Encrypted offsite backup
+on:
+  schedule:
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: production-offsite-backup
+  cancel-in-progress: false
+jobs:
+  backup:
+    if: vars.OFFSITE_BACKUP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - name: Retrieve and verify encrypted snapshot
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          BACKUP_GPG_PRIVATE_KEY: ${{ secrets.BACKUP_GPG_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/offsite.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          [[ -n $BACKUP_GPG_PRIVATE_KEY && -n $DEPLOY_SSH_KEY && -n $DEPLOY_KNOWN_HOSTS ]]
+          [[ $DEPLOY_HOST =~ ^[a-zA-Z0-9:][a-zA-Z0-9.:-]*$ ]]
+          [[ $DEPLOY_USER =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ && $DEPLOY_PORT =~ ^[0-9]{1,5}$ ]]
+          (( 10#$DEPLOY_PORT >= 1 && 10#$DEPLOY_PORT <= 65535 ))
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$work/ssh-key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$work/known_hosts"
+          mkdir -m 700 "$work/gpg"
+          export GNUPGHOME="$work/gpg"
+          printf '%s\n' "$BACKUP_GPG_PRIVATE_KEY" | gpg --batch --import >/dev/null 2>&1
+          unset BACKUP_GPG_PRIVATE_KEY DEPLOY_SSH_KEY
+          mkdir -p "$RUNNER_TEMP/encrypted-backup"
+          archive="$RUNNER_TEMP/encrypted-backup/companion-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tar.gz.gpg"
+          ssh -T -F /dev/null -i "$work/ssh-key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+            -o "UserKnownHostsFile=$work/known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            -p "$DEPLOY_PORT" -l "$DEPLOY_USER" -- "$DEPLOY_HOST" backup > "$archive"
+          test -s "$archive"
+          gpg --batch --decrypt "$archive" > "$work/verified.tar.gz"
+          python3 - "$work/verified.tar.gz" <<'PY'
+          import gzip, hashlib, json, sys, tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              names = set(archive.getnames())
+              assert {".env", "database.sql.gz", "manifest.json", "docker-compose.yml", "docker-compose.override.yml", "uploads"} <= names
+              manifest = json.load(archive.extractfile("manifest.json"))
+              dump = archive.extractfile("database.sql.gz").read()
+              assert hashlib.sha256(dump).hexdigest() == manifest["database_sha256"]
+              sql = gzip.decompress(dump)
+              assert b"CREATE TABLE" in sql and b"alembic_version" in sql
+              files = sum(1 for m in archive if m.isfile() and m.name.startswith("uploads/"))
+              assert files == manifest["upload_files"]
+          print("Snapshot decrypted, archive and database checksum verified.")
+          PY
+          (cd "$RUNNER_TEMP/encrypted-backup" && sha256sum *.gpg > SHA256SUMS)
+          printf 'Encrypted offsite snapshot verified. Retention: 14 days.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain encrypted snapshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-companion-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/encrypted-backup/
+          if-no-files-found: error
+          retention-days: 14

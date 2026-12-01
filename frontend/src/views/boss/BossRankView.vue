@@ -1,6 +1,6 @@
 <script setup>
 /** 排行榜：陪玩榜（打手接单额，需登录）/ 客户点单榜（老板消费额，昵称脱敏）。 */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -17,6 +17,8 @@ const period = ref('week')
 const items = ref([])
 const loading = ref(true)
 const needLogin = ref(false)
+const loadError = ref(false)
+let loadSeq = 0
 
 const PERIODS = [
   { value: 'day', label: '今日' },
@@ -35,26 +37,38 @@ const podium = computed(() => rows.value.slice(0, 3))
 const rest = computed(() => rows.value.slice(3))
 
 async function load() {
+  const requestSeq = ++loadSeq
+  const requestedTab = tab.value
+  const requestedPeriod = period.value
   loading.value = true
   needLogin.value = false
+  loadError.value = false
   items.value = []
   try {
-    if (tab.value === 'booster') {
+    let result
+    if (requestedTab === 'booster') {
       if (!authStore.accessToken) { needLogin.value = true; return }
-      items.value = (await bossApi.boosterRank(period.value)).items
+      result = await bossApi.boosterRank(requestedPeriod)
     } else {
-      items.value = (await bossApi.customerRank(period.value)).items
+      result = await bossApi.customerRank(requestedPeriod)
     }
+    if (requestSeq !== loadSeq) return
+    items.value = result.items
+  } catch (error) {
+    if (requestSeq !== loadSeq) return
+    if (requestedTab === 'booster' && error?.response?.status === 401) needLogin.value = true
+    else loadError.value = true
   } finally {
-    loading.value = false
+    if (requestSeq === loadSeq) loading.value = false
   }
 }
 
-watch([tab, period], () => {
-  router.replace({ query: { tab: tab.value } })
+watch([tab, period, () => authStore.accessToken], () => {
+  router.replace({ query: { tab: tab.value } }).catch(() => {})
   load()
-})
+}, { flush: 'sync' })
 onMounted(load)
+onUnmounted(() => { loadSeq += 1 })
 </script>
 
 <template>
@@ -83,6 +97,9 @@ onMounted(load)
       <div v-if="loading" class="bx-skeleton mt-8 h-72" />
       <EmptyState v-else-if="needLogin" title="登录后查看陪玩榜">
         <router-link :to="{ name: 'login', query: { redirect: route.fullPath } }" class="bx-btn bx-btn-primary">登录</router-link>
+      </EmptyState>
+      <EmptyState v-else-if="loadError" title="榜单加载失败" hint="请检查网络后重试">
+        <button type="button" class="bx-btn bx-btn-primary" @click="load">重试</button>
       </EmptyState>
       <EmptyState v-else-if="!rows.length" title="榜单虚位以待" hint="这个周期还没有数据" />
 

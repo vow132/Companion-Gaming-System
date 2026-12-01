@@ -27,6 +27,7 @@ from app.schemas.leaderboard import (
     LeaderboardMe,
     LeaderboardResponse,
 )
+from app.services.profile_visibility import public_profile_ids
 
 LeaderboardPeriod = Literal["day", "week", "all"]
 
@@ -57,6 +58,8 @@ class LeaderboardService:
         self,
         current_user: User,
         period: LeaderboardPeriod = "day",
+        *,
+        visibility_db: AsyncSession | None = None,
     ) -> LeaderboardResponse:
         start_utc = _period_start_utc(period, datetime.now(timezone.utc))
 
@@ -96,6 +99,9 @@ class LeaderboardService:
         # 全站排名对所有人相同，只有「我的名次」因人而异：聚合结果短时缓存，
         # 不再每个请求都对订单/名额全表做 GROUP BY。
         ranked = await ttl_cache.get_or_compute(f"booster_leaderboard:{period}", _compute)
+        # Recheck after the shared cache: privacy changes must take effect immediately.
+        visible_ids = await public_profile_ids(visibility_db or self.db, [row.user_id for row in ranked])
+        public_ranked = [row for row in ranked if row.user_id in visible_ids]
 
         items = [
             LeaderboardEntry(
@@ -105,17 +111,19 @@ class LeaderboardService:
                 avatar_url=row.avatar_url,
                 amount=round(float(row.amount or 0), 2),
             )
-            for index, row in enumerate(ranked[:TOP_LIMIT])
+            for index, row in enumerate(public_ranked[:TOP_LIMIT])
         ]
 
         me = LeaderboardMe()
-        for index, row in enumerate(ranked):
+        # Own statistics remain private; visible users share the displayed ranks.
+        me_ranked = [row for row in ranked if row.user_id in visible_ids or row.user_id == current_user.id]
+        for index, row in enumerate(me_ranked):
             if row.user_id != current_user.id:
                 continue
             my_amount = round(float(row.amount or 0), 2)
             gap = None
             if index > 0:
-                previous_amount = round(float(ranked[index - 1].amount or 0), 2)
+                previous_amount = round(float(me_ranked[index - 1].amount or 0), 2)
                 gap = round(max(previous_amount - my_amount, 0.0), 2)
             me = LeaderboardMe(
                 rank=index + 1,

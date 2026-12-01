@@ -6,7 +6,7 @@ Entry point for the Game Boosting Platform API.
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, status
@@ -57,6 +57,25 @@ _recharge_sync_task: asyncio.Task | None = None
 # 数据库容灾备份调度：每 15 秒检查一次是否到点/有手动请求。
 DB_BACKUP_POLL_SECONDS = 15
 _db_backup_task: asyncio.Task | None = None
+_staging_cleanup_task: asyncio.Task | None = None
+
+
+async def _staging_cleanup_loop() -> None:
+    from app.core.singleton import run_exclusive
+    from app.services.direct_upload_service import cleanup_staging
+
+    async def cleanup():
+        async with async_session_factory() as session:
+            await cleanup_staging(session)
+
+    while True:
+        try:
+            await run_exclusive("staging_cleanup", cleanup, metric="staging_cleanup")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Staging cleanup failed; will retry")
+        await asyncio.sleep(60)
 
 
 async def _db_backup_loop() -> None:
@@ -263,7 +282,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Handles startup and shutdown events.
     """
     global _payout_scan_task, _notification_cleanup_task, _recharge_sync_task
-    global _db_backup_task
+    global _db_backup_task, _staging_cleanup_task
     # Startup
     logger.info("Starting Game Boosting Platform API...")
     _check_deployment_config()
@@ -324,6 +343,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # 数据库容灾备份调度后台任务
     _db_backup_task = asyncio.create_task(_db_backup_loop())
+    _staging_cleanup_task = asyncio.create_task(_staging_cleanup_loop())
     logger.info(
         "Database backup scheduler started (poll=%ss)", DB_BACKUP_POLL_SECONDS
     )
@@ -332,6 +352,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown
     logger.info("Shutting down Game Boosting Platform API...")
+    if _staging_cleanup_task is not None:
+        _staging_cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await _staging_cleanup_task
+        _staging_cleanup_task = None
     if _payout_scan_task is not None:
         _payout_scan_task.cancel()
         try:

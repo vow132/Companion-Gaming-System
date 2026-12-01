@@ -465,7 +465,7 @@ async def test_admin_assign_overrides_designated_booster(
 # ---------------------------------------------------------------------------
 
 
-async def test_public_search_hides_designated_order_and_boss_contact(
+async def test_public_search_respects_designation_and_hides_boss_contact(
     client: AsyncClient,
     admin_user: dict,
     registered_user: dict,
@@ -498,9 +498,13 @@ async def test_public_search_hides_designated_order_and_boss_contact(
     assert resp.status_code == 200, resp.text
     orders = resp.json()["orders"]
     ids = [item["id"] for item in orders["items"]]
-    assert designated_order["id"] not in ids
+    assert designated_order["id"] in ids
     assert public_order["id"] in ids
-    assert orders["total"] == 1
+    assert orders["total"] == 2
+    # 指定本人和大厅一致可见；管理员浏览公开大厅同样不可看他人的指定单。
+    other = await client.get("/search/", params=params, headers=auth_header(admin_user))
+    assert other.status_code == 200, other.text
+    assert designated_order["id"] not in {item["id"] for item in other.json()["orders"]["items"]}
     public_item = next(
         item for item in orders["items"] if item["id"] == public_order["id"]
     )

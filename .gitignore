@@ -62,6 +62,7 @@ config.md
 /scripts/*
 !/scripts/init-env.sh
 !/scripts/deploy-production.sh
+!/scripts/offsite-backup.sh
 !/scripts/stream-production-layers.py
 !/scripts/warm-production-layers.py
 !/scripts/e2e_stack.py

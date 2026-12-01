@@ -54,6 +54,7 @@ from app.schemas.product import (
 from app.services.html_sanitizer import sanitize_announcement_html
 from app.services.leaderboard_service import _period_start_utc
 from app.services.order_service import get_order_service
+from app.services.profile_visibility import profile_access_condition, public_profile_condition, public_profile_ids
 from app.services.wallet_service import get_wallet_service
 
 ProductSort = Literal["default", "sales", "price_asc", "price_desc", "newest"]
@@ -285,7 +286,7 @@ class ProductService:
                     .where(
                         BoosterProduct.product_id == product.id,
                         User.role == UserRole.BOOSTER,
-                        User.is_active.is_(True),
+                        public_profile_condition(),
                     )
                 )
             ).scalar()
@@ -592,7 +593,7 @@ class ProductService:
         page: int = 1,
         page_size: int = 20,
     ) -> BoosterListResponse:
-        filters = [User.role == UserRole.BOOSTER, User.is_active.is_(True)]
+        filters = [User.role == UserRole.BOOSTER, public_profile_condition()]
         if work_status:
             filters.append(User.work_status == work_status)
         if level:
@@ -644,9 +645,11 @@ class ProductService:
             pages=_pages(total, page_size),
         )
 
-    async def get_booster_profile(self, booster_id: int) -> BoosterProfileDetail:
-        user = await self._db.get(User, booster_id)
-        if user is None or user.role != UserRole.BOOSTER or not user.is_active:
+    async def get_booster_profile(self, booster_id: int, *, viewer: User | None = None) -> BoosterProfileDetail:
+        user = await self._db.scalar(select(User).where(
+            User.id == booster_id, User.role == UserRole.BOOSTER, profile_access_condition(viewer),
+        ))
+        if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="达人不存在")
         card = (await self._cards([user], service_limit=None))[0]
         reviews = (
@@ -722,14 +725,28 @@ class ProductService:
         公开接口、无需登录：结果短时缓存，避免被反复请求时每次都对全部订单
         做聚合（period=all 是全表扫描）。
         """
-        cached = await ttl_cache.get_or_compute(
-            f"customer_rank:{period}", lambda: self._compute_customer_rank(period)
+        rows = await ttl_cache.get_or_compute(
+            f"customer_rank_rows:{period}", lambda: self._compute_customer_rank(period)
         )
-        return cached.model_copy(deep=True)
+        visible_ids = await public_profile_ids(self._db, [row[0] for row in rows])
+        rows = [row for row in rows if row[0] in visible_ids][:30]
+        return CustomerRankResponse(
+            period=period,
+            items=[
+                CustomerRankEntry(
+                    rank=index + 1,
+                    display_name=_mask_name(username),
+                    avatar_url=avatar,
+                    order_count=int(count),
+                    total_amount=Decimal(total).quantize(Decimal("0.01")),
+                )
+                for index, (_, username, avatar, count, total) in enumerate(rows)
+            ],
+        )
 
     async def _compute_customer_rank(
         self, period: Literal["day", "week", "all"]
-    ) -> CustomerRankResponse:
+    ) -> list:
         start = _period_start_utc(period, datetime.now(timezone.utc))
         # Purchase-time amount held for the buyer, excluding platform coupon subsidy.
         paid = Order.price * func.coalesce(Order.max_claims, 1) - func.coalesce(Order.coupon_discount, 0)
@@ -742,6 +759,7 @@ class ProductService:
         rows = (
             await self._db.execute(
                 select(
+                    User.id,
                     User.username,
                     User.avatar_url,
                     func.count(Order.id),
@@ -751,22 +769,9 @@ class ProductService:
                 .where(and_(*filters))
                 .group_by(User.id, User.username, User.avatar_url)
                 .order_by(func.sum(paid).desc())
-                .limit(30)
             )
         ).all()
-        return CustomerRankResponse(
-            period=period,
-            items=[
-                CustomerRankEntry(
-                    rank=index + 1,
-                    display_name=_mask_name(username),
-                    avatar_url=avatar,
-                    order_count=int(count),
-                    total_amount=Decimal(total).quantize(Decimal("0.01")),
-                )
-                for index, (username, avatar, count, total) in enumerate(rows)
-            ],
-        )
+        return rows
 
 
 def get_product_service(db: AsyncSession) -> ProductService:

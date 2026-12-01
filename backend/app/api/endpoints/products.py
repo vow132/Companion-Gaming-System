@@ -26,8 +26,8 @@ from app.schemas.product import (
     ProductListResponse,
     ProductOrderCreate,
 )
-from app.services.checkout_service import reserve_checkout
 from app.services.chat_service import get_chat_service
+from app.services.checkout_service import reserve_checkout
 from app.services.product_service import BoosterSort, ProductSort, get_product_service
 from app.services.url_signing import sign_urls_in_payload
 
@@ -205,11 +205,11 @@ async def update_my_booster_profile(
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(booster, key, value)
     await db.flush()
-    profile = await get_product_service(db).get_booster_profile(booster.id)
+    profile = await get_product_service(db).get_booster_profile(booster.id, viewer=booster)
     return await sign_urls_in_payload(db, profile)
 
 
 @router.get("/boosters/{booster_id}", response_model=BoosterProfileDetail, summary="达人主页")
-async def get_booster_profile(booster_id: int, db: DatabaseSession) -> BoosterProfileDetail:
-    profile = await get_product_service(db).get_booster_profile(booster_id)
+async def get_booster_profile(booster_id: int, db: DatabaseSession, viewer: OptionalCurrentUser) -> BoosterProfileDetail:
+    profile = await get_product_service(db).get_booster_profile(booster_id, viewer=viewer)
     return await sign_urls_in_payload(db, profile)

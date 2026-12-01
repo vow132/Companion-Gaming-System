@@ -1,0 +1,174 @@
+"""Bound outstanding COS bytes and continuously reclaim staging objects.
+
+Reservations are charged until the signed URL has expired plus a grace period,
+including committed uploads: deleting a staging object does not revoke its URL.
+The independent inventory sweep also handles pre-ledger objects and requests
+which finish after a reservation was reclaimed.
+"""
+
+import hashlib
+import json
+import logging
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from functools import partial
+
+import anyio
+from fastapi import HTTPException
+from sqlalchemy import func, select, update
+
+from app.core.security import decrypt_text, encrypt_text
+from app.models.direct_upload import DirectUpload, UploadTarget
+from app.models.user import User
+from app.services import storage_service
+
+logger = logging.getLogger(__name__)
+EXPIRES_SECONDS = 600
+CLEANUP_GRACE_SECONDS = 3600
+MAX_USER_UPLOADS = 10
+MAX_USER_BYTES = 50 * 1024 * 1024
+MAX_TARGET_BYTES = 1024 * 1024 * 1024
+MAX_TARGET_UPLOADS = 1000
+
+
+def utcnow():
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def target_config(target):
+    raw = decrypt_text(target.encrypted_config)
+    if not raw:
+        raise storage_service.StorageError("暂存清理配置无法解密")
+    return storage_service.StorageConfig(**json.loads(raw))
+
+
+async def register_target(db, config):
+    serialized = json.dumps(asdict(config), sort_keys=True)
+    target_id = hashlib.sha256(serialized.encode()).hexdigest()
+    target = await db.get(UploadTarget, target_id)
+    if target is None:
+        # Different users may register the same bucket concurrently.
+        from sqlalchemy.dialects.mysql import insert
+
+        await db.execute(
+            insert(UploadTarget)
+            .values(id=target_id, encrypted_config=encrypt_text(serialized), scan_marker="")
+            .on_duplicate_key_update(id=target_id)
+        )
+        target = await db.get(UploadTarget, target_id)
+    return target
+
+
+async def reserve(db, *, key, user_id, order_id, scope, size, content_type, target, attachment_count):
+    # The destination row serializes the shared bucket quota as well. The
+    # bounded reservation set is counted even after commit, until cleanup.
+    await db.execute(select(UploadTarget.id).where(UploadTarget.id == target.id).with_for_update())
+    total_count, total_bytes = (
+        await db.execute(
+            select(func.count(), func.coalesce(func.sum(DirectUpload.size), 0)).where(
+                DirectUpload.target_id == target.id
+            )
+        )
+    ).one()
+    if total_count >= MAX_TARGET_UPLOADS or total_bytes + size > MAX_TARGET_BYTES:
+        raise HTTPException(429, "暂存容量已达上限，请稍后重试")
+    # Serialize cross-order issuance for this user across all workers.
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+    rows = list((await db.scalars(select(DirectUpload).where(DirectUpload.user_id == user_id))).all())
+    order_rows = [r for r in rows if r.order_id == order_id and r.scope == scope]
+    if (
+        len(rows) >= MAX_USER_UPLOADS
+        or sum(r.size for r in rows) + size > MAX_USER_BYTES
+        or len(order_rows) >= 5
+        or attachment_count + sum(not r.committed for r in order_rows) >= 5
+    ):
+        raise HTTPException(429, "暂存图片数量或容量已达上限，请稍后重试")
+    now = utcnow()
+    upload = DirectUpload(
+        object_key=key,
+        user_id=user_id,
+        order_id=order_id,
+        scope=scope,
+        size=size,
+        content_type=content_type,
+        target_id=target.id,
+        expires_at=now + timedelta(seconds=EXPIRES_SECONDS),
+        cleanup_after=now + timedelta(seconds=EXPIRES_SECONDS + CLEANUP_GRACE_SECONDS),
+        committed=False,
+    )
+    db.add(upload)
+    await db.flush()
+    return upload
+
+
+async def cleanup_staging(db, *, now=None, batch_size=100):
+    """One bounded tick; failed deletes keep their quota and are retried.
+
+    Caller uses the application-wide singleton job lock. Row locks also make
+    independently invoked cleaners safe; deletes are idempotent after crashes.
+    """
+    now = now or utcnow()
+    config = await storage_service.get_storage_config(db)
+    if config.mode == "COS":
+        # Enroll the active bucket even before the first new presign: old
+        # staging objects from versions without reservations must be swept.
+        await register_target(db, config)
+        await db.commit()
+    keys = list(
+        (
+            await db.scalars(
+                select(DirectUpload.object_key)
+                .where(DirectUpload.cleanup_after <= now)
+                .order_by(DirectUpload.cleanup_after, DirectUpload.object_key)
+                .limit(batch_size)
+            )
+        ).all()
+    )
+    deleted = 0
+    for key in keys:
+        try:
+            row = await db.scalar(select(DirectUpload).where(DirectUpload.object_key == key).with_for_update())
+            if row is None or row.cleanup_after > now:
+                await db.rollback()
+                continue
+            target = await db.get(UploadTarget, row.target_id)
+            await storage_service.delete_for_config(key, target_config(target))
+            await db.delete(row)
+            await db.commit()
+            deleted += 1
+        except Exception:
+            await db.rollback()
+            logger.exception("Direct upload cleanup failed; reservation retained")
+            # Move failed rows behind other due work. A revoked old target
+            # must not monopolize the bounded batch and starve healthy buckets.
+            await db.execute(
+                update(DirectUpload)
+                .where(DirectUpload.object_key == key)
+                .values(cleanup_after=now + timedelta(seconds=60))
+            )
+            await db.commit()
+    targets = list((await db.scalars(select(UploadTarget.id))).all())
+    for target_id in targets:
+        try:
+            target = await db.get(UploadTarget, target_id)
+            cfg = target_config(target)
+            client = storage_service._cos_client(cfg)
+            marker = target.scan_marker
+            page = await anyio.to_thread.run_sync(
+                partial(client.list_objects, Bucket=cfg.bucket, Prefix="staging/", Marker=marker, MaxKeys=batch_size)
+            )
+            for obj in page.get("Contents") or []:
+                modified = datetime.fromisoformat(obj["LastModified"].replace("Z", "+00:00"))
+                modified = modified.astimezone(UTC).replace(tzinfo=None)
+                if modified <= now - timedelta(seconds=CLEANUP_GRACE_SECONDS):
+                    await storage_service.delete_for_config(obj["Key"], cfg)
+            truncated = str(page.get("IsTruncated", "false")).lower() == "true"
+            next_marker = page.get("NextMarker") or ""
+            if truncated and (not next_marker or next_marker == marker):
+                raise storage_service.StorageError("暂存对象清单分页无效")
+            target.scan_marker = next_marker if truncated else ""
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            logger.exception("Staging inventory cleanup failed; cursor retained for retry")
+    return deleted

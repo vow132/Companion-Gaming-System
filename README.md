@@ -85,6 +85,16 @@ docker compose --profile monitoring up -d prometheus
 
 服务器上的 `/opt/companion-gaming-system/current` 指向最近开始迁移的版本。进入该目录运行 `docker compose ps` 可查看服务状态。每次发布的日志保存在同级 `logs/`。升级已有实例前会将数据库、上传文件和生产配置保存到 `backups/`，请将重要备份另外保存到受限的异地存储。
 
+内存较小的演示服务器可在生产 `.env` 中设置 `BACKUP_RESTORE_ENABLED=false`，由部署入口停用常驻恢复演练程序及其独立 MySQL。部署前的备份仍会执行。需要恢复演练时，将此值改为 `true` 并重新部署。
+
+### 加密异地备份
+
+`Encrypted offsite backup` 工作流每天北京时间 03:30 运行，也支持在 Actions 手动触发。它通过受限 SSH 命令 `backup` 获取 OpenPGP 加密的数据库、上传文件、生产配置和版本清单。工作流验证解密、数据库校验和及压缩文件完整性后，将加密文件保留 14 天。定时任务可能受 GitHub 调度延迟、Actions 用量和仓库停用影响，请关注失败通知并定期检查成功记录。
+
+接入时，将 `scripts/offsite-backup.sh` 安装为 root 拥有、权限 `700` 的 `/usr/local/libexec/companion-offsite-backup`，并同步安装新版部署入口。服务器需有 GnuPG。只将备份公钥导入 `/opt/companion-gaming-system/backup-keyring`（root、`700`），将完整公钥指纹写入同目录的 `backup-recipient` 文件（root、`600`）。将可导出的备份私钥写入 GitHub 的 `production` 环境 Secret `BACKUP_GPG_PRIVATE_KEY`，另行保管离线副本，再启用仓库变量 `OFFSITE_BACKUP_ENABLED=true`。工作流沿用部署用 SSH Secrets，服务器仅持有加密公钥。
+
+恢复时下载对应 Actions 的加密备份及 `SHA256SUMS`，核对校验和，使用备份私钥解密，并先在独立环境恢复数据库和上传文件。生产配置含数据解密密钥，应与数据库一起受限保存。工作流的解密校验覆盖文件完整性，完整数据库恢复演练仍需单独执行。
+
 ## 开发与测试
 
 前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。需要联调时，按上面的源码方式构建本地后端镜像，准备好独立的开发环境配置，再在根目录运行以下命令。Vite 默认在宿主机回环地址的 3000 端口提供热更新，调试文档位于 `/api/v1/docs`，开发数据库使用回环地址的 3306 端口。

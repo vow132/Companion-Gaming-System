@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 
-from app.api.deps import CurrentUser, ReadDatabaseSession
+from app.api.deps import CurrentUser, DatabaseSession, ReadDatabaseSession
 from app.schemas.leaderboard import LeaderboardResponse
 from app.services.leaderboard_service import get_leaderboard_service
 
@@ -23,10 +23,11 @@ router = APIRouter(prefix="/leaderboard", tags=["排行榜"])
 async def get_leaderboard(
     current_user: CurrentUser,
     db: ReadDatabaseSession,
+    primary_db: DatabaseSession,
     period: Annotated[
         Literal["day", "week", "all"],
         Query(description="榜单周期：day=日榜 / week=周榜 / all=总榜"),
     ] = "day",
 ) -> LeaderboardResponse:
     service = get_leaderboard_service(db)
-    return await service.get_leaderboard(current_user, period=period)
+    return await service.get_leaderboard(current_user, period=period, visibility_db=primary_db)

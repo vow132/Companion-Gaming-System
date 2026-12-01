@@ -11,12 +11,17 @@
 * commit 成功后写入订单附件，且 URL 保持 /uploads/<key> 契约。
 """
 
+from datetime import timedelta
+from io import BytesIO
+from types import SimpleNamespace
+
 import pytest
 from httpx import AsyncClient
-
-from app.services import storage_service
-from io import BytesIO
 from PIL import Image
+from sqlalchemy import select
+
+from app.models.direct_upload import DirectUpload
+from app.services import direct_upload_service, storage_service
 from tests.conftest import auth_header
 
 _PNG = "image/png"
@@ -30,30 +35,40 @@ def fake_cos(monkeypatch):
     Image.new("RGB", (2, 2)).save(png, "PNG")
     state = {
         "exists": True,
-        "size": 1024,
+        "size": len(png.getvalue()),
         "content_type": _PNG,
         "head": png.getvalue(),
         "deleted": [],
     }
 
-    async def _presign_put(key, content_type, db, *, expires=600):
+    async def _presign_put(key, content_type, db, *, size, expires=600, config=None):
         return f"https://fake-cos.example/{key}?sign=stub"
 
-    async def _object_info(key, db):
+    async def _object_info(key, db, **kwargs):
         if not state["exists"]:
             return None
         return state["size"], state["content_type"]
 
-    async def _read_prefix(key, db, *, length=32):
+    async def _read_prefix(key, db, *, length=32, **kwargs):
         return state["head"]
 
     async def _delete(key, db):
         state["deleted"].append(key)
 
+    async def _config(db):
+        return storage_service.StorageConfig(mode="COS", bucket="test-1250000000", region="ap-guangzhou", secret_id="test", secret_key="test")
+
+    async def _save(*args, **kwargs):
+        pass
+
     monkeypatch.setattr(storage_service, "presign_put", _presign_put)
     monkeypatch.setattr(storage_service, "object_info", _object_info)
     monkeypatch.setattr(storage_service, "read_prefix", _read_prefix)
     monkeypatch.setattr(storage_service, "delete", _delete)
+    monkeypatch.setattr(storage_service, "delete_for_config", _delete)
+    monkeypatch.setattr(storage_service, "get_storage_config", _config)
+    monkeypatch.setattr(storage_service, "save_bytes_for_config", _save)
+    monkeypatch.setattr(storage_service, "_cos_client", lambda cfg: SimpleNamespace(list_objects=lambda **kwargs: {"Contents": []}))
     return state
 
 
@@ -208,8 +223,16 @@ async def test_commit_rejects_foreign_key(
     assert "key" in resp.json()["detail"]
 
 
-def _staging_key(order, publisher):
-    return f"staging/orders/{order['id']}/{publisher['user']['id']}/{'a' * 32}.png"
+async def _staging_key(client, order, publisher, fake_cos):
+    if fake_cos.get("key"):
+        return fake_cos["key"]
+    response = await client.post("/uploads/presign", json={
+        "scope": "order_attachment", "order_id": order["id"],
+        "filename": "a.png", "content_type": _PNG, "size": len(fake_cos["head"]),
+    }, headers=auth_header(publisher))
+    assert response.status_code == 200, response.text
+    fake_cos["key"] = response.json()["key"]
+    return fake_cos["key"]
 
 
 async def test_commit_rejects_missing_object(
@@ -222,7 +245,7 @@ async def test_commit_rejects_missing_object(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": _staging_key(order, publisher),
+            "key": await _staging_key(client, order, publisher, fake_cos),
             "name": "a.png",
             "content_type": _PNG,
         },
@@ -242,7 +265,7 @@ async def test_commit_rejects_oversized_object(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": _staging_key(order, publisher),
+            "key": await _staging_key(client, order, publisher, fake_cos),
             "name": "a.png",
             "content_type": _PNG,
         },
@@ -262,7 +285,7 @@ async def test_commit_rejects_type_mismatch(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": _staging_key(order, publisher),
+            "key": await _staging_key(client, order, publisher, fake_cos),
             "name": "a.png",
             "content_type": _PNG,
         },
@@ -281,7 +304,7 @@ async def test_commit_appends_attachment(
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": _staging_key(order, publisher),
+            "key": await _staging_key(client, order, publisher, fake_cos),
             "name": "截图.png",
             "content_type": _PNG,
         },
@@ -289,7 +312,7 @@ async def test_commit_appends_attachment(
     )
     assert resp.status_code == 200, resp.text
     item = resp.json()
-    assert item["url"] == f"/uploads/orders/{order['id']}/{'a' * 32}.png"
+    assert item["url"].startswith(f"/uploads/orders/{order['id']}/")
     assert item["size"] == len(fake_cos["head"])
     assert item["content_type"] == _PNG
 
@@ -303,13 +326,14 @@ async def test_commit_rejects_non_image_content(
 ):
     """魔数不是 PNG 时拒绝落地，并删除脏对象（直传没过 PIL 解码）。"""
     fake_cos["head"] = b"%PDF-1.7 fake payload"
+    fake_cos["size"] = len(fake_cos["head"])
     order = await _create_order(client, publisher)
     resp = await client.post(
         "/uploads/commit",
         json={
             "scope": "order_attachment",
             "order_id": order["id"],
-            "key": _staging_key(order, publisher),
+            "key": await _staging_key(client, order, publisher, fake_cos),
             "name": "bad.png",
             "content_type": _PNG,
         },
@@ -317,4 +341,168 @@ async def test_commit_rejects_non_image_content(
     )
     assert resp.status_code == 400, resp.text
     assert "图片内容无效" in resp.json()["detail"]
-    assert _staging_key(order, publisher) in fake_cos["deleted"]
+    assert await _staging_key(client, order, publisher, fake_cos) in fake_cos["deleted"]
+
+
+async def test_commit_requires_reservation(client, publisher, fake_cos):
+    order = await _create_order(client, publisher)
+    response = await client.post("/uploads/commit", json={
+        "scope": "order_attachment", "order_id": order["id"],
+        "key": f"staging/orders/{order['id']}/{publisher['user']['id']}/{'a' * 32}.png",
+        "name": "a.png", "content_type": _PNG,
+    }, headers=auth_header(publisher))
+    assert response.status_code == 400
+    assert "申请未找到" in response.text
+
+
+async def test_commit_rejects_declared_size_mismatch(client, publisher, fake_cos):
+    order = await _create_order(client, publisher)
+    key = await _staging_key(client, order, publisher, fake_cos)
+    fake_cos["size"] += 1
+    response = await client.post("/uploads/commit", json={
+        "scope": "order_attachment", "order_id": order["id"],
+        "key": key, "name": "a.png", "content_type": _PNG,
+    }, headers=auth_header(publisher))
+    assert response.status_code == 400
+    assert "大小与申请不一致" in response.text
+
+
+async def test_concurrent_presigns_reserve_at_most_five(client, publisher, fake_cos, db_session):
+    import asyncio
+
+    order = await _create_order(client, publisher)
+    body = {"scope": "order_attachment", "order_id": order["id"],
+            "filename": "a.png", "content_type": _PNG, "size": 100}
+    responses = await asyncio.gather(*[
+        client.post("/uploads/presign", json=body, headers=auth_header(publisher)) for _ in range(6)
+    ])
+    assert sorted(r.status_code for r in responses) == [200, 200, 200, 200, 200, 429]
+    assert len((await db_session.scalars(select(DirectUpload))).all()) == 5
+
+
+async def test_user_byte_quota_spans_orders(client, publisher, fake_cos):
+    order = await _create_order(client, publisher)
+    body = {"scope": "order_attachment", "order_id": order["id"],
+            "filename": "a.png", "content_type": _PNG, "size": 10 * 1024 * 1024}
+    for _ in range(5):
+        response = await client.post("/uploads/presign", json=body, headers=auth_header(publisher))
+        assert response.status_code == 200, response.text
+    second = await _create_order(client, publisher)
+    body.update(order_id=second["id"], size=1)
+    response = await client.post("/uploads/presign", json=body, headers=auth_header(publisher))
+    assert response.status_code == 429
+
+
+async def test_expired_cleanup_retries_and_keeps_quota_on_failure(client, publisher, fake_cos, db_session, monkeypatch):
+    order = await _create_order(client, publisher)
+    key = await _staging_key(client, order, publisher, fake_cos)
+    row = await db_session.get(DirectUpload, key)
+    now = direct_upload_service.utcnow()
+    row.expires_at = now - timedelta(seconds=1)
+    row.cleanup_after = now + timedelta(seconds=1)
+    await db_session.commit()
+    response = await client.post("/uploads/commit", json={
+        "scope": "order_attachment", "order_id": order["id"],
+        "key": key, "name": "a.png", "content_type": _PNG,
+    }, headers=auth_header(publisher))
+    assert response.status_code == 400 and "过期" in response.text
+    assert await direct_upload_service.cleanup_staging(db_session, now=now) == 0
+    original_delete = storage_service.delete_for_config
+
+    async def fail(*args):
+        raise storage_service.StorageError("retry")
+
+    monkeypatch.setattr(storage_service, "delete_for_config", fail)
+    assert await direct_upload_service.cleanup_staging(db_session, now=now + timedelta(seconds=2)) == 0
+    assert await db_session.get(DirectUpload, key) is not None
+    monkeypatch.setattr(storage_service, "delete_for_config", original_delete)
+    assert await direct_upload_service.cleanup_staging(db_session, now=now + timedelta(seconds=63)) == 1
+    assert await db_session.get(DirectUpload, key) is None
+
+
+async def test_inventory_sweeps_old_orphans_and_preserves_new_uploads(fake_cos, db_session, monkeypatch):
+    now = direct_upload_service.utcnow()
+    objects = [
+        {"Key": "staging/legacy.png", "LastModified": (now - timedelta(hours=2)).isoformat() + "Z"},
+        {"Key": "staging/new.png", "LastModified": now.isoformat() + "Z"},
+    ]
+    monkeypatch.setattr(storage_service, "_cos_client", lambda cfg: SimpleNamespace(
+        list_objects=lambda **kwargs: {"Contents": objects, "IsTruncated": "false"}))
+    await direct_upload_service.cleanup_staging(db_session, now=now)
+    assert fake_cos["deleted"] == ["staging/legacy.png"]
+
+
+def test_real_cos_sdk_signs_exact_length():
+    from urllib.parse import parse_qs, urlsplit
+
+    from qcloud_cos import CosConfig, CosS3Client
+
+    client = CosS3Client(CosConfig(Region="ap-guangzhou", SecretId="test", SecretKey="test"))
+    first = storage_service._cos_presign_put(client, "test-1250000000", "staging/a.png", _PNG, 600, 7)
+    second = storage_service._cos_presign_put(client, "test-1250000000", "staging/a.png", _PNG, 600, 8)
+    first_query = parse_qs(urlsplit(first).query)
+    second_query = parse_qs(urlsplit(second).query)
+    assert "content-length" in first_query["q-header-list"][0].split(";")
+    assert first_query["q-signature"] != second_query["q-signature"]
+
+
+async def test_commit_retry_is_idempotent_and_keeps_replay_reservation(client, publisher, fake_cos, db_session):
+    order = await _create_order(client, publisher)
+    key = await _staging_key(client, order, publisher, fake_cos)
+    body = {"scope": "order_attachment", "order_id": order["id"],
+            "key": key, "name": "a.png", "content_type": _PNG}
+    first = await client.post("/uploads/commit", json=body, headers=auth_header(publisher))
+    second = await client.post("/uploads/commit", json=body, headers=auth_header(publisher))
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    row = await db_session.get(DirectUpload, key)
+    assert row is not None and row.committed
+    assert row.cleanup_after > row.expires_at
+
+
+async def test_shared_target_byte_quota_is_enforced(client, publisher, fake_cos, monkeypatch):
+    monkeypatch.setattr(direct_upload_service, "MAX_TARGET_BYTES", 5)
+    order = await _create_order(client, publisher)
+    body = {"scope": "order_attachment", "order_id": order["id"],
+            "filename": "a.png", "content_type": _PNG, "size": 3}
+    first = await client.post("/uploads/presign", json=body, headers=auth_header(publisher))
+    second = await client.post("/uploads/presign", json=body, headers=auth_header(publisher))
+    assert first.status_code == 200
+    assert second.status_code == 429
+
+
+async def test_inventory_cursor_survives_delete_failure_and_bucket_switch(fake_cos, db_session, monkeypatch):
+    from app.models.direct_upload import UploadTarget
+
+    cfg = await storage_service.get_storage_config(db_session)
+    target = await direct_upload_service.register_target(db_session, cfg)
+    target.scan_marker = "old-marker"
+    target_id = target.id
+    await db_session.commit()
+    calls = []
+
+    def list_objects(**kwargs):
+        calls.append(kwargs)
+        return {"Contents": [{"Key": "staging/orphan.png", "LastModified": "2020-01-01T00:00:00Z"}],
+                "IsTruncated": "true", "NextMarker": "next-marker"}
+
+    monkeypatch.setattr(storage_service, "_cos_client", lambda cfg: SimpleNamespace(list_objects=list_objects))
+
+    async def local_config(db):
+        return storage_service.StorageConfig(mode="LOCAL")
+
+    monkeypatch.setattr(storage_service, "get_storage_config", local_config)
+    original_delete = storage_service.delete_for_config
+
+    async def fail(*args):
+        raise storage_service.StorageError("retry")
+
+    monkeypatch.setattr(storage_service, "delete_for_config", fail)
+    await direct_upload_service.cleanup_staging(db_session)
+    target = await db_session.get(UploadTarget, target_id)
+    assert target.scan_marker == "old-marker"
+    monkeypatch.setattr(storage_service, "delete_for_config", original_delete)
+    await direct_upload_service.cleanup_staging(db_session)
+    target = await db_session.get(UploadTarget, target_id)
+    assert target.scan_marker == "next-marker"
+    assert all(call["Bucket"] == cfg.bucket and call["Marker"] == "old-marker" for call in calls)
