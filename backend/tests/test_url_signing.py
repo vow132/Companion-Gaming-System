@@ -695,6 +695,62 @@ async def test_resign_endpoint_403_for_unrelated_user(
     assert response.json()["detail"] == "无权访问该图片"
 
 
+@pytest.mark.parametrize("case", ["legacy", "raw", "same_owner_copy", "other_owner_copy", "stale_parent"])
+async def test_legacy_parent_booster_requirement_image_access(
+    client, db_session, cos_mode, fake_cos, case,
+):
+    from app.models.order import ClaimStatus
+
+    publisher = await _make_user(db_session, username="legacy_requirement_owner")
+    booster = await _make_user(db_session, username="legacy_requirement_booster", role=UserRole.BOOSTER)
+    stranger = await _make_user(db_session, username="legacy_requirement_stranger", role=UserRole.BOOSTER)
+    url = "/uploads/orders/legacy-requirement-proof.png"
+    order = await _make_order_with_attachment(db_session, publisher=publisher, url=url)
+    order.booster_id = booster.id
+    order.status = OrderStatus.LOCKED
+    order.claim_status = ClaimStatus.CLOSED
+    order.claimed_count = 1
+    if case == "raw":
+        order.attachments = [url]
+    if case == "stale_parent":
+        # Once claims exist, a stale parent field is no longer participation.
+        await _make_claim(db_session, order=order, booster=stranger)
+    elif case.endswith("owner_copy"):
+        copy_owner = publisher
+        if case == "other_owner_copy":
+            copy_owner = await _make_user(db_session, username="legacy_other_owner")
+        copied = await _make_order_with_attachment(db_session, publisher=copy_owner, url=url)
+        copied.status = OrderStatus.LOCKED
+        copied.claim_status = ClaimStatus.CLOSED
+    await db_session.commit()
+    await _add_session(db_session, booster)
+    await _add_session(db_session, stranger)
+    headers = {"Authorization": f"Bearer {_token_for(booster)}"}
+    expected = case not in ("other_owner_copy", "stale_parent")
+    detail = await client.get(f"/orders/{order.id}", headers=headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["attachments"][0]["url"].startswith("https://") is expected
+    assert detail.headers["cache-control"] == "private, no-store"
+    if case == "raw":
+        invalid_input = await client.post("/orders/create", headers=headers, json={
+            "game_name": "legacy-response-only", "title": "Raw input remains invalid", "price": "100.00",
+            "attachments": [url],
+        })
+        assert invalid_input.status_code == 422, invalid_input.text
+        assert any("attachments" in str(error) for error in invalid_input.json()["errors"])
+    renewed = await client.post("/storage/resign", json={"url": url}, headers=headers)
+    assert renewed.status_code == (200 if expected else 403), renewed.text
+    if expected:
+        assert renewed.json()["url"].startswith("https://")
+    # The batched serializer and the single-image resign endpoint share policy.
+    signed = await url_signing.sign_urls_in_payload(db_session, {"image": url}, booster)
+    assert signed["image"].startswith("https://") is expected
+    outsider = await client.post("/storage/resign", json={"url": url},
+        headers={"Authorization": f"Bearer {_token_for(stranger)}"})
+    # A real claim remains sufficient even while the obsolete parent is denied.
+    assert outsider.status_code == (200 if case == "stale_parent" else 403), outsider.text
+
+
 async def test_resign_endpoint_401_when_unauthenticated(
     client: AsyncClient, db_session, cos_mode
 ):

@@ -372,6 +372,8 @@ async def _enrich_order_response(db, response: OrderResponse, order, viewer: Use
     """
     order_service = get_order_service(db)
     if viewer.role == UserRole.ADMIN or order.user_id == viewer.id:
+        amounts = await order_service.publisher_paid_amounts([order.id])
+        response.publisher_paid_amount = amounts.get(order.id)
         counts = await order_service.claim_status_counts([order.id])
         status_counts = counts.get(order.id, {})
         response.pending_review_count = status_counts.get("PENDING_REVIEW", 0)
@@ -417,8 +419,10 @@ async def _enrich_order_responses(
         if viewer.role == UserRole.ADMIN or order.user_id == viewer.id
     ]
     if count_order_ids:
+        amounts = await order_service.publisher_paid_amounts(count_order_ids)
         counts = await order_service.claim_status_counts(count_order_ids)
         for response in responses:
+            response.publisher_paid_amount = amounts.get(response.id)
             status_counts = counts.get(response.id, {})
             response.pending_review_count = status_counts.get("PENDING_REVIEW", 0)
             response.settled_count = status_counts.get(
@@ -1165,14 +1169,16 @@ async def get_order(
         await enforce_user_limit(current_user.id, "orders_detail", 10, 2, code="orders_rate_limited")
     order = await order_service.get_order_by_id(order_id, current_user)
 
-    response = _serialize_order(order, current_user)
+    # Validate the complete detail model while attachment URLs are still local.
+    # Enrichment signs them afterwards, just as for every other response path.
+    response = OrderDetailResponse(**_serialize_order(order, current_user).model_dump())
     response = await _enrich_order_response(db, response, order, current_user)
     # 接单验证码开关由服务端回填，详情页据此决定点「接手」是否先弹验证码。
     # 只在详情接口查询设置，列表接口保持默认 False（避免每页多一次单行查询）。
     setting = await get_or_create_site_setting(db)
     http_response.headers["Cache-Control"] = "private, no-store"
     response.accept_captcha_required = bool(setting.accept_captcha_enabled)
-    detail = OrderDetailResponse(**response.model_dump())
+    detail = response
     if current_user.id == order.user_id and order.status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED):
         from app.services.after_sale_service import after_sale_limits
         limits = await after_sale_limits(db, order)

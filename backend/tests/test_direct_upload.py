@@ -58,6 +58,9 @@ def fake_cos(monkeypatch):
     async def _config(db):
         return storage_service.StorageConfig(mode="COS", bucket="test-1250000000", region="ap-guangzhou", secret_id="test", secret_key="test")
 
+    async def _versioning(config):
+        return ""
+
     async def _save(*args, **kwargs):
         pass
 
@@ -67,6 +70,7 @@ def fake_cos(monkeypatch):
     monkeypatch.setattr(storage_service, "delete", _delete)
     monkeypatch.setattr(storage_service, "delete_for_config", _delete)
     monkeypatch.setattr(storage_service, "get_storage_config", _config)
+    monkeypatch.setattr(storage_service, "bucket_versioning_status", _versioning)
     monkeypatch.setattr(storage_service, "save_bytes_for_config", _save)
     monkeypatch.setattr(storage_service, "_cos_client", lambda cfg: SimpleNamespace(list_objects=lambda **kwargs: {"Contents": []}))
     return state

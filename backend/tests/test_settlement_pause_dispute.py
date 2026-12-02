@@ -4,8 +4,8 @@
 
 1. 取消协商挂起（create_cancel_request）→ 名额 settlement_paused=True，
    调度器候选不再包含该名额；恢复计时后才正常到期结算；
-2. 协商被拒绝（decide_cancel_request reject）→ 协商期间提交的 DELIVERED
-   名额回 CLAIMED、approved_at/due_at 清空、订单回 LOCKED、paused 已清；
+2. 协商被拒绝（decide_cancel_request reject）→ 保留提议前交付、审核与
+   到账计划，恢复未被独立争议暂停的名额计时；
 3. 发起争议（dispute_order）→ pre_dispute_status 记原值、名额暂停计时；
 4. 撤销争议（cancel_dispute）→ 四类护栏各 400；prev=LOCKED 恢复 LOCKED；
    prev=DELIVERED 走交付重置（名额 CLAIMED、订单 LOCKED、due_at 清空）；
@@ -351,14 +351,13 @@ async def test_scheduler_skips_paused_claim_and_settles_after_resume(
     assert claim.settled_at is not None
 
 
-async def test_decide_reject_resets_delivered_claim_and_resumes_timer(
+async def test_decide_reject_preserves_delivered_claim_and_resumes_timer(
     client: AsyncClient,
     admin_user: dict,
     db_session: AsyncSession,
     make_captcha,
 ):
-    """协商被拒绝：协商期间提交的 DELIVERED 名额回 CLAIMED、approved_at 清空、
-    订单回 LOCKED、倒计时恢复。"""
+    """协商被拒绝：已有交付和审核保持有效，倒计时恢复。"""
     booster = await _register_booster(
         client, db_session, make_captcha, "reject_a@example.com", "RejectA"
     )
@@ -378,6 +377,8 @@ async def test_decide_reject_resets_delivered_claim_and_resumes_timer(
     claim.approved_at = datetime.now(timezone.utc)
     claim.settlement_due_at = datetime.now(timezone.utc) + timedelta(hours=2)
     await db_session.commit()
+    await db_session.refresh(claim)
+    before = (claim.approved_at, claim.delivered_at, claim.settlement_due_at)
 
     created = await _create_request(
         client,
@@ -401,18 +402,16 @@ async def test_decide_reject_resets_delivered_claim_and_resumes_timer(
     assert decision.status_code == 200, decision.text
 
     claim = await _claim_row(db_session, order_id, booster_id)
-    assert claim.status == ClaimLifecycleStatus.CLAIMED
-    assert claim.approved_at is None
-    assert claim.delivered_at is None
-    assert claim.settlement_due_at is None
-    assert claim.delivery_rejection_reason == "取消协商被拒绝，请重新提交结单"
+    assert claim.status == ClaimLifecycleStatus.DELIVERED
+    assert (claim.approved_at, claim.delivered_at, claim.settlement_due_at) == before
+    assert claim.delivery_note == "交付汇报"
+    assert claim.delivery_rejection_reason is None
     assert claim.settlement_paused is False
 
     row = await _order_row(db_session, order_id)
     assert row.status == OrderStatus.LOCKED
-    # 订单级交付字段同步清空（order.booster_id == claim.booster_id）
-    assert row.delivery_note is None
-    assert row.delivery_attachments is None
+    assert row.delivery_note == "订单级交付备注"
+    assert row.delivery_attachments == [{"url": "/uploads/deliveries/legacy.png"}]
 
 
 # ---------------------------------------------------------------------------

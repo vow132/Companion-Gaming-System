@@ -111,6 +111,26 @@ async def reserve(db, *, key, user_id, order_id, scope, size, content_type, targ
     return upload
 
 
+async def _purge_staging_key(key, config, versioning, batch_size):
+    if not versioning:
+        await storage_service.delete_for_config(key, config)
+        return True
+    client = storage_service._cos_client(config)
+    page = await anyio.to_thread.run_sync(
+        partial(client.list_objects_versions, Bucket=config.bucket, Prefix=key, MaxKeys=batch_size)
+    )
+    # A bounded first-page drain avoids using markers for versions just deleted.
+    # A reservation keeps its quota until the exact key has no remaining pages.
+    versions = [
+        item for item in [*(page.get("Version") or []), *(page.get("DeleteMarker") or [])]
+        if item["Key"] == key
+    ]
+    for item in versions:
+        await storage_service.delete_staging_version(key, item["VersionId"], config)
+    truncated = str(page.get("IsTruncated", "false")).lower() == "true"
+    return not (truncated and versions)
+
+
 async def cleanup_staging(db, *, now=None, batch_size=100):
     """One bounded tick; failed deletes keep their quota and are retried.
 
@@ -118,6 +138,13 @@ async def cleanup_staging(db, *, now=None, batch_size=100):
     independently invoked cleaners safe; deletes are idempotent after crashes.
     """
     now = now or utcnow()
+    versioning_states = {}
+
+    async def versioning_for(target, config):
+        if target.id not in versioning_states:
+            versioning_states[target.id] = await storage_service.bucket_versioning_status(config)
+        return versioning_states[target.id]
+
     config = await storage_service.get_storage_config(db)
     if config.mode == "COS":
         # Enroll the active bucket even before the first new presign: old
@@ -142,7 +169,14 @@ async def cleanup_staging(db, *, now=None, batch_size=100):
                 await db.rollback()
                 continue
             target = await db.get(UploadTarget, row.target_id)
-            await storage_service.delete_for_config(key, target_config(target))
+            cfg = target_config(target)
+            finished = await _purge_staging_key(
+                key, cfg, await versioning_for(target, cfg), batch_size
+            )
+            if not finished:
+                row.cleanup_after = now + timedelta(seconds=60)
+                await db.commit()
+                continue
             await db.delete(row)
             await db.commit()
             deleted += 1
@@ -164,19 +198,38 @@ async def cleanup_staging(db, *, now=None, batch_size=100):
             cfg = target_config(target)
             client = storage_service._cos_client(cfg)
             marker = target.scan_marker
-            page = await anyio.to_thread.run_sync(
-                partial(client.list_objects, Bucket=cfg.bucket, Prefix="staging/", Marker=marker, MaxKeys=batch_size)
-            )
-            for obj in page.get("Contents") or []:
+            versioning = await versioning_for(target, cfg)
+            if versioning:
+                page = await anyio.to_thread.run_sync(
+                    partial(
+                        client.list_objects_versions, Bucket=cfg.bucket, Prefix="staging/",
+                        KeyMarker=marker, VersionIdMarker=target.scan_version_marker,
+                        MaxKeys=batch_size,
+                    )
+                )
+                objects = [*(page.get("Version") or []), *(page.get("DeleteMarker") or [])]
+            else:
+                page = await anyio.to_thread.run_sync(
+                    partial(client.list_objects, Bucket=cfg.bucket, Prefix="staging/", Marker=marker, MaxKeys=batch_size)
+                )
+                objects = page.get("Contents") or []
+            for obj in objects:
                 modified = datetime.fromisoformat(obj["LastModified"].replace("Z", "+00:00"))
                 modified = modified.astimezone(UTC).replace(tzinfo=None)
                 if modified <= now - timedelta(seconds=CLEANUP_GRACE_SECONDS):
-                    await storage_service.delete_for_config(obj["Key"], cfg)
+                    if versioning:
+                        await storage_service.delete_staging_version(obj["Key"], obj["VersionId"], cfg)
+                    else:
+                        await storage_service.delete_for_config(obj["Key"], cfg)
             truncated = str(page.get("IsTruncated", "false")).lower() == "true"
-            next_marker = page.get("NextMarker") or ""
-            if truncated and (not next_marker or next_marker == marker):
+            next_marker = (page.get("NextKeyMarker") if versioning else page.get("NextMarker")) or ""
+            next_version = (page.get("NextVersionIdMarker") or "") if versioning else ""
+            if truncated and (
+                not next_marker or (next_marker, next_version) == (marker, target.scan_version_marker)
+            ):
                 raise storage_service.StorageError("暂存对象清单分页无效")
             target.scan_marker = next_marker if truncated else ""
+            target.scan_version_marker = next_version if truncated else ""
             await db.commit()
         except Exception:
             await db.rollback()

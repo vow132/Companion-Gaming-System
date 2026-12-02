@@ -509,7 +509,16 @@ async def _visible_order_attachment_urls(db, user: User, urls: list[str]) -> set
         )) AS image
         WHERE COALESCE(image.object_url, image.raw_url) IN :urls
     """).bindparams(bindparam("urls", expanding=True)).columns(order_id=Integer, url=String).subquery()
-    permitted = [Order.user_id == user.id, OrderClaim.id.is_not(None)]
+    # Parent booster_id only grants legacy access before any claim rows exist.
+    # A stale parent field must not grant access to another booster's claim.
+    has_claims = select(OrderClaim.id).where(
+        OrderClaim.order_id == Order.id
+    ).correlate(Order).exists()
+    permitted = [
+        Order.user_id == user.id,
+        OrderClaim.id.is_not(None),
+        and_(Order.booster_id == user.id, ~has_claims),
+    ]
     if user.role == UserRole.BOOSTER:
         permitted.append(build_public_hall_scope(user))
     stmt = (select(images.c.url).join(Order, Order.id == images.c.order_id)

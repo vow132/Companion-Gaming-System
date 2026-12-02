@@ -1,7 +1,7 @@
 """财务报表：打手收入月报、后台对账汇总（2026-11-29）。
 
 全部从资金流水（wallet_transactions）和平台收入（platform_income）聚合，
-不另建账，因此和钱包余额天然一致。时间按北京时间（+08:00）划分自然日 /
+不另建账；历史发生额与当前钱包余额快照分别统计。时间按北京时间（+08:00）划分自然日 /
 自然月，与看板其他统计口径相同。
 """
 
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.core.product_time import PRODUCT_TIMEZONE, product_local_date
-from app.models.order import ClaimLifecycleStatus, OrderClaim
+from app.models.order import ClaimLifecycleStatus, Order, OrderClaim
 from app.models.platform_income import PlatformIncome
 from app.models.user import User, UserRole
 from app.models.wallet import Wallet, WalletTransaction
@@ -240,7 +240,13 @@ async def boosters_for_month(db: AsyncSession, month: str) -> list[dict]:
 async def platform_summary(
     db: AsyncSession, *, start: date, end: date, granularity: str = "day"
 ) -> dict:
-    """按北京自然日 / 自然月汇总资金流水与平台收入，并给出当前余额快照。"""
+    """按历史账本汇总；快照不受所选历史期间约束。
+
+    快照的钱包余额按查询时非管理员账户汇总，待处理提现覆盖所有未完成申请。
+
+    历史流水不按用户当前角色过滤。明确标记为不托管的管理员模拟订单
+    不进入订单收支统计；无订单流水、未标记的存量流水仍按真实账本保留。
+    """
     granularity = "month" if granularity == "month" else "day"
     utc_start, utc_end = _utc_bounds(start, end)
     period = _period_expr(WalletTransaction.created_at, granularity)
@@ -261,8 +267,14 @@ async def platform_summary(
         select(period.label("p"), *columns, adjust_in, adjust_out)
         .select_from(WalletTransaction)
         .outerjoin(WithdrawalRequest, WithdrawalRequest.id == WalletTransaction.withdrawal_id)
-        .join(Wallet, Wallet.id == WalletTransaction.wallet_id).join(User, User.id == Wallet.user_id)
-        .where(User.role != UserRole.ADMIN, WalletTransaction.created_at >= utc_start, WalletTransaction.created_at < utc_end)
+        .where(
+            ~select(Order.id).where(
+                Order.id == WalletTransaction.order_id,
+                Order.requires_escrow.is_(False),
+            ).exists(),
+            WalletTransaction.created_at >= utc_start,
+            WalletTransaction.created_at < utc_end,
+        )
         .group_by("p")
     )
     by_period: dict[str, dict] = {}

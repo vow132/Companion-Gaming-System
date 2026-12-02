@@ -9,6 +9,33 @@ from app.services.orders.common import *  # noqa: F401,F403
 class OrderQueryMixin:
     """订单读取：详情、列表、大厅摘要与统计。"""
 
+    async def publisher_paid_amounts(self, order_ids: list[int]) -> dict[int, Decimal]:
+        """整页汇总老板净实付：原托管本金减取消退款及售后退款，不含平台补贴。
+
+        无托管流水的历史/平台单不推算金额，以免将变动的名额和原始优惠混算。
+        """
+        if not order_ids:
+            return {}
+        types = WalletTransactionType
+        rows = (await self._db.execute(select(
+            WalletTransaction.order_id, WalletTransaction.type,
+            func.sum(WalletTransaction.amount),
+        ).where(
+            WalletTransaction.order_id.in_(order_ids),
+            WalletTransaction.type.in_((types.ESCROW_HOLD, types.ESCROW_RELEASE,
+                types.COUPON_SUBSIDY, types.AFTERSALE_REFUND)),
+        ).group_by(WalletTransaction.order_id, WalletTransaction.type))).all()
+        totals: dict[int, dict] = {}
+        for order_id, tx_type, amount in rows:
+            totals.setdefault(order_id, {})[tx_type] = _to_decimal(amount)
+        return {
+            order_id: max(_ZERO, -amounts.get(types.ESCROW_HOLD, _ZERO)
+                - amounts.get(types.ESCROW_RELEASE, _ZERO)
+                - amounts.get(types.AFTERSALE_REFUND, _ZERO))
+            for order_id, amounts in totals.items()
+            if types.ESCROW_HOLD in amounts or types.COUPON_SUBSIDY in amounts
+        }
+
     async def get_order_by_id(
         self,
         order_id: int,

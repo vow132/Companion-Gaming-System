@@ -636,6 +636,28 @@ class DesignatedBoosterBrief(BaseModel):
 class OrderResponse(BaseModel):
     """Complete order response schema."""
 
+    @field_validator("attachments", mode="before")
+    @classmethod
+    def normalize_legacy_attachment_urls(cls, value):
+        """Old persisted URL lists lack display metadata; still validate each URL.
+
+        This response-only compatibility rule does not relax upload/create input.
+        """
+        if not isinstance(value, list):
+            return value
+        normalized = []
+        for item in value:
+            if isinstance(item, str):
+                name = item.rsplit("/", 1)[-1]
+                suffix = name.rsplit(".", 1)[-1].lower()
+                content_type = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(
+                    suffix, "image/png"
+                )
+                normalized.append({"url": item, "name": name, "size": 1, "content_type": content_type})
+            else:
+                normalized.append(item)
+        return normalized
+
     id: int = Field(description="订单ID")
     # 订单来源（老板端，2026-11-29）：PRODUCT 平台商品 / SERVICE 服务卡 / CUSTOM 自定义发单
     order_source: str = "CUSTOM"
@@ -747,6 +769,9 @@ class OrderResponse(BaseModel):
     )
     coupon_discount: Decimal | None = Field(
         default=None, description="优惠券优惠金额（平台补贴；老板实付 = 托管总额 - 优惠）"
+    )
+    publisher_paid_amount: Decimal | None = Field(
+        default=None, description="老板净实付：原托管本金减取消及售后退款，不含补贴/赔偿；仅发布者及管理员可见，无托管记录为null"
     )
     net_amount: Decimal | None = Field(
         default=None,

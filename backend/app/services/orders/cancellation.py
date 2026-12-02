@@ -594,15 +594,13 @@ class OrderCancellationMixin:
             request.status = OrderCancelRequestStatus.REJECTED
             request.decision_reason = decision_note
             request.resolved_at = now
-            # 协商期间打手又提交了结单：拒绝后该提交作废，需重新结单
-            # （名额回 CLAIMED、订单回 LOCKED、计时快照清空）。
-            if claim is not None and claim.status == ClaimLifecycleStatus.DELIVERED:
-                await self.reset_delivery_submission(
-                    claim, order, "取消协商被拒绝，请重新提交结单"
+            # 拒绝取消只结束协商，不驳回交付。交付、审核金额及既定到账时间
+            # 都应保留；pending 期间的新交付已由 deliver_order 的行锁检查阻止。
+            # 独立的平台介入仍需暂停结算。
+            if claim is not None:
+                claim.settlement_paused = (
+                    order.status == OrderStatus.DISPUTED or bool(claim.dispute_pending)
                 )
-            # 协商结束：恢复该单名额的到账倒计时。
-            if claim is not None and order.status != OrderStatus.DISPUTED:
-                claim.settlement_paused = False
             await self._db.flush()
             await self._db.refresh(request)
             return request

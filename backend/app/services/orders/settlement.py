@@ -630,7 +630,7 @@ class OrderSettlementMixin:
     ) -> None:
         """清空一次交付提交，让打手重新结单。
 
-        审核驳回、取消协商被拒绝、争议撤销三条路径共用：名额回到 CLAIMED、
+        审核驳回、争议撤销路径共用：名额回到 CLAIMED、
         交付物与审核/计时快照全部清空（原 review_claim 驳回块漏清 approved_at，
         已一并补上），订单级交付字段同步清空，且兼容旧单名额制之前的
         DELIVERED 聚合状态回退到 LOCKED。

@@ -36,7 +36,7 @@ function statusText(order) {
 }
 
 function paidTotal(order) {
-  return Math.max(0, (Math.round(Number(order.price) * 100) * (order.max_claims || 1) - Math.round(Number(order.coupon_discount || 0) * 100)) / 100)
+  return order.publisher_paid_amount == null ? null : Number(order.publisher_paid_amount)
 }
 
 const SOURCE_TEXT = { PRODUCT: '平台商品', SERVICE: '达人服务卡', CUSTOM: '自定义发单' }
@@ -109,7 +109,10 @@ onMounted(() => load(true))
               <p class="mt-3 line-clamp-2 text-[15px] font-semibold leading-snug">{{ order.title || order.game_name }}</p>
               <div class="mt-3 flex items-end justify-between">
                 <span class="text-xs bx-faint">{{ formatDateTime(order.created_at) }} · 查看详情</span>
-                <span class="bx-price text-2xl">¥{{ formatMoney(paidTotal(order)) }}</span>
+                <span class="text-right">
+                  <span class="block text-xs bx-faint">实付（扣除退款）</span>
+                  <span class="bx-price text-2xl">{{ paidTotal(order) == null ? '—' : `¥${formatMoney(paidTotal(order))}` }}</span>
+                </span>
               </div>
             </router-link>
           </li>

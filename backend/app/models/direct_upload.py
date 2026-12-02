@@ -16,6 +16,7 @@ class UploadTarget(Base):
     # Retained across credential/bucket switches so late PUTs and legacy orphan
     # objects remain discoverable. Never contains a plaintext credential.
     scan_marker: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    scan_version_marker: Mapped[str] = mapped_column(String(1024), default="", nullable=False)
 
 
 class DirectUpload(Base):

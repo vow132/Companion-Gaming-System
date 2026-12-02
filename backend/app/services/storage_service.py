@@ -545,10 +545,13 @@ def _cos_head_exists(client, bucket: str, key: str) -> bool:
         raise
 
 
-def _cos_delete(client, bucket: str, key: str) -> None:
+def _cos_delete(client, bucket: str, key: str, version_id: str | None = None) -> None:
     _, _, _, CosServiceError = _cos_sdk()
     try:
-        client.delete_object(Bucket=bucket, Key=key)
+        arguments = {"Bucket": bucket, "Key": key}
+        if version_id is not None:
+            arguments["VersionId"] = version_id
+        client.delete_object(**arguments)
     except CosServiceError as exc:
         try:
             status = exc.get_status_code()
@@ -635,8 +638,41 @@ async def presign_put(
     if not (config.bucket and config.secret_id and config.secret_key):
         return None
     client = _cos_client(config)
+    try:
+        versioning = await bucket_versioning_status(config)
+    except StorageError:
+        logger.warning("COS versioning check unavailable; using server-validated uploads")
+        return None
+    if versioning:
+        # Versioned PUT URLs can be replayed into arbitrarily many versions.
+        # The existing multipart path validates the body before each write.
+        return None
     return await anyio.to_thread.run_sync(
         _cos_presign_put, client, config.bucket, normalized, content_type, expires, size
+    )
+
+
+async def bucket_versioning_status(config: StorageConfig) -> str:
+    try:
+        response = await anyio.to_thread.run_sync(
+            lambda: _cos_client(config).get_bucket_versioning(Bucket=config.bucket)
+        )
+        value = response.get("Status", "")
+        if value not in ("", "Enabled", "Suspended"):
+            raise StorageError("无法识别存储桶版本控制状态")
+        return value
+    except StorageError:
+        raise
+    except Exception:
+        raise StorageError("无法读取存储桶版本控制状态") from None
+
+
+async def delete_staging_version(key: str, version_id: str, config: StorageConfig) -> None:
+    normalized = normalize_key(key)
+    if not normalized.startswith("staging/") or not version_id:
+        raise StorageError("暂存版本参数无效")
+    await anyio.to_thread.run_sync(
+        _cos_delete, _cos_client(config), config.bucket, normalized, version_id
     )
 
 

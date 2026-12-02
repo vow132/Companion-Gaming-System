@@ -176,6 +176,7 @@ async def apply(
     """提交发单权限申请；用户行锁串行化重复提交。"""
     result = await db.execute(
         select(User).where(User.id == user.id).with_for_update()
+        .execution_options(populate_existing=True)
     )
     locked_user = result.scalar_one_or_none()
     if locked_user is None:
@@ -253,6 +254,7 @@ async def withdraw(
         select(PublishPermissionRequest)
         .where(PublishPermissionRequest.id == request_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     request = result.scalar_one_or_none()
     if request is None or request.user_id != user.id:
@@ -348,10 +350,25 @@ async def review(
     reason: str | None,
 ) -> PublishPermissionRequestItem:
     """管理员审核申请；approve 开通发单权限并通知申请人。"""
+    await lock_publish_permission_admin(db, admin.id)
+    # Resolve ownership without locking the request, then follow the same
+    # user -> request order as apply and direct/bulk grants.
+    user_id = await db.scalar(select(PublishPermissionRequest.user_id).where(
+        PublishPermissionRequest.id == request_id
+    ))
+    if user_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "申请不存在")
+    target_user = await db.scalar(
+        select(User).where(User.id == user_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if target_user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "申请用户不存在")
     result = await db.execute(
         select(PublishPermissionRequest)
         .where(PublishPermissionRequest.id == request_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     request = result.scalar_one_or_none()
     if request is None:
@@ -370,16 +387,6 @@ async def review(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="驳回必须填写原因",
-        )
-
-    target_result = await db.execute(
-        select(User).where(User.id == request.user_id).with_for_update()
-    )
-    target_user = target_result.scalar_one_or_none()
-    if target_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="申请用户不存在",
         )
 
     if action == "approve" and target_user.publish_banned:
@@ -431,6 +438,20 @@ async def review(
         )
 
     return await _build_item(db, request, target_user, reviewer_name=admin.username)
+
+
+async def lock_publish_permission_admin(db: AsyncSession, admin_id: int) -> None:
+    """Revalidate the actor while sharing the last-admin protection lock order.
+
+    Acquire this before target users and requests on every admin grant path;
+    an actor disabled while waiting must not approve using an old auth object.
+    """
+    enabled_ids = set(await db.scalars(
+        select(User.id).where(User.role == UserRole.ADMIN, User.is_active.is_(True))
+        .order_by(User.id).with_for_update()
+    ))
+    if admin_id not in enabled_ids:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "当前管理员账号已停用或无管理员权限")
 
 
 async def auto_approve_pending_for_users(

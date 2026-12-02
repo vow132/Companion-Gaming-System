@@ -39,6 +39,7 @@ from app.services.order_service import get_order_service
 from app.services.publish_permission_service import (
     auto_approve_pending_for_all_non_admin,
     auto_approve_pending_for_users,
+    lock_publish_permission_admin,
 )
 from app.services.user_service import get_user_service
 from app.services.wallet_service import get_wallet_service
@@ -151,6 +152,7 @@ async def bulk_update_publish_permission(
     开通发单权限时顺带把这些用户待审核的自助申请置为已通过
     （decision_reason=管理员直接开通）；批量场景不逐人发通知。
     """
+    await lock_publish_permission_admin(db, current_admin.id)
     if payload.scope == "selected":
         # 去重，避免重复 id 把 skipped 算重；ADMIN 与不存在的 id 计入 skipped
         unique_ids = sorted(set(payload.user_ids or []))
@@ -159,6 +161,7 @@ async def bulk_update_publish_permission(
                 User.id.in_(unique_ids),
                 User.role != UserRole.ADMIN,
             )
+            .order_by(User.id).with_for_update()
         )
         target_ids = [int(uid) for uid in result.scalars().all()]
         skipped = len(unique_ids) - len(target_ids)
@@ -241,6 +244,8 @@ async def update_admin_user(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AdminUserDetailResponse:
+    if payload.can_publish is True:
+        await lock_publish_permission_admin(db, current_admin.id)
     user = await _load_user(user_id, db, lock=True)
     data = payload.model_dump(exclude_unset=True)
     # 显式传 publish_banned=null 视为不修改，避免把非空列写成 NULL；
@@ -365,7 +370,9 @@ async def set_admin_user_restrictions(
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AdminUserDetailResponse:
     """单独禁止/恢复某用户的发单或接单权限，与全局封号解耦。"""
-    user = await _load_user(user_id, db)
+    if payload.can_publish is True:
+        await lock_publish_permission_admin(db, current_admin.id)
+    user = await _load_user(user_id, db, lock=True)
     if user_id == current_admin.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能给自己设置管控限制")
     data = payload.model_dump(exclude_unset=True)

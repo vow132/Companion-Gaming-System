@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -374,27 +374,44 @@ async def reclaim_subsidy(db: AsyncSession, order: Order, *, release: Decimal) -
 
 
 async def restore_coupon_if_unserved(db: AsyncSession, order: Order, *, held_after: Decimal) -> bool:
-    """一分钱都没付给打手、托管已全部退回 → 券退还给用户。"""
+    """仅未服务且托管和补贴全部退回时退券；零元到账也可能已经消耗补贴。"""
+    from app.models.order import ClaimLifecycleStatus, OrderClaim
+
     if not order.coupon_id or held_after > _ZERO:
+        return False
+    if order.completed_at is not None or order.status == OrderStatus.COMPLETED:
         return False
     paid = (
         await db.execute(
             select(func.count(WalletTransaction.id)).where(
                 WalletTransaction.order_id == order.id,
-                WalletTransaction.type == WalletTransactionType.ORDER_PAYMENT,
+                WalletTransaction.type.in_((
+                    WalletTransactionType.ORDER_PAYMENT,
+                    WalletTransactionType.SERVICE_FEE_SETTLE,
+                )),
             )
         )
     ).scalar() or 0
     if paid:
         return False
-    coupon = await db.get(UserCoupon, order.coupon_id)
-    if coupon is None or coupon.status != STATUS_USED or coupon.order_id != order.id:
+    settled = await db.scalar(select(OrderClaim.id).where(
+        OrderClaim.order_id == order.id,
+        or_(OrderClaim.status == ClaimLifecycleStatus.SETTLED, OrderClaim.settled_at.is_not(None)),
+    ).limit(1))
+    if settled is not None:
         return False
-    coupon.status = STATUS_UNUSED
-    coupon.order_id = None
-    coupon.used_at = None
+    subsidy, reclaimed, _, _ = await _subsidy_ledger(db, order.id)
+    if subsidy > reclaimed:
+        return False
+    # Compare-and-set preserves idempotency and cannot reset a coupon already
+    # reused on another order. Legacy orders without subsidy rows remain valid.
+    result = await db.execute(update(UserCoupon).where(
+        UserCoupon.id == order.coupon_id,
+        UserCoupon.status == STATUS_USED,
+        UserCoupon.order_id == order.id,
+    ).values(status=STATUS_UNUSED, order_id=None, used_at=None))
     await db.flush()
-    return True
+    return bool(result.rowcount)
 
 
 # ── 统计 ─────────────────────────────────────────────────────────────────
