@@ -73,10 +73,14 @@ if IFS= read -r -t 5 -n 1 extra; then
 elif (( $? != 1 )); then
     die 'Expected EOF after registry token.'
 fi
+# GitHub API and source archives also require authentication for private repos.
+# The header file keeps the short-lived token out of argv and deployment logs.
+printf 'Authorization: Bearer %s\n' "$token" > "$scratch/github-headers"
 printf '%s\n' "$token" | docker login ghcr.io --username "$actor" --password-stdin >/dev/null
 unset token
 
-download=(curl --disable --proto '=https' --connect-timeout 10 --retry 2 --retry-delay 1 -fsS)
+download=(curl --disable --proto '=https' --connect-timeout 10 --retry 2 --retry-delay 1 -fsS
+    -H "@$scratch/github-headers")
 main_sha() {
     "${download[@]}" --max-time 30 -H 'Accept: application/vnd.github+json' -H 'Cache-Control: no-cache' \
         "https://api.github.com/repos/$repository/git/ref/heads/main" |

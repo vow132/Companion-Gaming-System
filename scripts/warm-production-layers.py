@@ -168,7 +168,8 @@ def main(sha, backend, frontend, actor):
         raise WarmError("Invalid package token frame")
     basic = "Basic " + base64.b64encode(actor.encode("ascii") + b":" + token[:-1]).decode("ascii")
     ref = json.loads(fetch("api.github.com", "/repos/vow132/Companion-Gaming-System/git/ref/heads/main",
-                          {"Accept": "application/vnd.github+json", "Cache-Control": "no-cache"}))
+                          {"Authorization": "Bearer " + token[:-1].decode("ascii"),
+                           "Accept": "application/vnd.github+json", "Cache-Control": "no-cache"}))
     if ref["ref"] != "refs/heads/main" or ref["object"]["type"] != "commit" or ref["object"]["sha"] != sha:
         raise WarmError("Requested commit is no longer main")
     cached = cached_content()
