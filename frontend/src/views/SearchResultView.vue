@@ -335,7 +335,7 @@ onMounted(() => {
 
         <div class="mt-4 flex items-center justify-between gap-4">
           <div>
-            <p class="text-xs uppercase tracking-[0.18em] text-ink-3">每小时</p>
+            <p class="text-xs uppercase tracking-[0.18em] text-ink-3">{{ service.price_unit === 'ORDER' ? '每单' : '每小时' }}</p>
             <p class="mt-2 text-2xl font-semibold tabular-nums text-price">{{ formatPrice(service.price_per_hour) }}</p>
           </div>
           <div class="text-right text-sm text-ink-2">

@@ -272,9 +272,11 @@ class WalletService:
         if tx_type in (WalletTransactionType.WITHDRAWAL_FREEZE, WalletTransactionType.ESCROW_HOLD,
                        WalletTransactionType.DEPOSIT_HOLD, WalletTransactionType.CANCEL_COMPENSATION_DEDUCT):
             from app.services.after_sale_service import pending_refund_reserve
+            from app.services.marketing_service import invite_reward_reserve
             reserve = await pending_refund_reserve(self._db, wallet.user_id)
+            reserve += await invite_reward_reserve(self._db, wallet.user_id)
             if balance_after + new_deposit < reserve:
-                raise HTTPException(400, f"售后处理中，需保留 ¥{reserve}，请减少金额")
+                raise HTTPException(400, f"售后处理中或返利待追回，需保留 ¥{reserve}，请减少金额")
         if max(balance_after, new_frozen, new_deposit, wallet.total_income + income_delta,
                wallet.total_withdrawn + withdrawn_delta) >= Decimal("10000000000"):
             raise HTTPException(400, "金额超过钱包账本精度上限")

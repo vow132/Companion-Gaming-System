@@ -9,46 +9,46 @@
  */
 
 /* ── multi-image games (assets present) ── */
-import honorOfKings1 from '@/assets/images/games/honor-of-kings/1.jpg'
-import honorOfKings2 from '@/assets/images/games/honor-of-kings/2.jpg'
-import honorOfKings3 from '@/assets/images/games/honor-of-kings/3.jpg'
-import honorOfKings4 from '@/assets/images/games/honor-of-kings/4.jpg'
-import honorOfKings5 from '@/assets/images/games/honor-of-kings/5.jpg'
+import honorOfKings1 from '@/assets/images/games/honor-of-kings/1.webp'
+import honorOfKings2 from '@/assets/images/games/honor-of-kings/2.webp'
+import honorOfKings3 from '@/assets/images/games/honor-of-kings/3.webp'
+import honorOfKings4 from '@/assets/images/games/honor-of-kings/4.webp'
+import honorOfKings5 from '@/assets/images/games/honor-of-kings/5.webp'
 
-import genshin1 from '@/assets/images/games/genshin/1.jpg'
-import genshin2 from '@/assets/images/games/genshin/2.jpg'
-import genshin3 from '@/assets/images/games/genshin/3.jpg'
-import genshin4 from '@/assets/images/games/genshin/4.jpg'
-import genshin5 from '@/assets/images/games/genshin/5.png'
+import genshin1 from '@/assets/images/games/genshin/1.webp'
+import genshin2 from '@/assets/images/games/genshin/2.webp'
+import genshin3 from '@/assets/images/games/genshin/3.webp'
+import genshin4 from '@/assets/images/games/genshin/4.webp'
+import genshin5 from '@/assets/images/games/genshin/5.webp'
 
-import valorant1 from '@/assets/images/games/valorant/1.jpg'
-import valorant2 from '@/assets/images/games/valorant/2.jpg'
-import valorant3 from '@/assets/images/games/valorant/3.jpg'
-import valorant4 from '@/assets/images/games/valorant/4.jpg'
+import valorant1 from '@/assets/images/games/valorant/1.webp'
+import valorant2 from '@/assets/images/games/valorant/2.webp'
+import valorant3 from '@/assets/images/games/valorant/3.webp'
+import valorant4 from '@/assets/images/games/valorant/4.webp'
 
-import deltaForce1 from '@/assets/images/games/delta-force/1.jpg'
-import deltaForce2 from '@/assets/images/games/delta-force/2.jpg'
-import deltaForce3 from '@/assets/images/games/delta-force/3.jpg'
-import deltaForce4 from '@/assets/images/games/delta-force/4.jpg'
-import deltaForce5 from '@/assets/images/games/delta-force/5.jpg'
+import deltaForce1 from '@/assets/images/games/delta-force/1.webp'
+import deltaForce2 from '@/assets/images/games/delta-force/2.webp'
+import deltaForce3 from '@/assets/images/games/delta-force/3.webp'
+import deltaForce4 from '@/assets/images/games/delta-force/4.webp'
+import deltaForce5 from '@/assets/images/games/delta-force/5.webp'
 
-import tft2 from '@/assets/images/games/tft/2.jpg'
-import tft3 from '@/assets/images/games/tft/3.jpg'
-import tft4 from '@/assets/images/games/tft/4.jpg'
-import tft5 from '@/assets/images/games/tft/5.jpg'
+import tft2 from '@/assets/images/games/tft/2.webp'
+import tft3 from '@/assets/images/games/tft/3.webp'
+import tft4 from '@/assets/images/games/tft/4.webp'
+import tft5 from '@/assets/images/games/tft/5.webp'
 
-import pubgMobile1 from '@/assets/images/games/pubg-mobile/1.jpg'
-import pubgMobile2 from '@/assets/images/games/pubg-mobile/2.jpg'
+import pubgMobile1 from '@/assets/images/games/pubg-mobile/1.webp'
+import pubgMobile2 from '@/assets/images/games/pubg-mobile/2.webp'
 
-import dota2_1 from '@/assets/images/games/dota2/1.jpg'
+import dota2_1 from '@/assets/images/games/dota2/1.webp'
 
-import lol1 from '@/assets/images/games/lol/1.jpg'
-import lol2 from '@/assets/images/games/lol/2.jpg'
-import lol3 from '@/assets/images/games/lol/3.jpg'
+import lol1 from '@/assets/images/games/lol/1.webp'
+import lol2 from '@/assets/images/games/lol/2.webp'
+import lol3 from '@/assets/images/games/lol/3.webp'
 
-import lolMobile1 from '@/assets/images/games/lol-mobile/1.jpg'
-import lolMobile2 from '@/assets/images/games/lol-mobile/2.jpg'
-import lolMobile3 from '@/assets/images/games/lol-mobile/3.jpg'
+import lolMobile1 from '@/assets/images/games/lol-mobile/1.webp'
+import lolMobile2 from '@/assets/images/games/lol-mobile/2.webp'
+import lolMobile3 from '@/assets/images/games/lol-mobile/3.webp'
 
 /* ── helpers ── */
 

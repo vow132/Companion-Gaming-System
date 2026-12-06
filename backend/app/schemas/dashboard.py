@@ -4,6 +4,7 @@
 from pydantic import BaseModel, Field
 
 
+from app.schemas.serializers import AvatarUrl
 class OverviewStats(BaseModel):
     """Platform-wide overview numbers."""
 
@@ -58,7 +59,7 @@ class BoosterRankItem(BaseModel):
 
     user_id: int = Field(description="用户ID")
     username: str = Field(description="用户名")
-    avatar_url: str | None = Field(default=None, description="头像")
+    avatar_url: AvatarUrl = Field(default=None, description="头像")
     credit_score: int = Field(description="信誉分")
     credit_level: str = Field(description="信誉等级")
     total_completed: int = Field(description="完成数")

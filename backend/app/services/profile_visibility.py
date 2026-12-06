@@ -19,7 +19,7 @@ def public_profile_condition():
         )
         .exists()
     )
-    return and_(User.is_active.is_(True), ~hidden)
+    return and_(User.is_active.is_(True), User.profile_hidden.is_(False), ~hidden)
 
 
 def profile_access_condition(viewer: User | None = None):

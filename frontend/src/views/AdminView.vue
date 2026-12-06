@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
@@ -9,31 +9,38 @@ import {
   getAfterSaleStatusLabel,
   getAfterSaleStatusTagClass,
 } from '@/stores/afterSales'
-import AdminDashboard from '@/components/admin/AdminDashboard.vue'
-import AdminBoosterApplications from '@/components/admin/AdminBoosterApplications.vue'
-import AdminProducts from '@/components/admin/AdminProducts.vue'
-import AdminOrderAnalytics from '@/components/admin/AdminOrderAnalytics.vue'
+const AdminModeration = defineAsyncComponent(() => import('@/components/admin/AdminModeration.vue'))
+const AdminDatabaseBackup = defineAsyncComponent(() => import('@/components/admin/AdminDatabaseBackup.vue'))
+const AdminOrdersPanel = defineAsyncComponent(() => import('@/components/admin/AdminOrdersPanel.vue'))
+const AdminWithdrawalsPanel = defineAsyncComponent(() => import('@/components/admin/AdminWithdrawalsPanel.vue'))
+const AdminAfterSalesPanel = defineAsyncComponent(() => import('@/components/admin/AdminAfterSalesPanel.vue'))
+const AdminWalletAdjustPanel = defineAsyncComponent(() => import('@/components/admin/AdminWalletAdjustPanel.vue'))
+const AdminGamesPanel = defineAsyncComponent(() => import('@/components/admin/AdminGamesPanel.vue'))
+const AdminDashboard = defineAsyncComponent(() => import('@/components/admin/AdminDashboard.vue'))
+const AdminBoosterApplications = defineAsyncComponent(() => import('@/components/admin/AdminBoosterApplications.vue'))
+const AdminProducts = defineAsyncComponent(() => import('@/components/admin/AdminProducts.vue'))
+const AdminOrderAnalytics = defineAsyncComponent(() => import('@/components/admin/AdminOrderAnalytics.vue'))
 import { useAdminUsersStore } from '@/stores/adminUsers'
 import SignedImage from '@/components/SignedImage.vue'
-import AdminAudit from '@/components/admin/AdminAudit.vue'
-import AdminUserList from '@/components/admin/AdminUserList.vue'
-import AdminSiteSettings from '@/components/admin/AdminSiteSettings.vue'
-import AdminStorageSettings from '@/components/admin/AdminStorageSettings.vue'
-import AdminMailSettings from '@/components/admin/AdminMailSettings.vue'
-import AdminFinanceReports from '@/components/admin/AdminFinanceReports.vue'
-import AdminMarketing from '@/components/admin/AdminMarketing.vue'
-import AdminNotificationSounds from '@/components/admin/AdminNotificationSounds.vue'
-import AdminPaymentSettings from '@/components/admin/AdminPaymentSettings.vue'
-import AdminRechargeRecords from '@/components/admin/AdminRechargeRecords.vue'
-import AdminServiceFeeSettings from '@/components/admin/AdminServiceFeeSettings.vue'
-import AdminWithdrawalRuleSettings from '@/components/admin/AdminWithdrawalRuleSettings.vue'
-import AdminWithdrawalCategorySettings from '@/components/admin/AdminWithdrawalCategorySettings.vue'
+const AdminAudit = defineAsyncComponent(() => import('@/components/admin/AdminAudit.vue'))
+const AdminUserList = defineAsyncComponent(() => import('@/components/admin/AdminUserList.vue'))
+const AdminSiteSettings = defineAsyncComponent(() => import('@/components/admin/AdminSiteSettings.vue'))
+const AdminStorageSettings = defineAsyncComponent(() => import('@/components/admin/AdminStorageSettings.vue'))
+const AdminMailSettings = defineAsyncComponent(() => import('@/components/admin/AdminMailSettings.vue'))
+const AdminFinanceReports = defineAsyncComponent(() => import('@/components/admin/AdminFinanceReports.vue'))
+const AdminMarketing = defineAsyncComponent(() => import('@/components/admin/AdminMarketing.vue'))
+const AdminNotificationSounds = defineAsyncComponent(() => import('@/components/admin/AdminNotificationSounds.vue'))
+const AdminPaymentSettings = defineAsyncComponent(() => import('@/components/admin/AdminPaymentSettings.vue'))
+const AdminRechargeRecords = defineAsyncComponent(() => import('@/components/admin/AdminRechargeRecords.vue'))
+const AdminServiceFeeSettings = defineAsyncComponent(() => import('@/components/admin/AdminServiceFeeSettings.vue'))
+const AdminWithdrawalRuleSettings = defineAsyncComponent(() => import('@/components/admin/AdminWithdrawalRuleSettings.vue'))
+const AdminWithdrawalCategorySettings = defineAsyncComponent(() => import('@/components/admin/AdminWithdrawalCategorySettings.vue'))
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
-import AdminPayoutBatches from '@/components/admin/AdminPayoutBatches.vue'
-import AdminDepositSettings from '@/components/admin/AdminDepositSettings.vue'
-import AdminDepositLedger from '@/components/admin/AdminDepositLedger.vue'
-import AdminAnnouncements from '@/components/admin/AdminAnnouncements.vue'
-import AdminPublishApplications from '@/components/admin/AdminPublishApplications.vue'
+const AdminPayoutBatches = defineAsyncComponent(() => import('@/components/admin/AdminPayoutBatches.vue'))
+const AdminDepositSettings = defineAsyncComponent(() => import('@/components/admin/AdminDepositSettings.vue'))
+const AdminDepositLedger = defineAsyncComponent(() => import('@/components/admin/AdminDepositLedger.vue'))
+const AdminAnnouncements = defineAsyncComponent(() => import('@/components/admin/AdminAnnouncements.vue'))
+const AdminPublishApplications = defineAsyncComponent(() => import('@/components/admin/AdminPublishApplications.vue'))
 import Lightbox from '@/components/Lightbox.vue'
 import { useOrdersStore } from '@/stores/orders'
 import { useGamesStore } from '@/stores/games'
@@ -67,6 +74,8 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.isAdmin)
+const canManageFunds = computed(() => ['SUPER_ADMIN', 'FINANCE'].includes(authStore.user?.admin_role || 'OPERATOR'))
+const canDispatch = computed(() => ['SUPER_ADMIN', 'OPERATOR'].includes(authStore.user?.admin_role || 'OPERATOR'))
 const gamesStore = useGamesStore()
 const serviceFeeStore = useServiceFeeStore()
 const globalServiceFeeRate = ref(0)
@@ -77,12 +86,23 @@ const adminUsers = useAdminUsersStore()
 const afterSalesStore = useAfterSalesStore()
 const withdrawalPayoutStore = useWithdrawalPayoutStore()
 
-const visibleGroups = computed(() => adminModuleGroups(isAdmin.value))
+const visibleGroups = computed(() => adminModuleGroups(isAdmin.value ? authStore.user?.admin_role || 'OPERATOR' : false))
 const activeTab = computed(() => resolveAdminTab(route.query.tab, visibleGroups.value))
+const activeModule = computed(() => visibleGroups.value.flatMap(group => group.items).find(item => item.key === activeTab.value || item.children?.some(child => child.key === activeTab.value)))
+const todos = ref({})
+let todoTimer = null
+async function fetchTodos() {
+  if (document.visibilityState !== 'visible') return
+  try { todos.value = (await api.get('/admin/todos')).data }
+  catch { /* The selected module retains its own visible error and retry. */ }
+}
+function moduleBadge(item) { return (item.children || [item]).reduce((total, child) => total + Number(todos.value[child.key] || 0), 0) }
+onMounted(() => { fetchTodos(); todoTimer = window.setInterval(fetchTodos, 30_000) })
+onBeforeUnmount(() => window.clearInterval(todoTimer))
 
 function selectModule(tab) {
   if (tab === activeTab.value) return
-  router.push({ name: 'admin', query: { ...route.query, tab }, hash: route.hash })
+  router.push({ name: 'admin', query: { tab } })
 }
 
 const orders = ref([])
@@ -1213,6 +1233,9 @@ function refreshDashboard(tab = activeTab.value) {
 
 const dashboardRefresh = ref(0)
 watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
+
+// Shared state keeps selection, dialogs and transactions consistent across lazy panels.
+provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_OPTIONS, ORDER_STATUS_OPTIONS, WITHDRAWAL_STATUS_OPTIONS, adjustForm, adjustMessage, afterSaleBoosterName, afterSaleBossName, afterSaleImageList, afterSaleOrderId, afterSaleOrderLabel, afterSaleReasonDetail, afterSaleSearch, afterSaleStatus, afterSalesStore, allPageSelected, buildOrderSummary, bulkGameAction, bulkOrderAction, canSelectWithdrawal, changeWithdrawalChannel, clearWithdrawalSelection, dispatchStatusLabel, fetchAfterSales, fetchGamesWithFilter, fetchOrders, fetchWithdrawals, formatDateTime, formatPrice, gameStatusFilter, gameStatusOptions, gamesStore, getAfterSaleStatusLabel, getAfterSaleStatusTagClass, getChannelLabel, getGameCategoryMeta, getGamePlatformLabel, getOrderDisplayStatus, getOrderStatusBadgeClass, getWithdrawalStatusLabel, getWithdrawalStatusTagClass, goDispatchDetail, handleGamePageChange, handleLogoChange, handleOrderSearch, isAdmin, isUserPublished, isWithdrawalSelected, loadingGames, loadingOrders, loadingWithdrawals, messageClass, normalizeOrderAttachments, openAfterSaleApproveModal, openAfterSaleCloseModal, openAfterSaleLightbox, openAfterSaleRejectModal, openGameCreateModal, openGameDeleteModal, openGameEditModal, openOrderLightbox, openPayoutBatchModal, openPublishModal, openWithdrawalDetail, orderCardTitle, orderClaimLabel, orderEscrowLabel, orderPriceLabel, orderPublisher, orderSearch, orderStatusFilter, orders, ordersOverview, ordersPagination, pageSelectableWithdrawals, resetOrderFilters, selectAllMatchingFilter, selectablePreview, selectedGameIds, selectedOrderIds, selectedWithdrawalIds, selectedWithdrawalTotal, submitAdjust, submittingKey, toggleGameStatus, togglePageSelection, toggleWithdrawalSelection, walletStore, withdrawalApplicant, withdrawalChannel, withdrawalChannelPills, withdrawalStatus })
 </script>
 
 <template>
@@ -1229,7 +1252,7 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
         <div class="min-w-0 flex-1">
           <label class="flex items-center gap-3 md:hidden">
             <span class="shrink-0 text-sm text-ink-2">切换模块</span>
-            <select class="input min-h-[44px] flex-1" :value="activeTab" @change="selectModule($event.target.value)">
+            <select class="input min-h-[44px] flex-1" :value="activeModule?.key" @change="selectModule($event.target.value)">
               <optgroup v-for="group in visibleGroups" :key="group.label" :label="group.label">
                 <option v-for="item in group.items" :key="item.key" :value="item.key">{{ item.label }}</option>
               </optgroup>
@@ -1240,9 +1263,9 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
               <div v-for="group in visibleGroups" :key="group.label" class="tab-group" role="group" :aria-label="group.label">
                 <span class="tab-group__label">{{ group.label }}</span>
                 <button v-for="item in group.items" :key="item.key" type="button"
-                        :class="activeTab === item.key ? 'tab-pill-active' : 'tab-pill'"
-                        :aria-current="activeTab === item.key ? 'page' : undefined" @click="selectModule(item.key)">
-                  {{ item.label }}
+                        :class="activeModule?.key === item.key ? 'tab-pill-active' : 'tab-pill'"
+                        :aria-current="activeModule?.key === item.key ? 'page' : undefined" @click="selectModule(item.key)">
+                  {{ item.label }} <span v-if="moduleBadge(item)" class="tag !bg-warning-soft !text-warning">{{ moduleBadge(item) }}</span>
                 </button>
               </div>
             </nav>
@@ -1252,8 +1275,11 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
       </div>
     </section>
 
+    <nav v-if="activeModule?.children?.length" class="flex flex-wrap gap-2" aria-label="模块子页面"><button v-for="child in activeModule.children" :key="child.key" type="button" :class="child.key === activeTab ? 'tab-pill-active' : 'tab-pill'" @click="selectModule(child.key)">{{ child.label }} <span v-if="todos[child.key]" class="ml-1">{{ todos[child.key] }}</span></button></nav>
     <div :key="dashboardRefresh" class="contents">
     <AdminDashboard v-if="activeTab === 'dashboard'" />
+    <AdminModeration v-else-if="activeTab === 'moderation'" />
+    <AdminDatabaseBackup v-else-if="activeTab === 'backup'" />
     <AdminProducts v-else-if="activeTab === 'products'" />
     <AdminBoosterApplications v-else-if="activeTab === 'boosterApplications'" />
     <AdminOrderAnalytics v-else-if="activeTab === 'order-analytics'" />
@@ -1276,553 +1302,15 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
     <AdminAnnouncements v-else-if="activeTab === 'announcements'" />
     <AdminPublishApplications v-else-if="activeTab === 'publishRequests'" />
 
-    <section v-else-if="activeTab === 'orders'" class="surface-card admin-orders-panel">
-      <div class="admin-orders-heading">
-        <div>
-          <h2 class="text-xl font-semibold text-ink-1">派单列表</h2>
-          <p class="text-sm text-ink-3">共 {{ ordersOverview.total }} 单 · {{ ordersOverview.pendingReview }} 单待审核</p>
-        </div>
-        <button v-if="isAdmin" class="btn-primary shrink-0 !px-5 !py-2" @click="openPublishModal">发布订单</button>
-      </div>
-      <!-- 搜索/筛选：订单号精确命中优先，其次标题/游戏/需求内容；状态与用户端同口径 -->
-      <div class="admin-orders-filters">
-        <input
-          v-model="orderSearch"
-          type="search"
-          class="input"
-          placeholder="订单号、游戏名或需求内容"
-          aria-label="搜索订单"
-          @keyup.enter="handleOrderSearch"
-        />
-        <select v-model="orderStatusFilter" class="input" aria-label="订单状态筛选">
-          <option v-for="option in ORDER_STATUS_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
-        </select>
-        <button type="button" class="btn-secondary !px-4 !py-2" @click="handleOrderSearch">筛选</button>
-        <button type="button" class="btn-ghost !px-4 !py-2" @click="resetOrderFilters">重置</button>
-      </div>
-      <div class="admin-orders-toolbar">
-        <span class="text-sm text-ink-2">共 {{ ordersPagination.total }} 条记录</span>
-        <div class="admin-bulk-actions" :class="{ 'is-empty': !selectedOrderIds.length }">
-          <span v-if="selectedOrderIds.length" class="text-sm text-ink-2">已选 {{ selectedOrderIds.length }} 条</span>
-          <button v-if="selectedOrderIds.length" class="btn-secondary !px-4 !py-2" @click="bulkOrderAction('pause')">批量暂停</button>
-          <button v-if="selectedOrderIds.length" class="btn-secondary !px-4 !py-2" @click="bulkOrderAction('close')">批量截止</button>
-          <button v-if="selectedOrderIds.length" class="btn-ghost !px-4 !py-2" @click="bulkOrderAction('archive')">批量归档</button>
-        </div>
-      </div>
+    <AdminOrdersPanel v-else-if="activeTab === 'orders'" />
 
-      <div v-if="loadingOrders" class="mt-6 grid gap-4 xl:grid-cols-2" aria-busy="true">
-        <div v-for="n in 4" :key="`order-skeleton-${n}`" class="skeleton h-44 !rounded-card"></div>
-      </div>
+    <AdminWithdrawalsPanel v-else-if="activeTab === 'withdrawals'" />
 
-      <div v-else-if="!orders.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">📦</div>
-        <h3 class="empty-state__title">{{ orderSearch || orderStatusFilter ? '没有符合条件的订单' : '暂无订单' }}</h3>
-        <p class="empty-state__copy">{{ orderSearch || orderStatusFilter ? '换个关键词或状态试试。' : '有新订单进来后，会出现在这里等待处理。' }}</p>
-      </div>
+    <AdminAfterSalesPanel v-else-if="activeTab === 'afterSales'" />
 
-      <div v-else class="mt-6 grid gap-4 xl:grid-cols-2">
-        <article v-for="order in orders" :key="order.id" class="catalog-card admin-order-card cyber-corner cursor-pointer" :class="order.claim_status === 'CLOSED' || order.is_archived || ['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(order.status) ? 'admin-order-card--ended' : ''" @click="goDispatchDetail(order)">
-          <!-- 首行：订单标题 + 状态徽标；次行 #id · 游戏；再一行简介摘要 -->
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
-              <h3 class="min-w-0 truncate text-lg font-semibold text-ink-1">{{ orderCardTitle(order) }}</h3>
-              <span :class="getOrderStatusBadgeClass(getOrderDisplayStatus(order))">{{ dispatchStatusLabel(order) }}</span>
-            </div>
-            <p class="mt-1 truncate text-xs text-ink-3">
-              #{{ order.id }} · {{ order.game_name }}
-            </p>
-            <!-- 发布人 + 来源标签 + 托管金额：一眼看出是管理员派的单还是哪个用户派的单 -->
-            <p v-if="orderPublisher(order) || orderEscrowLabel(order)" class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-ink-3">
-              <span v-if="isUserPublished(order)" class="tag !px-2 !py-0.5 !bg-primary-soft !text-primary">用户派单</span>
-              <span v-else class="tag !px-2 !py-0.5">管理员派单</span>
-              <span v-if="orderPublisher(order)">发布人：{{ orderPublisher(order) }}</span>
-              <span v-if="orderEscrowLabel(order)" class="tag tabular-nums !px-2 !py-0.5">{{ orderEscrowLabel(order) }}</span>
-            </p>
-            <p v-if="buildOrderSummary(order)" class="mt-1.5 truncate text-sm text-ink-2">{{ buildOrderSummary(order) }}</p>
-          </div>
+    <AdminWalletAdjustPanel v-else-if="activeTab === 'wallet-adjust'" />
 
-          <!-- 数据行：红色价格 + 当前情况 X/Y 胶囊 + 审核计数 -->
-          <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <p class="text-lg font-semibold tabular-nums text-price">{{ orderPriceLabel(order) }}</p>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="tag tabular-nums">{{ orderClaimLabel(order) }}</span>
-              <span v-if="order.disputed_claim_count" class="tag !bg-warning-soft !text-warning">待裁决 {{ order.disputed_claim_count }} 笔</span>
-              <span v-if="Number(order.pending_review_count) > 0" class="tag tabular-nums !bg-warning-soft !text-warning">待审核 {{ order.pending_review_count }}</span>
-              <span v-if="Number(order.settled_count) > 0" class="tag tabular-nums !bg-success-soft !text-success">已通过 {{ order.settled_count }}</span>
-            </div>
-          </div>
-
-          <!-- 图片缩略条：点击 Lightbox 查看大图 -->
-          <div v-if="normalizeOrderAttachments(order.attachments).length" class="admin-order-thumbs mt-3 flex gap-2">
-            <button
-              v-for="(image, index) in normalizeOrderAttachments(order.attachments)"
-              :key="image.url"
-              type="button"
-              class="admin-order-thumb"
-              :aria-label="`查看订单图片 ${index + 1}`"
-              @click.stop="openOrderLightbox(order, index)"
-            >
-              <img :src="image.url" :alt="image.name || '订单图片'" loading="lazy" />
-            </button>
-          </div>
-
-          <div class="mt-5 flex flex-wrap items-center justify-between gap-3 admin-order-footer">
-            <label class="inline-flex min-h-[44px] items-center gap-2 text-sm text-ink-2" @click.stop><input v-model="selectedOrderIds" type="checkbox" :value="order.id" /> 批量选择</label>
-            <p class="text-xs text-ink-3">{{ formatDateTime(order.created_at) }}</p>
-            <button type="button" class="btn-secondary min-h-[44px] !px-4 !py-2" @click.stop="goDispatchDetail(order)">进入处理 →</button>
-          </div>
-        </article>
-      </div>
-
-      <!-- 分页：此前只拉前 50 条且无翻页，第 51 条起的订单后台看不到 -->
-      <div v-if="ordersPagination.pages > 1" class="mt-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <p class="text-sm text-ink-2">
-          第 {{ ordersPagination.page }} / {{ ordersPagination.pages }} 页 · 共 {{ ordersPagination.total }} 条
-        </p>
-        <div class="flex items-center gap-2">
-          <button class="btn-secondary !px-4 !py-2" :disabled="ordersPagination.page <= 1 || loadingOrders" @click="fetchOrders(ordersPagination.page - 1)">上一页</button>
-          <button class="btn-secondary !px-4 !py-2" :disabled="ordersPagination.page >= ordersPagination.pages || loadingOrders" @click="fetchOrders(ordersPagination.page + 1)">下一页</button>
-        </div>
-      </div>
-    </section>
-
-    <section v-else-if="activeTab === 'withdrawals'" class="surface-card p-6 sm:p-8">
-      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <h2 class="text-2xl font-semibold text-ink-1">提现处理</h2>
-        <div class="flex gap-3">
-          <select v-model="withdrawalStatus" class="input min-w-[160px]" @change="fetchWithdrawals(1)">
-            <option v-for="option in WITHDRAWAL_STATUS_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-        </div>
-      </div>
-
-      <!-- 提现分类胶囊：银行卡分类保留（可正常审核 / 标记已打款），只是不参与批量打款 -->
-      <div class="mt-4 flex flex-wrap items-center gap-2">
-        <button
-          v-for="channel in withdrawalChannelPills"
-          :key="channel.value"
-          type="button"
-          :class="withdrawalChannel === channel.value ? 'tab-pill-active' : 'tab-pill'"
-          @click="changeWithdrawalChannel(channel.value)"
-        >
-          {{ channel.label }}
-        </button>
-
-        <!-- 本页全选：一键勾选/反选当前页所有可勾选的提现（翻页会换一组，不影响其它页的勾选） -->
-        <label
-          v-if="walletStore.adminWithdrawals.length"
-          class="ml-auto inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-ink-2"
-          title="勾选本页所有待审核/待打款的提现"
-          @click.stop
-        >
-          <input
-            type="checkbox"
-            class="cursor-pointer"
-            :checked="allPageSelected"
-            :disabled="!pageSelectableWithdrawals.length"
-            @click.stop
-            @change="togglePageSelection"
-          />
-          全选本页
-        </label>
-      </div>
-
-      <!-- 勾选提现单 → 打包成打款批次；没有勾选但当前筛选命中可勾选单时，仍展示全选入口 -->
-      <div v-if="selectedWithdrawalIds.length || (selectablePreview && selectablePreview.count)" class="mt-4 flex flex-wrap items-center gap-3">
-        <span v-if="selectedWithdrawalIds.length" class="text-sm text-ink-2">已选 {{ selectedWithdrawalIds.length }} 笔 · 合计 {{ formatPrice(selectedWithdrawalTotal) }}</span>
-        <span v-if="withdrawalChannel === 'BANK' && selectedWithdrawalIds.length" class="message-info !py-1.5">银行卡不参与批量打款</span>
-        <!-- 全选当前筛选：一次勾选当前筛选命中的全部提现，不必逐页点 -->
-        <button
-          v-if="selectablePreview && selectablePreview.count && !selectablePreview.exceeded"
-          type="button"
-          class="btn-secondary min-h-[44px] !px-4 !py-2"
-          :title="`勾选当前筛选下的 ${selectablePreview.count} 笔提现`"
-          @click="selectAllMatchingFilter"
-        >
-          全选当前筛选
-          <span class="text-xs text-ink-3">（{{ selectablePreview.count }} 笔 · {{ formatPrice(selectablePreview.total_amount) }}）</span>
-        </button>
-        <button
-          v-else-if="selectablePreview && selectablePreview.exceeded"
-          type="button"
-          class="btn-secondary min-h-[44px] !px-4 !py-2"
-          disabled
-          title="当前筛选命中的提现超过单个批次上限，请先缩小筛选范围再分批创建"
-        >
-          超过 3000 笔，请先缩小筛选范围分批创建
-        </button>
-        <button
-          v-if="selectedWithdrawalIds.length"
-          type="button"
-          class="btn-primary min-h-[44px] !px-4 !py-2"
-          :disabled="withdrawalChannel === 'BANK'"
-          :title="withdrawalChannel === 'BANK' ? '银行卡不参与批量打款' : ''"
-          @click="openPayoutBatchModal"
-        >
-          创建打款批次
-        </button>
-        <button v-if="selectedWithdrawalIds.length" type="button" class="btn-ghost !px-4 !py-2" @click="clearWithdrawalSelection">取消选择</button>
-      </div>
-
-      <div v-if="loadingWithdrawals" class="mt-6 space-y-3" aria-busy="true">
-        <div v-for="n in 4" :key="`wd-skeleton-${n}`" class="skeleton h-36 !rounded-card"></div>
-      </div>
-
-      <div v-else-if="!walletStore.adminWithdrawals.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">💰</div>
-        <h3 class="empty-state__title">暂无提现申请</h3>
-        <p class="empty-state__copy">用户提交提现后，会按状态出现在这里。</p>
-      </div>
-
-      <div v-else class="mt-6 space-y-3">
-        <article
-          v-for="item in walletStore.adminWithdrawals"
-          :key="item.id"
-          class="catalog-card cyber-corner cursor-pointer transition-colors duration-base hover:border-primary"
-          @click="openWithdrawalDetail(item)"
-        >
-          <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="min-w-0 max-w-full space-y-2">
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-xl font-semibold text-ink-1">#{{ item.id }} {{ withdrawalApplicant(item) }}</h3>
-                <span :class="['tag', getWithdrawalStatusTagClass(item.status)]">{{ item.in_transit_at && ['PENDING', 'APPROVED'].includes(item.status) ? '渠道代付在途' : getWithdrawalStatusLabel(item.status) }}</span>
-              </div>
-              <p class="text-sm text-ink-2">
-                {{ getChannelLabel(item.channel) }} · {{ item.account_name || '-' }} · {{ item.account_no || '-' }}
-              </p>
-              <p class="text-xs text-ink-3">申请于 {{ formatDateTime(item.created_at) }}</p>
-              <p v-if="item.paid_at" class="text-xs text-ink-3">打款于 {{ formatDateTime(item.paid_at) }}</p>
-            </div>
-
-            <div class="flex shrink-0 flex-col items-end gap-3">
-              <p class="text-2xl font-semibold tabular-nums text-price">{{ formatPrice(item.amount) }}</p>
-              <p v-if="Number(item.fee_amount) > 0" class="text-xs tabular-nums text-ink-2">
-                手续费 {{ formatPrice(item.fee_amount) }}（{{ Number(item.fee_rate) }}%）· 实际打款 {{ formatPrice(item.net_amount) }}
-              </p>
-              <!-- 收款二维码缩略图（点击在弹窗内放大） -->
-              <SignedImage
-                v-if="item.qrcode_url"
-                :raw-url="item.qrcode_url"
-                alt="收款二维码"
-                class="h-14 w-14 rounded-tile border border-line-1 object-cover"
-                loading="lazy"
-              />
-              <span v-else class="text-xs text-ink-3">未上传二维码</span>
-            </div>
-          </div>
-
-          <div
-            v-if="item.status === 'REJECTED' && item.reject_reason"
-            class="message-error mt-4"
-          >
-            驳回原因：{{ item.reject_reason }}
-          </div>
-
-          <div
-            v-if="item.payment_reference"
-            class="message-info mt-4"
-          >
-            打款流水号：{{ item.payment_reference }}
-          </div>
-
-          <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <!-- 勾选加入打款批次：点击不能顺带打开详情弹窗（@click.stop 拦住冒泡） -->
-            <label
-              v-if="canSelectWithdrawal(item)"
-              class="inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-sm text-ink-2"
-              title="仅待审核/待打款的提现可加入批次"
-              @click.stop
-            >
-              <input
-                type="checkbox"
-                class="cursor-pointer"
-                :checked="isWithdrawalSelected(item.id)"
-                title="仅待审核/待打款的提现可加入批次"
-                @click.stop
-                @change="toggleWithdrawalSelection(item)"
-              />
-              加入批次
-            </label>
-            <span v-else class="text-xs text-ink-3" title="仅待审核/待打款的提现可加入批次">不可加入批次</span>
-            <p class="text-xs text-ink-3">点击卡片查看详情并处理 →</p>
-          </div>
-        </article>
-      </div>
-
-      <div v-if="walletStore.adminWithdrawalsPagination.pages > 1" class="mt-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <p class="text-sm text-ink-2">
-          {{ walletStore.adminWithdrawalsPagination.page }} / {{ walletStore.adminWithdrawalsPagination.pages }}
-        </p>
-        <div class="flex items-center gap-2">
-          <button
-            class="btn-secondary !px-4 !py-2"
-            :disabled="walletStore.adminWithdrawalsPagination.page <= 1"
-            @click="fetchWithdrawals(walletStore.adminWithdrawalsPagination.page - 1)"
-          >
-            上一页
-          </button>
-          <button
-            class="btn-secondary !px-4 !py-2"
-            :disabled="walletStore.adminWithdrawalsPagination.page >= walletStore.adminWithdrawalsPagination.pages"
-            @click="fetchWithdrawals(walletStore.adminWithdrawalsPagination.page + 1)"
-          >
-            下一页
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section v-else-if="activeTab === 'afterSales'" class="surface-card p-6 sm:p-8">
-      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <h2 class="text-2xl font-semibold text-ink-1">售后管理</h2>
-        <div class="flex flex-wrap gap-3">
-          <input
-            v-model="afterSaleOrderId"
-            type="search"
-            class="input min-w-[160px]"
-            placeholder="订单号"
-            aria-label="按订单号筛选售后"
-            @keyup.enter="fetchAfterSales(1)"
-          />
-          <input
-            v-model="afterSaleSearch"
-            type="search"
-            class="input min-w-[160px]"
-            placeholder="订单号 / 标题 / 游戏"
-            aria-label="搜索售后订单"
-            @keyup.enter="fetchAfterSales(1)"
-          />
-          <select v-model="afterSaleStatus" class="input min-w-[140px]" aria-label="售后状态筛选" @change="fetchAfterSales(1)">
-            <option v-for="option in AFTER_SALE_STATUS_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-          <button class="btn-secondary !px-4 !py-2" @click="fetchAfterSales(1)">筛选</button>
-        </div>
-      </div>
-
-      <div v-if="afterSalesStore.adminAfterSalesLoading" class="mt-6 space-y-3" aria-busy="true">
-        <div v-for="n in 4" :key="`as-skeleton-${n}`" class="skeleton h-36 !rounded-card"></div>
-      </div>
-
-      <div v-else-if="!afterSalesStore.adminAfterSales.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">🧾</div>
-        <h3 class="empty-state__title">暂无售后申请</h3>
-        <p class="empty-state__copy">用户提交售后后，会按状态出现在这里。</p>
-      </div>
-
-      <div v-else class="mt-6 space-y-3">
-        <article
-          v-for="item in afterSalesStore.adminAfterSales"
-          :key="item.id"
-          class="catalog-card cyber-corner"
-        >
-          <div class="flex flex-wrap items-start justify-between gap-4">
-            <div class="min-w-0 max-w-full space-y-2">
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-xl font-semibold text-ink-1">#{{ afterSaleOrderLabel(item).id }} {{ afterSaleOrderLabel(item).title }}</h3>
-                <span :class="['tag', getAfterSaleStatusTagClass(item.status)]">{{ getAfterSaleStatusLabel(item.status) }}</span>
-              </div>
-              <p class="text-sm text-ink-2">
-                老板 {{ afterSaleBossName(item) }} · 打手 {{ afterSaleBoosterName(item) }}
-              </p>
-              <p class="text-xs text-ink-3">申请于 {{ formatDateTime(item.created_at) }}</p>
-            </div>
-
-            <div class="flex shrink-0 flex-col items-end gap-3">
-              <p class="text-2xl font-semibold tabular-nums text-price">{{ formatPrice(item.amount) }}</p>
-              <!-- 凭证缩略图：点击在站内灯箱看大图 -->
-              <div v-if="afterSaleImageList(item).length" class="flex flex-wrap justify-end gap-2">
-                <button
-                  v-for="(image, index) in afterSaleImageList(item)"
-                  :key="image.url || index"
-                  type="button"
-                  class="admin-order-thumb"
-                  :aria-label="`查看售后凭证 ${index + 1}`"
-                  @click.stop="openAfterSaleLightbox(item, index)"
-                >
-                  <img :src="image.url" :alt="image.name || `售后凭证 ${index + 1}`" loading="lazy" />
-                </button>
-              </div>
-              <span v-else class="text-xs text-ink-3">未上传凭证</span>
-            </div>
-          </div>
-
-          <!-- 原因：截断展示，点击弹窗看全文 -->
-          <button type="button" class="mt-4 block w-full text-left" @click="afterSaleReasonDetail = item">
-            <p class="truncate text-sm text-ink-2">{{ item.reason || '—' }}</p>
-            <p class="helper-text">点击查看售后原因全文</p>
-          </button>
-
-          <div v-if="item.status === 'REJECTED' && item.decision_reason" class="message-error mt-4">
-            驳回原因：{{ item.decision_reason }}
-          </div>
-
-          <div class="mt-4 flex flex-wrap items-center justify-end gap-3">
-            <template v-if="item.status === 'PENDING'">
-              <button
-                type="button"
-                class="btn-success min-h-[44px] !px-4 !py-2"
-                :disabled="afterSalesStore.submitting"
-                @click="openAfterSaleApproveModal(item)"
-              >
-                售后成功
-              </button>
-              <button
-                type="button"
-                class="btn-danger min-h-[44px] !px-4 !py-2"
-                :disabled="afterSalesStore.submitting"
-                @click="openAfterSaleRejectModal(item)"
-              >
-                驳回
-              </button>
-              <button
-                type="button"
-                class="btn-secondary min-h-[44px] !px-4 !py-2"
-                :disabled="afterSalesStore.submitting"
-                @click="openAfterSaleCloseModal(item)"
-              >
-                取消售后
-              </button>
-            </template>
-            <span v-else class="text-xs text-ink-3">已处理</span>
-          </div>
-        </article>
-      </div>
-
-      <div v-if="afterSalesStore.adminAfterSalesPagination.pages > 1" class="mt-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <p class="text-sm text-ink-2">
-          {{ afterSalesStore.adminAfterSalesPagination.page }} / {{ afterSalesStore.adminAfterSalesPagination.pages }} · 共 {{ afterSalesStore.adminAfterSalesPagination.total }} 条
-        </p>
-        <div class="flex items-center gap-2">
-          <button
-            class="btn-secondary !px-4 !py-2"
-            :disabled="afterSalesStore.adminAfterSalesPagination.page <= 1 || afterSalesStore.adminAfterSalesLoading"
-            @click="fetchAfterSales(afterSalesStore.adminAfterSalesPagination.page - 1)"
-          >
-            上一页
-          </button>
-          <button
-            class="btn-secondary !px-4 !py-2"
-            :disabled="afterSalesStore.adminAfterSalesPagination.page >= afterSalesStore.adminAfterSalesPagination.pages || afterSalesStore.adminAfterSalesLoading"
-            @click="fetchAfterSales(afterSalesStore.adminAfterSalesPagination.page + 1)"
-          >
-            下一页
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section v-else-if="activeTab === 'wallet-adjust'" class="surface-card p-6 sm:p-8">
-      <h2 class="text-2xl font-semibold text-ink-1">钱包调账</h2>
-      <p class="mt-2 text-sm text-ink-2">为指定用户直接调整钱包余额：金额为正表示充值，为负表示扣减。</p>
-
-      <div v-if="adjustMessage.text" class="mt-4" :class="messageClass(adjustMessage.type)">{{ adjustMessage.text }}</div>
-
-      <form class="mt-6 grid gap-5 lg:grid-cols-3" @submit.prevent="submitAdjust">
-        <div>
-          <label class="label" for="adjust-user-id">用户 ID</label>
-          <input id="adjust-user-id" v-model="adjustForm.user_id" type="number" min="1" class="input" placeholder="例如 3" />
-        </div>
-        <div>
-          <label class="label" for="adjust-amount">金额（正充值 / 负扣减）</label>
-          <input id="adjust-amount" v-model="adjustForm.amount" type="number" step="0.01" class="input" placeholder="例如 100 或 -50" />
-        </div>
-        <div>
-          <label class="label" for="adjust-reason">原因</label>
-          <input id="adjust-reason" v-model="adjustForm.reason" type="text" class="input" placeholder="请填写调账原因" />
-        </div>
-        <div class="lg:col-span-3">
-          <button class="btn-primary w-full py-3 sm:w-auto sm:!px-10" :disabled="submittingKey === 'wallet-adjust'">
-            {{ submittingKey === 'wallet-adjust' ? '提交中...' : '提交调账' }}
-          </button>
-        </div>
-      </form>
-    </section>
-
-    <section v-else-if="activeTab === 'games'" class="surface-card p-6 sm:p-8">
-      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h2 class="text-2xl font-semibold text-ink-1">游戏管理</h2>
-          <p class="mt-2 text-sm text-ink-2">
-            全量 {{ gamesStore.adminPagination.total }} 款游戏（含未上架）· 对外游戏专区只展示已上架游戏。
-          </p>
-        </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <select v-model="gameStatusFilter" class="input min-w-[140px]" @change="fetchGamesWithFilter">
-            <option v-for="option in gameStatusOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-          <button v-if="selectedGameIds.length" class="btn-secondary min-h-[44px] !px-4 !py-2" @click="bulkGameAction('activate')">批量上架</button>
-          <button v-if="selectedGameIds.length" class="btn-secondary min-h-[44px] !px-4 !py-2" @click="bulkGameAction('deactivate')">批量下架</button>
-          <button v-if="selectedGameIds.length" class="btn-danger min-h-[44px] !px-4 !py-2" @click="bulkGameAction('delete')">批量删除</button>
-          <button class="btn-primary min-h-[44px] shrink-0 !px-5 !py-2" @click="openGameCreateModal">新建游戏</button>
-        </div>
-      </div>
-
-      <div v-if="loadingGames" class="mt-6 grid gap-4 xl:grid-cols-2" aria-busy="true">
-        <div v-for="n in 6" :key="`game-skeleton-${n}`" class="skeleton h-28 !rounded-card"></div>
-      </div>
-
-      <div v-else-if="!gamesStore.adminGames.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">🎮</div>
-        <h3 class="empty-state__title">{{ gameStatusFilter ? '该状态下暂无游戏' : '暂无游戏' }}</h3>
-        <p class="empty-state__copy">
-          {{ gameStatusFilter ? '换个状态筛选试试；也可以新建游戏（默认下架，需手动上架）。' : '点击右上角「新建游戏」创建第一款游戏；新游戏默认下架，需手动上架后才对外展示。' }}
-        </p>
-      </div>
-
-      <div v-else class="mt-6 grid gap-4 xl:grid-cols-2">
-        <article v-for="game in gamesStore.adminGames" :key="game.id" class="catalog-card cyber-corner">
-          <div class="mb-3 flex items-center gap-3"><input v-model="selectedGameIds" type="checkbox" :value="game.id" aria-label="选择游戏" /><img v-if="game.logo_url" :src="game.logo_url" class="h-10 w-10 rounded-tile object-cover" alt="" /><span v-else class="flex h-10 w-10 items-center justify-center rounded-tile bg-surface-3 text-ink-2">{{ game.name.slice(0, 1) }}</span></div>
-          <div class="flex items-start justify-between gap-4">
-            <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-xl font-semibold text-ink-1">{{ game.name }}</h3>
-                <span :class="game.is_active ? 'badge-approved' : 'badge-cancelled'">{{ game.is_active ? '已上架' : '未上架' }}</span>
-              </div>
-              <p class="mt-2 truncate text-sm text-ink-2">
-                {{ getGameCategoryMeta(game.category).label }} · {{ getGamePlatformLabel(game.platform) }}<template v-if="game.english_name"> · {{ game.english_name }}</template>
-              </p>
-              <p v-if="game.description" class="mt-1.5 truncate text-[13px] text-ink-3">{{ game.description }}</p>
-            </div>
-            <p class="shrink-0 text-sm tabular-nums text-ink-3">排序 {{ game.sort_order }}</p>
-          </div>
-
-          <div class="mt-5 flex items-center justify-end gap-2">
-            <label class="btn-ghost min-h-[44px] !px-4 !py-2"><input type="file" accept="image/*" class="sr-only" @change="handleLogoChange(game.id, $event)" />{{ submittingKey === `logo-${game.id}` ? '上传中...' : '上传 Logo' }}</label>
-            <button
-              class="btn-secondary min-h-[44px] !px-4 !py-2"
-              :disabled="submittingKey === `game-${game.id}`"
-              @click="toggleGameStatus(game)"
-            >
-              {{ submittingKey === `game-${game.id}` ? '处理中...' : (game.is_active ? '下架' : '上架') }}
-            </button>
-            <button class="btn-ghost !px-4 !py-2" @click="openGameEditModal(game)">编辑</button>
-            <button class="btn-danger !px-4 !py-2" @click="openGameDeleteModal(game)">删除</button>
-          </div>
-        </article>
-      </div>
-
-      <div v-if="gamesStore.adminPagination.pages > 1" class="mt-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <p class="text-sm tabular-nums text-ink-2">
-          {{ gamesStore.adminPagination.page }} / {{ gamesStore.adminPagination.pages }} · 共 {{ gamesStore.adminPagination.total }} 款
-        </p>
-        <div class="flex items-center gap-2">
-          <button
-            class="btn-secondary !px-4 !py-2"
-            :disabled="gamesStore.adminPagination.page <= 1"
-            @click="handleGamePageChange(gamesStore.adminPagination.page - 1)"
-          >
-            上一页
-          </button>
-          <button
-            class="btn-secondary !px-4 !py-2"
-            :disabled="gamesStore.adminPagination.page >= gamesStore.adminPagination.pages"
-            @click="handleGamePageChange(gamesStore.adminPagination.page + 1)"
-          >
-            下一页
-          </button>
-        </div>
-      </div>
-    </section>
+    <AdminGamesPanel v-else-if="activeTab === 'games'" />
 
     <div v-if="modal" class="modal-scrim modal-scrim--sheet">
       <div class="absolute inset-0" aria-hidden="true" @click="closeModal"></div>
@@ -1862,7 +1350,7 @@ watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
               此案为非金钱售后，通过后记录处理结果，钱包金额不变。
             </div>
             <div v-else-if="modal.type === 'after-sale-approve'" class="message-warning">
-              通过后老板将收到 {{ formatPrice(modal.amount) }}；平台已收取的订单服务费由平台承担，打手只按实际到账金额扣划。
+              通过后老板将收到 {{ formatPrice(modal.amount) }}；平台已收取的订单服务费由平台承担，打手只按实际到账金额扣划。使用优惠券的订单会按退款比例追回平台补贴，具体扣款以服务端账务结果为准。
             </div>
 
             <!-- 裁定额：默认=申请金额（不改即全额扣划），不得超过申请金额 -->

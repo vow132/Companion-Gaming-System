@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from urllib.parse import parse_qs, urlsplit
 
+from app.schemas.serializers import AvatarUrl
 from app.schemas.checkout import CheckoutConfirmation
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer, field_validator
 
@@ -199,7 +200,7 @@ class BoosterServiceBrief(BaseModel):
 class BoosterCard(BaseModel):
     id: int
     username: str
-    avatar_url: str | None
+    avatar_url: AvatarUrl
     gender: str | None
     bio: str | None
     booster_level: str
@@ -247,6 +248,12 @@ class BoosterSelfProfileUpdate(BaseModel):
     bio: str | None = Field(default=None, max_length=500)
     avatar_url: str | None = Field(default=None, max_length=500)
     work_status: WorkStatusValue | None = None
+
+    @field_validator("avatar_url")
+    @classmethod
+    def _platform_avatar(cls, value: str | None) -> str | None:
+        from app.core.avatar import validate_avatar_write
+        return validate_avatar_write(value)
 
     @field_validator("bio")
     @classmethod
@@ -309,7 +316,7 @@ class AdminBoosterProfileUpdate(BaseModel):
 class CustomerRankEntry(BaseModel):
     rank: int
     display_name: str
-    avatar_url: str | None
+    avatar_url: AvatarUrl
     order_count: int
     total_amount: Decimal
 

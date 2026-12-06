@@ -108,7 +108,7 @@ class CreditService:
 
         # Average rating from reviews where this user is the target
         avg_result = await self._db.execute(
-            select(func.avg(Review.rating)).where(Review.target_id == booster_id)
+            select(func.avg(Review.rating)).where(Review.target_id == booster_id, Review.is_hidden.is_(False))
         )
         avg_rating = float(avg_result.scalar() or 0.0)
         avg_rating = round(avg_rating, 2)
@@ -124,6 +124,7 @@ class CreditService:
             select(func.count(Review.id)).where(
                 Review.target_id == booster_id,
                 Review.rating == 5,
+                Review.is_hidden.is_(False),
             )
         )
         five_star_count = five_star_result.scalar() or 0

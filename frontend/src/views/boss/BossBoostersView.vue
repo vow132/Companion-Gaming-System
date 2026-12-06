@@ -35,6 +35,8 @@ const status = ref(route.query.status || '')
 const level = ref(route.query.level || '')
 const categoryId = ref(route.query.category ? Number(route.query.category) : null)
 const q = ref(route.query.q || '')
+const productId = ref(route.query.product || '')
+const productTitle = ref('')
 
 const listError = ref('')
 const categoryError = ref(false)
@@ -65,7 +67,7 @@ async function load(reset = true) {
       level: level.value,
       sort: 'level',
       category_id: categoryId.value,
-      product_id: route.query.product,
+      product_id: productId.value,
       q: q.value.trim(),
       page: next,
       page_size: 12,
@@ -82,16 +84,26 @@ async function load(reset = true) {
   }
 }
 
-watch([status, level, categoryId], () => {
+async function search() {
   router.replace({
     query: {
       status: status.value || undefined,
       level: level.value || undefined,
       category: categoryId.value || undefined,
-      product: route.query.product,
+      product: productId.value || undefined,
       q: q.value.trim() || undefined,
     },
   })
+}
+
+function selectCategory(id) { categoryId.value = id; productId.value = ''; search() }
+function clearProduct() { productId.value = ''; search() }
+watch(() => route.query, (query) => {
+  status.value = query.status || ''
+  level.value = query.level || ''
+  categoryId.value = query.category ? Number(query.category) : null
+  q.value = query.q || ''
+  productId.value = query.product || ''
   load(true)
 })
 
@@ -102,6 +114,10 @@ function more() {
 onMounted(async () => {
   loadCategories()
   load(true)
+  if (productId.value) {
+    try { productTitle.value = (await bossApi.product(productId.value)).title }
+    catch { productTitle.value = `商品 #${productId.value}` }
+  }
 })
 </script>
 
@@ -115,11 +131,12 @@ onMounted(async () => {
 
       <p v-if="categoryError" role="status" class="my-3 text-sm bx-muted">分类加载失败 <button type="button" class="underline" @click="loadCategories">重试</button></p>
       <p v-if="listError" role="alert" class="my-3 text-sm bx-muted">{{ listError }} <button type="button" class="underline" @click="load(!boosters.length)">重试</button></p>
-      <form class="search md:mt-8" role="search" @submit.prevent="load(true)">
+      <form class="search md:mt-8" role="search" @submit.prevent="search">
         <BxIcon name="search" :size="18" class="bx-faint" />
         <input v-model="q" type="search" class="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜索陪玩昵称 / ID" aria-label="搜索达人" />
         <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
       </form>
+      <button v-if="productId" type="button" class="bx-chip bx-chip-active mt-3" @click="clearProduct" :aria-label="`清除商品筛选 ${productTitle || productId}`">服务：{{ productTitle || `#${productId}` }} <span aria-hidden="true">×</span></button>
 
       <div class="mt-4 space-y-2.5">
         <div class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
@@ -130,7 +147,7 @@ onMounted(async () => {
             class="bx-chip"
             :class="{ 'bx-chip-active': status === item.value }"
             :aria-pressed="status === item.value"
-            @click="status = item.value"
+            @click="status = item.value; search()"
           >{{ item.label }}</button>
           <span class="mx-1 w-px shrink-0 self-stretch" style="background: var(--bx-line)" aria-hidden="true" />
           <button
@@ -140,11 +157,11 @@ onMounted(async () => {
             class="bx-chip"
             :class="{ 'bx-chip-active': level === item.value }"
             :aria-pressed="level === item.value"
-            @click="level = item.value"
+            @click="level = item.value; search()"
           >{{ item.label }}</button>
         </div>
         <div v-if="categories.length" class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
-          <button type="button" class="bx-chip" :class="{ 'bx-chip-active': categoryId === null }" :aria-pressed="categoryId === null" @click="categoryId = null">全部分类</button>
+          <button type="button" class="bx-chip" :class="{ 'bx-chip-active': categoryId === null }" :aria-pressed="categoryId === null" @click="selectCategory(null)">全部分类</button>
           <button
             v-for="category in categories"
             :key="category.id"
@@ -152,7 +169,7 @@ onMounted(async () => {
             class="bx-chip"
             :class="{ 'bx-chip-active': categoryId === category.id }"
             :aria-pressed="categoryId === category.id"
-            @click="categoryId = category.id"
+            @click="selectCategory(category.id)"
           >{{ category.name }}</button>
         </div>
       </div>

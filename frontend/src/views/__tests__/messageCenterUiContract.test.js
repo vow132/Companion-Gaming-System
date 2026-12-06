@@ -15,10 +15,6 @@ const messageCenterSource = readFileSync(
   new URL('../MessageCenterView.vue', import.meta.url),
   'utf8',
 )
-const notificationListSource = readFileSync(
-  new URL('../NotificationListView.vue', import.meta.url),
-  'utf8',
-)
 const conversationListSource = readFileSync(
   new URL('../../components/chat/ChatConversationList.vue', import.meta.url),
   'utf8',
@@ -62,7 +58,6 @@ function functionBody(source, startMarker) {
 describe('message center layout contracts', () => {
   it('compiles the touched SFCs', () => {
     compileSfc(messageCenterSource, 'MessageCenterView.vue')
-    compileSfc(notificationListSource, 'NotificationListView.vue')
     compileSfc(conversationListSource, 'ChatConversationList.vue')
     compileSfc(paginationComponentSource, 'CompactPagination.vue')
   })
@@ -75,11 +70,7 @@ describe('message center layout contracts', () => {
     expect(messageCenterSource).toContain('@change="loadNotifPage"')
     expect(messageCenterSource).not.toContain('v-for="p in notifPageCount"')
 
-    expect(notificationListSource).toContain('<CompactPagination')
-    expect(notificationListSource).toContain(':page="page"')
-    expect(notificationListSource).toContain(':page-count="pageCount"')
-    expect(notificationListSource).toContain('@change="loadPage"')
-    expect(notificationListSource).not.toContain('v-for="p in pageCount"')
+
   })
 
   it('uses the segmented tab bar with the capped unread badge', () => {

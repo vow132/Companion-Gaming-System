@@ -5,13 +5,14 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+from app.schemas.serializers import AvatarUrl
 class LeaderboardEntry(BaseModel):
     """排行榜中的一名打手。"""
 
     rank: int = Field(description="名次（从 1 开始）")
     user_id: int = Field(description="打手用户ID")
     username: str = Field(description="打手用户名")
-    avatar_url: str | None = Field(default=None, description="头像 URL")
+    avatar_url: AvatarUrl = Field(default=None, description="头像 URL")
     amount: float = Field(description="周期内接单金额（元）")
 
 

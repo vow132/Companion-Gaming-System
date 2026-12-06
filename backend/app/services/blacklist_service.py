@@ -31,11 +31,14 @@ LIMIT_EXCEEDED_DETAIL = "黑名单已达上限（最多 500 人）"
 
 
 async def ensure_can_manage_blacklist(db: AsyncSession, user: User) -> None:
-    """黑名单只允许管理员或当前实际可发单的用户使用。
+    """打手可屏蔽恶意发布人；其余账号按当前实际发单权限判断。
 
+    打手的接单防护与是否开通发单权限无关。
     全站总开关关闭时，未封禁的非管理员无需已开通发单权限也可使用；
     被封禁发单的用户始终不能用（与发单权限口径一致）。
     """
+    if user.role == UserRole.BOOSTER:
+        return
     setting = await get_or_create_site_setting(db)
     if can_publish_effective(
         user, required=bool(setting.publish_permission_required)
@@ -237,11 +240,11 @@ async def blacklisted_publisher_ids(
 ) -> set[int]:
     """一次查询取回「拉黑了当前查看者」的全部发单人 ID。"""
     result = await db.execute(
-        select(PublisherBlacklist.publisher_id).where(
-            PublisherBlacklist.blocked_user_id == viewer_id
+        select(PublisherBlacklist.publisher_id, PublisherBlacklist.blocked_user_id).where(
+            or_(PublisherBlacklist.blocked_user_id == viewer_id, PublisherBlacklist.publisher_id == viewer_id)
         )
     )
-    return {int(publisher_id) for publisher_id in result.scalars().all()}
+    return {int(a if b == viewer_id else b) for a, b in result.all()}
 
 
 async def is_user_blacklisted(
@@ -259,8 +262,10 @@ async def is_user_blacklisted(
     query = (
         select(PublisherBlacklist.id)
         .where(
-            PublisherBlacklist.publisher_id == publisher_id,
-            PublisherBlacklist.blocked_user_id == blocked_user_id,
+            or_(
+                (PublisherBlacklist.publisher_id == publisher_id) & (PublisherBlacklist.blocked_user_id == blocked_user_id),
+                (PublisherBlacklist.publisher_id == blocked_user_id) & (PublisherBlacklist.blocked_user_id == publisher_id),
+            ),
         )
         .limit(1)
     )

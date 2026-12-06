@@ -4,6 +4,7 @@
 """
 
 from app.services.orders.common import *  # noqa: F401,F403
+from app.services.order_access import retained_order_condition
 
 
 class OrderClaimsMixin:
@@ -513,6 +514,7 @@ class OrderClaimsMixin:
                 conditions.append(or_(*token_conditions))
 
         if boss_contact and boss_contact.strip():
+            conditions.append(retained_order_condition(booster_id))
             conditions.append(
                 Order.boss_contact.ilike(f"%{escape_like(boss_contact.strip())}%")
             )
@@ -533,6 +535,10 @@ class OrderClaimsMixin:
             .limit(page_size)
         )
         claim_rows = result.all()
+        order_ids = [order.id for _claim, order in claim_rows]
+        visible_order_ids = set((await self._db.scalars(select(Order.id).where(
+            Order.id.in_(order_ids), retained_order_condition(booster_id),
+        ))).all()) if order_ids else set()
 
         # 打手「申请取消」弹窗要按可扣款项上限填赔偿金额：冻结赔付+可用余额
         # +保证金。整页一次钱包查询 + 一条流水聚合（与报名名单同口径），
@@ -562,6 +568,9 @@ class OrderClaimsMixin:
                 ),
                 order=order,
             )
+            can_view_sensitive = order.id in visible_order_ids
+            if not can_view_sensitive:
+                item["delivery_attachments"] = None
             item["order"] = {
                 "id": order.id,
                 "title": order.title,
@@ -578,7 +587,7 @@ class OrderClaimsMixin:
                 "price": order.price,
                 "price_min": order.price_min,
                 "price_max": order.price_max,
-                "attachments": order.attachments,
+                "attachments": order.attachments if can_view_sensitive else None,
                 "status": self._enum_value(order.status),
                 "claim_status": self._enum_value(order.claim_status),
                 "claimed_count": order.claimed_count,
@@ -586,7 +595,7 @@ class OrderClaimsMixin:
                 "deadline": order.deadline,
                 "created_at": order.created_at,
                 # 我的报名必然已接单：老板联系方式对本人可见
-                "boss_contact": order.boss_contact,
+                "boss_contact": order.boss_contact if can_view_sensitive else None,
                 "compensation_amount": order.compensation_amount,
                 "payout_delay_days": order.payout_delay_days,
                 "payout_delay_hours": order.payout_delay_hours,

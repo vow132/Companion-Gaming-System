@@ -23,7 +23,9 @@ from app.models.chat import (
     MessageDeletion,
     MessageType,
 )
-from app.models.order import ClaimStatus, Order, OrderClaim, OrderStatus
+from app.models.order import ClaimStatus, Order, OrderClaim, OrderStatus, ClaimLifecycleStatus
+from app.models.publisher_blacklist import PublisherBlacklist
+from app.services.order_access import retained_claim_access, has_retained_order_access, conversation_claim_access
 from app.models.user import User, UserRole
 from app.services.site_setting_service import get_order_title_replacements
 from app.services.url_signing import key_from_url, _sign_keys
@@ -81,6 +83,8 @@ class ChatService:
         order: Order | None = None
         counterpart_user_id: int | None = None
 
+        await self._assert_pair_contact_allowed(current_user, target_user_id, private=order_id is None)
+
         if order_id is not None:
             order = await self._get_order_for_conversation(order_id)
             conversation_type = ConversationType.ORDER
@@ -89,6 +93,8 @@ class ChatService:
                 user_id=current_user_id,
                 target_user_id=target_user_id,
             )
+            if counterpart_user_id is not None and await self._cancelled_claim_without_case(order.id, counterpart_user_id):
+                raise HTTPException(403, "当前账号无权访问该订单会话")
 
             # 已有会话优先：订单进行期聊起来的会话必须能随时打开，包含订单
             # 完结后的售后回看，以及对 can_accept=false 账号的历史售后。
@@ -382,8 +388,9 @@ class ChatService:
     ) -> tuple[list[Conversation], int]:
         """获取当前用户的会话列表。"""
         count_result = await self._db.execute(
-            select(func.count(ConversationParticipant.id)).where(
-                ConversationParticipant.user_id == current_user.id
+            select(func.count(ConversationParticipant.id)).join(Conversation).where(
+                ConversationParticipant.user_id == current_user.id,
+                conversation_claim_access(current_user.id),
             )
         )
         total = int(count_result.scalar() or 0)
@@ -398,7 +405,7 @@ class ChatService:
                 .joinedload(ConversationParticipant.user),
             )
             .join(Conversation, Conversation.id == ConversationParticipant.conversation_id)
-            .where(ConversationParticipant.user_id == current_user.id)
+            .where(ConversationParticipant.user_id == current_user.id, conversation_claim_access(current_user.id))
             .order_by(
                 # MySQL 不支持 NULLS LAST 语法；DESC 排序下 NULL 天然靠后，语义一致
                 ConversationParticipant.is_pinned.desc(),
@@ -927,10 +934,10 @@ class ChatService:
         ids: set[int] = set()
         if order.user_id is not None:
             ids.add(int(order.user_id))
-        if order.booster_id is not None:
+        if order.booster_id is not None and await has_retained_order_access(self._db, order.id, order.booster_id):
             ids.add(int(order.booster_id))
         claim_result = await self._db.execute(
-            select(OrderClaim.booster_id).where(OrderClaim.order_id == order.id)
+            select(OrderClaim.booster_id).where(OrderClaim.order_id == order.id, retained_claim_access())
         )
         for bid in claim_result.scalars().all():
             if bid is not None:
@@ -1186,7 +1193,60 @@ class ChatService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="无权访问该会话",
             )
+        conversation = await self._get_conversation_or_404(conversation_id)
+        user = await self._db.get(User, user_id)
+        if user is None:
+            raise HTTPException(403, "无权访问该会话")
+        if conversation.order_id is not None and user.role != UserRole.ADMIN:
+            if await self._cancelled_claim_without_case(conversation.order_id, user_id):
+                raise HTTPException(403, "当前账号无权访问该订单会话")
+        if conversation.type == ConversationType.PRIVATE:
+            peers = (await self._db.scalars(select(ConversationParticipant.user_id).where(
+                ConversationParticipant.conversation_id == conversation_id,
+                ConversationParticipant.user_id != user_id,
+            ))).all()
+            for peer_id in peers:
+                await self._assert_pair_contact_allowed(user, peer_id, private=True)
         return participant
+
+    async def _cancelled_claim_without_case(self, order_id: int, user_id: int) -> bool:
+        cancelled = await self._db.scalar(select(OrderClaim.id).where(
+            OrderClaim.order_id == order_id, OrderClaim.booster_id == user_id,
+            OrderClaim.status == ClaimLifecycleStatus.CANCELLED,
+        ).limit(1))
+        return cancelled is not None and not await has_retained_order_access(self._db, order_id, user_id)
+
+    async def _assert_pair_contact_allowed(self, user: User, target_id: int, *, private: bool):
+        if user.role == UserRole.ADMIN:
+            return
+        blocked = await self._db.scalar(select(PublisherBlacklist.id).where(or_(
+            and_(PublisherBlacklist.publisher_id == user.id, PublisherBlacklist.blocked_user_id == target_id),
+            and_(PublisherBlacklist.publisher_id == target_id, PublisherBlacklist.blocked_user_id == user.id),
+        )).limit(1))
+        if blocked is not None:
+            raise HTTPException(403, "当前无法联系该用户")
+        if not private:
+            return
+        target_admin = await self._db.scalar(select(User.id).where(
+            User.id == target_id, User.role == UserRole.ADMIN, User.is_active.is_(True),
+        ))
+        if target_admin is not None:
+            return
+        # Explicit history is required; a guessed user ID or a stale private
+        # conversation is never itself a grant to contact arbitrary accounts.
+        claims_exist = select(OrderClaim.id).where(OrderClaim.order_id == Order.id).correlate(Order).exists()
+        def peer_access(peer_id):
+            retained = select(OrderClaim.id).where(
+                OrderClaim.order_id == Order.id, OrderClaim.booster_id == peer_id, retained_claim_access(),
+            ).correlate(Order).exists()
+            return or_(retained, and_(Order.booster_id == peer_id, ~claims_exist))
+        history = await self._db.scalar(select(Order.id).where(or_(
+            and_(Order.user_id == user.id, peer_access(target_id)),
+            and_(Order.user_id == target_id, peer_access(user.id)),
+        )).limit(1))
+        if history is not None:
+            return
+        raise HTTPException(403, "当前无法联系该用户")
 
     async def _get_message_or_404(self, message_id: int) -> Message:
         result = await self._db.execute(
@@ -1269,6 +1329,8 @@ class ChatService:
                 ),
             )
             .where(Message.conversation_id.in_(conversation_ids))
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(conversation_claim_access(current_user.id))
             # 订单卡片/取消协商等系统消息只作为聊天记录展示，不计未读、
             # 不触发红点和提醒；只有真实用户消息才占用未读数。
             .where(Message.message_type != MessageType.SYSTEM)

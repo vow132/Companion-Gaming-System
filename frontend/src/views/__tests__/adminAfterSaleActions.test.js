@@ -3,6 +3,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
 const adminSource = readFileSync(new URL('../AdminView.vue', import.meta.url), 'utf8')
+const afterSalesPanelSource = readFileSync(new URL('../../components/admin/AdminAfterSalesPanel.vue', import.meta.url), 'utf8')
 const modalSource = readFileSync(new URL('../../components/AfterSaleStatusModal.vue', import.meta.url), 'utf8')
 const storeSource = readFileSync(new URL('../../stores/afterSales.js', import.meta.url), 'utf8')
 
@@ -27,7 +28,7 @@ describe('admin after-sale review actions', () => {
   })
 
   it('exposes three actions on PENDING after-sales', () => {
-    const pendingBlock = slice(adminSource, "v-if=\"item.status === 'PENDING'\"", '已处理')
+    const pendingBlock = slice(afterSalesPanelSource, "v-if=\"item.status === 'PENDING'\"", '已处理')
     expect(pendingBlock).toMatch(/openAfterSaleApproveModal\(item\)/)
     expect(pendingBlock).toMatch(/openAfterSaleRejectModal\(item\)/)
     expect(pendingBlock).toMatch(/openAfterSaleCloseModal\(item\)/)

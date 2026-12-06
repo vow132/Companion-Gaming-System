@@ -171,6 +171,7 @@ async def start_session(
     device = (device_id or "").strip()[:64] or None
 
     session: UserSession | None = None
+    revoked_sids: list[str] = []
     if device:
         # ``FOR UPDATE`` 不仅锁行，更关键的是「当前读」：MySQL 默认
         # REPEATABLE READ，登录接口前面的用户查询已经建立了事务快照，
@@ -192,6 +193,7 @@ async def start_session(
     if session is not None:
         # 同一浏览器重复登录：复用行、换新 sid（旧令牌立即失效），
         # 登录时间刷新为最新，不额外占用设备名额。
+        revoked_sids.append(session.sid)
         await _remove_push_subscriptions(db, [session.sid])
         session.sid = sid
         session.refresh_generation = 0
@@ -215,7 +217,6 @@ async def start_session(
 
     await db.flush()
 
-    revoked_sids: list[str] = []
     if max_devices > 0:
         result = await db.execute(
             select(UserSession)

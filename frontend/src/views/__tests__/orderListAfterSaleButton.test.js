@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
+const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
@@ -7,6 +9,7 @@ const listSource = readFileSync(new URL('../OrderList.vue', import.meta.url), 'u
 const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
 const walletSource = readFileSync(new URL('../WalletView.vue', import.meta.url), 'utf8')
 const adminSource = readFileSync(new URL('../AdminView.vue', import.meta.url), 'utf8')
+const afterSalesPanelSource = readFileSync(new URL('../../components/admin/AdminAfterSalesPanel.vue', import.meta.url), 'utf8')
 const applySource = readFileSync(new URL('../AfterSaleApplyView.vue', import.meta.url), 'utf8')
 const routerSource = readFileSync(new URL('../../router/index.js', import.meta.url), 'utf8')
 
@@ -87,7 +90,7 @@ describe('列表侧只读售后标记（OrderList 我的派单卡片）', () => 
 
   it('keeps a read-only 售后处理中 badge in the card badge row', () => {
     // 老板要能在列表里看出哪单被发起了售后（与打手侧 claims 卡同款 amber tag）
-    const badge = slice(listSource, '<span v-if="order.after_sale_pending"', '</span>')
+    const badge = slice(listCardSource, '<span v-if="order.after_sale_pending"', '</span>')
     expect(badge).toContain('售后处理中')
     expect(badge).toMatch(/tag !bg-warning-soft !text-warning/)
   })
@@ -172,7 +175,7 @@ describe('钱包页售后保留金额（WalletView）', () => {
   it('fetches pending booster after-sales on mount', () => {
     expect(walletSource).toMatch(/import \{ useAfterSalesStore \} from '@\/stores\/afterSales'/)
     const guard = slice(walletSource, 'async function fetchAfterSaleGuard()', '\n}')
-    expect(guard).toMatch(/if \(authStore\.isAdmin\) return/)
+    expect(guard).toMatch(/if \(!authStore\.isBooster\) return/)
     expect(guard).toMatch(/await afterSalesStore\.fetchMyAfterSales\(\{ role: 'booster', status: 'pending' \}\)/)
     // 挂在 onMounted 的并行拉取里，不阻塞钱包首屏
     const mounted = slice(walletSource, 'onMounted(() => {', '\n})')
@@ -185,7 +188,7 @@ describe('钱包页售后保留金额（WalletView）', () => {
     expect(blocked).toMatch(/!authStore\.isAdmin/)
     expect(walletSource).toMatch(/v-if="afterSaleWithdrawBlocked" class="message-warning mt-4">有待处理的售后。如涉及退款，提现后需保留相应金额。/)
     expect(walletSource).toContain(':disabled="withdrawalDisabled"')
-    const disabled = slice(walletSource, 'const withdrawalDisabled = computed(', '\n\n')
+    const disabled = slice(walletSource, 'const withdrawalDisabled = computed(', 'async function submitWithdrawal()')
     expect(disabled).toContain('withdrawQuotaNotice.value.blocked')
     expect(disabled).not.toContain('afterSaleWithdrawBlocked')
   })
@@ -207,8 +210,8 @@ describe('管理后台售后管理 tab（AdminView）', () => {
   it('registers the afterSales tab key, button and lazy fetch', () => {
     const groups = adminModuleGroups(true)
     expect(resolveAdminTab('afterSales', groups)).toBe('afterSales')
-    expect(groups.find(group => group.label === '运营').items)
-      .toContainEqual({ key: 'afterSales', label: '售后管理' })
+    expect(groups.find(group => group.label === '运营').items.flatMap(item => item.children || [item]))
+      .toContainEqual(expect.objectContaining({ key: 'afterSales', label: '售后管理', roles: expect.arrayContaining(['OPERATOR']) }))
     expect(adminSource).toContain('watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })')
     expect(adminSource).toContain("if (tab === 'afterSales') return fetchAfterSales(1)")
   })
@@ -222,7 +225,7 @@ describe('管理后台售后管理 tab（AdminView）', () => {
   })
 
   it('renders the required columns from the store list', () => {
-    const section = slice(adminSource, "v-else-if=\"activeTab === 'afterSales'\"", 'v-else-if="activeTab === \'wallet-adjust\'"')
+    const section = afterSalesPanelSource
     // 订单号/标题、老板、打手、售后金额、状态 tag、申请时间
     expect(section).toMatch(/#\{\{ afterSaleOrderLabel\(item\)\.id \}\} \{\{ afterSaleOrderLabel\(item\)\.title \}\}/)
     expect(section).toMatch(/老板 \{\{ afterSaleBossName\(item\) \}\} · 打手 \{\{ afterSaleBoosterName\(item\) \}\}/)
@@ -242,7 +245,7 @@ describe('管理后台售后管理 tab（AdminView）', () => {
   })
 
   it('offers 通过/驳回 only for PENDING and reviews through the store', () => {
-    const section = slice(adminSource, "v-else-if=\"activeTab === 'afterSales'\"", 'v-else-if="activeTab === \'wallet-adjust\'"')
+    const section = afterSalesPanelSource
     expect(section).toMatch(/v-if="item\.status === 'PENDING'"/)
     expect(section).toMatch(/openAfterSaleApproveModal\(item\)/)
     expect(section).toMatch(/openAfterSaleRejectModal\(item\)/)

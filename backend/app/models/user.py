@@ -96,6 +96,14 @@ class User(Base):
     )
 
     # 会话版本号：签发的每个 access/refresh 令牌都带当前值，校验时与之比对。
+    # ADMIN 的岗位权限单独存储，避免改变老板/打手工作流中的角色语义。
+    admin_role: Mapped[str] = mapped_column(
+        String(20), default="OPERATOR", server_default="OPERATOR", nullable=False
+    )
+    profile_hidden: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+
     # 改密码或管理员重置密码时自增，此前的令牌立即全部作废——只改
     # hashed_password 不会影响已发出的 JWT（refresh 还能无限续期 7 天，
     # 等于旧登录永不过期），必须靠这个版本号才能真正踢下线。

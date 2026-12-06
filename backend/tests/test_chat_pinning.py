@@ -1,8 +1,19 @@
 """Conversation pinning behavior tests."""
 
 from httpx import AsyncClient
+from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
 
 from tests.conftest import auth_header
+
+
+async def establish_order_history(db_session, publisher, booster):
+    order = Order(user_id=publisher["user"]["id"], booster_id=booster["user"]["id"],
+                  game_name="测试游戏", current_rank="一", target_rank="二", price=100,
+                  status=OrderStatus.COMPLETED, claimed_count=1, claim_status=ClaimStatus.FULL)
+    db_session.add(order)
+    await db_session.flush()
+    db_session.add(OrderClaim(order_id=order.id, booster_id=booster["user"]["id"], status=ClaimLifecycleStatus.SETTLED))
+    await db_session.commit()
 
 
 async def test_admin_conversation_is_pinned_for_regular_user(
@@ -29,12 +40,20 @@ async def test_participant_can_pin_and_unpin_conversation(
     client: AsyncClient,
     registered_user: dict,
     booster_user: dict,
+    db_session,
 ) -> None:
+    # Pinning starts from an authorized relationship; a guessed user ID alone
+    # cannot create a private conversation.
+    denied = await client.post("/chat/conversations", headers=auth_header(registered_user),
+                               json={"target_user_id": booster_user["user"]["id"]})
+    assert denied.status_code == 403
+    await establish_order_history(db_session, registered_user, booster_user)
     created = await client.post(
         "/chat/conversations",
         headers=auth_header(registered_user),
         json={"target_user_id": booster_user["user"]["id"]},
     )
+    assert created.status_code == 200, created.text
     conversation_id = created.json()["id"]
 
     pinned = await client.put(
@@ -58,12 +77,15 @@ async def test_non_participant_cannot_pin_conversation(
     registered_user: dict,
     booster_user: dict,
     admin_user: dict,
+    db_session,
 ) -> None:
+    await establish_order_history(db_session, registered_user, booster_user)
     created = await client.post(
         "/chat/conversations",
         headers=auth_header(registered_user),
         json={"target_user_id": booster_user["user"]["id"]},
     )
+    assert created.status_code == 200, created.text
     conversation_id = created.json()["id"]
 
     response = await client.put(

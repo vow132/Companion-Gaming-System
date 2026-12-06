@@ -12,12 +12,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 
 from app.api.deps import DatabaseSession, get_current_admin
 from app.models.database_backup import STATUS_RUNNING, STATUS_SUCCESS, DatabaseBackup
+from app.models.backup_download_grant import BackupDownloadGrant
 from app.models.site_setting import SiteSetting
 from app.models.user import User
 from app.schemas.backup import (
@@ -236,9 +237,10 @@ async def download_backup_run(
     run_id: int,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
+    request: Request,
 ) -> Response:
     record = await _downloadable_record(db, run_id)
-    return await _stream_backup(db, record, current_admin.id)
+    return await _stream_backup(db, record, current_admin.id, request=request, sid=request.state.auth_sid)
 
 
 # 浏览器下载用的一次性短链接：浏览器直接导航到该地址，边下边写磁盘；
@@ -246,33 +248,16 @@ async def download_backup_run(
 # 备份到几 GB 时页面会卡死甚至崩溃。
 _DOWNLOAD_LINK_TTL_SECONDS = 60
 _DOWNLOAD_TOKEN_TYPE = "backup_download"
-_used_download_tokens: dict[str, float] = {}
 
 
-async def _consume_token_once(jti: str) -> bool:
-    """令牌只能用一次：有 Redis 时跨进程判重，否则进程内判重。"""
-    import time
-
-    from app.core import redis_client
-
-    client = redis_client.get_redis()
-    if client is not None:
-        return bool(
-            await client.set(
-                redis_client.key("backup_dl", jti),
-                "1",
-                nx=True,
-                ex=_DOWNLOAD_LINK_TTL_SECONDS * 2,
-            )
-        )
-    now = time.monotonic()
-    for key, expires in list(_used_download_tokens.items()):
-        if expires <= now:
-            _used_download_tokens.pop(key, None)
-    if jti in _used_download_tokens:
-        return False
-    _used_download_tokens[jti] = now + _DOWNLOAD_LINK_TTL_SECONDS * 2
-    return True
+async def _consume_token_once(db, jti: str) -> bool:
+    """原子消费持久记录，多worker与进程重启都不能重放。"""
+    now = _utc_now_naive()
+    result = await db.execute(update(BackupDownloadGrant).where(
+        BackupDownloadGrant.jti == jti, BackupDownloadGrant.consumed_at.is_(None),
+        BackupDownloadGrant.expires_at > now,
+    ).values(consumed_at=now))
+    return result.rowcount == 1
 
 
 @router.post(
@@ -284,6 +269,8 @@ async def create_backup_download_link(
     run_id: int,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
+    request: Request,
+    response: Response,
 ) -> BackupDownloadLinkResponse:
     import uuid
     from datetime import timedelta
@@ -294,19 +281,31 @@ async def create_backup_download_link(
 
     record = await _downloadable_record(db, run_id)
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=_DOWNLOAD_LINK_TTL_SECONDS)
+    jti = uuid.uuid4().hex
+    await db.execute(delete(BackupDownloadGrant).where(BackupDownloadGrant.expires_at < _utc_now_naive() - timedelta(days=1)))
+    db.add(BackupDownloadGrant(jti=jti, expires_at=expires_at.replace(tzinfo=None)))
+    await db.flush()
     token = jwt.encode(
         {
             "type": _DOWNLOAD_TOKEN_TYPE,
             "run_id": record.id,
             "sub": str(current_admin.id),
-            "jti": uuid.uuid4().hex,
+            "sid": request.state.auth_sid,
+            "token_version": current_admin.token_version,
+            "jti": jti,
             "exp": expires_at,
         },
         settings.SECRET_KEY,
         algorithm=settings.ALGORITHM,
     )
+    path = f"{settings.API_V1_PREFIX}/admin/backup/download"
+    response.set_cookie("backup_download", token, max_age=_DOWNLOAD_LINK_TTL_SECONDS,
+                        httponly=True,
+                        secure=request.url.scheme == "https" or request.url.hostname not in ("localhost", "127.0.0.1", "::1", "test"),
+                        samesite="strict", path=path)
+    response.headers["Cache-Control"] = "no-store"
     return BackupDownloadLinkResponse(
-        url=f"{settings.API_V1_PREFIX}/admin/backup/download?token={token}",
+        url=path,
         expires_at=expires_at,
     )
 
@@ -317,7 +316,8 @@ async def create_backup_download_link(
 )
 async def download_backup_by_link(
     db: DatabaseSession,
-    token: str = Query(..., max_length=2048),
+    request: Request,
+    token: str | None = Cookie(None, alias="backup_download", max_length=2048),
 ) -> Response:
     import jwt
 
@@ -327,20 +327,41 @@ async def download_backup_by_link(
     invalid = HTTPException(
         status_code=status.HTTP_403_FORBIDDEN, detail="下载链接无效或已过期，请重新点击下载"
     )
+    if not token:
+        raise invalid
     try:
         claims = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
     except jwt.PyJWTError as exc:
         raise invalid from exc
     if claims.get("type") != _DOWNLOAD_TOKEN_TYPE or not claims.get("jti"):
         raise invalid
-    admin = await db.get(User, int(claims.get("sub") or 0))
+    try:
+        admin_id = int(claims.get("sub") or 0)
+        run_id = int(claims.get("run_id") or 0)
+    except (TypeError, ValueError) as exc:
+        raise invalid from exc
+    admin = await db.get(User, admin_id)
     # 签发后管理员被停用/降级，链接立即失效
     if admin is None or not admin.is_active or admin.role != UserRole.ADMIN:
         raise invalid
-    if not await _consume_token_once(str(claims["jti"])):
+    from app.models.user_session import UserSession
+    from app.services.admin_security import ensure_super_admin, require_reauth
+    ensure_super_admin(admin)
+    if claims.get("token_version") != admin.token_version:
         raise invalid
-    record = await _downloadable_record(db, int(claims.get("run_id") or 0))
-    return await _stream_backup(db, record, admin.id)
+    session = await db.scalar(select(UserSession).where(
+        UserSession.user_id == admin.id, UserSession.sid == claims.get("sid"),
+        UserSession.revoked_at.is_(None), UserSession.expires_at > _utc_now_naive(),
+    ))
+    if session is None:
+        raise invalid
+    await require_reauth(admin, session.sid)
+    if not await _consume_token_once(db, str(claims["jti"])):
+        raise invalid
+    record = await _downloadable_record(db, run_id)
+    result = await _stream_backup(db, record, admin.id, request=request, sid=session.sid)
+    result.delete_cookie("backup_download", path=f"{settings.API_V1_PREFIX}/admin/backup/download")
+    return result
 
 
 async def _downloadable_record(db, run_id: int) -> DatabaseBackup:
@@ -358,7 +379,7 @@ async def _downloadable_record(db, run_id: int) -> DatabaseBackup:
     return record
 
 
-async def _stream_backup(db, record: DatabaseBackup, admin_id: int) -> Response:
+async def _stream_backup(db, record: DatabaseBackup, admin_id: int, *, request: Request | None = None, sid: str | None = None) -> Response:
     cos_config = await storage_service.get_backup_config(db, record)
     if cos_config is None:
         raise HTTPException(
@@ -378,7 +399,12 @@ async def _stream_backup(db, record: DatabaseBackup, admin_id: int) -> Response:
     size_bytes = content_length if content_length is not None else record.size_bytes
 
     from app.models.admin_audit import AdminAuditLog
+    from app.core.client_ip import client_ip_from_request
     db.add(AdminAuditLog(actor_id=admin_id, method="GET", path="/admin/backup/download",
+                         ip_address=client_ip_from_request(request)[:64] if request is not None else None,
+                         session_id=sid,
+                         target_ids={"run_id": record.id},
+                         changes=[{"object_key": record.object_key, "size_bytes": size_bytes}],
                          reason=f"下载数据库备份 #{record.id}"))
     # 敏感数据导出审计：只记追踪标识，不记备份内容或任何密钥。
     logger.info(

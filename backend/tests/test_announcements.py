@@ -13,8 +13,10 @@ def test_announcement_sanitizer_preserves_rich_html_and_blocks_executable_conten
           :root { --announcement-accent: #2563eb; }
           .hero, .hero strong {
             display: flex;
-            background: linear-gradient(135deg, #111, #333);
+            background-color: #111;
             color: white;
+            position: fixed;
+            z-index: 999999;
           }
           body { display: none; }
           @media (max-width: 640px) { .hero { padding: 8px; } }
@@ -31,7 +33,13 @@ def test_announcement_sanitizer_preserves_rich_html_and_blocks_executable_conten
     assert '<div id="hero" class="hero card"' in safe
     assert 'style="padding: 24px; border-radius: 16px"' in safe
     assert ".announcement-content .hero" in safe
-    assert ".announcement-content {--announcement-accent: #2563eb}" in safe
+    assert "background-color: #111" in safe
+    assert "color: white" in safe
+    # Dynamic CSS capabilities and overlays are outside the static formatting
+    # allowlist; direct colors, spacing, scoped layout and media queries remain.
+    assert "--announcement-accent" not in safe
+    assert "position" not in safe
+    assert "z-index" not in safe
     assert "@media (max-width: 640px)" in safe
     assert "body {" not in safe
     assert "<script" not in safe
@@ -40,15 +48,21 @@ def test_announcement_sanitizer_preserves_rich_html_and_blocks_executable_conten
     assert "javascript:" not in safe
 
 
-def test_announcement_sanitizer_allows_safe_css_image_urls_only():
+def test_announcement_sanitizer_blocks_css_image_urls_without_losing_safe_formatting():
     safe = sanitize_announcement_html(
         '<div style="background-image: url(https://example.com/bg.png); color: white">安全</div>'
         '<div style="background-image: url(javascript:alert(1)); color: red">危险</div>'
+        '<img src="https://example.com/banner.png" alt="公告配图">'
     )
 
-    assert "https://example.com/bg.png" in safe
+    # Even HTTPS CSS URLs are an unreviewed external request capability. Images
+    # in the HTML remain explicit content and retain the existing safe URL rule.
+    assert "https://example.com/bg.png" not in safe
     assert "javascript:" not in safe
-    assert "background-image" not in safe.split("</div>")[1]
+    assert "background-image" not in safe
+    assert "url(" not in safe
+    assert 'style="color: white"' in safe and 'style="color: red"' in safe
+    assert '<img src="https://example.com/banner.png" alt="公告配图">' in safe
 
 
 async def test_admin_can_create_safe_announcement_and_user_sees_it(

@@ -3,10 +3,9 @@
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
 
-from app.api.chat_utils import send_order_system_message
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
 from app.api.notification_utils import notify_user
 from app.models.booster_service import BoosterService
@@ -22,10 +21,10 @@ from app.schemas.booster_service import (
 )
 from app.schemas.order import OrderResponse
 from app.schemas.user import MessageResponse
-from app.services.chat_service import get_chat_service
 from app.services.checkout_service import reserve_checkout
 from app.services.order_service import get_order_service
 from app.services.profile_visibility import profile_access_condition, public_profile_condition
+from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/services", tags=["services"])
 
@@ -107,6 +106,18 @@ def _build_service_list_response(
     )
 
 
+@router.post("/upload-cover", summary="上传个人服务封面")
+async def upload_service_cover(current_user: CurrentUser, db: DatabaseSession, image: UploadFile = File(...)):
+    from app.api.rate_limit import enforce_user_limit
+    from app.services.file_service import save_image_bytes, validate_image_upload
+    from app.services.url_signing import sign_urls_in_payload
+    _ensure_booster_user(current_user)
+    await enforce_user_limit(current_user.id, "service_cover", 10, 60, code="upload_rate_limited")
+    data, suffix, content_type = await validate_image_upload(image)
+    url = await save_image_bytes(data, suffix, "products", db, content_type=content_type)
+    return await sign_urls_in_payload(db, {"url": url}, current_user)
+
+
 @router.post("/create", response_model=BoosterServiceResponse, status_code=status.HTTP_201_CREATED)
 async def create_service(
     payload: BoosterServiceCreate,
@@ -126,7 +137,7 @@ async def create_service(
     db.add(service)
     await db.flush()
     await db.refresh(service)
-    return BoosterServiceResponse.model_validate(service)
+    return await sign_urls_in_payload(db, BoosterServiceResponse.model_validate(service), current_user)
 
 
 @router.get("/", response_model=BoosterServiceListResponse)
@@ -139,7 +150,7 @@ async def list_services(
     page: Annotated[int, Query(ge=1, description="页码")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="每页数量")] = 20,
 ) -> BoosterServiceListResponse:
-    filters = [BoosterService.is_available.is_(True), BoosterService.booster_id.in_(
+    filters = [BoosterService.is_available.is_(True), BoosterService.moderation_hidden.is_(False), BoosterService.booster_id.in_(
         select(User.id).where(public_profile_condition())
     )]
     if game_id is not None:
@@ -165,7 +176,7 @@ async def list_services(
             )
         ).scalars().all()
     )
-    return _build_service_list_response(services, total, page, page_size)
+    return await sign_urls_in_payload(db, _build_service_list_response(services, total, page, page_size))
 
 
 @router.get("/my", response_model=BoosterServiceListResponse)
@@ -191,7 +202,7 @@ async def list_my_services(
             )
         ).scalars().all()
     )
-    return _build_service_list_response(services, total, page, page_size)
+    return await sign_urls_in_payload(db, _build_service_list_response(services, total, page, page_size), current_user)
 
 
 @router.post("/{service_id}/order", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
@@ -203,7 +214,7 @@ async def order_from_service(
 ) -> OrderResponse:
     intent, existing = await reserve_checkout(db, current_user.id, "service", service_id, payload)
     if existing is not None:
-        return OrderResponse.model_validate(existing)
+        return await sign_urls_in_payload(db, OrderResponse.model_validate(existing), current_user)
     service = await _get_service_or_404(db, service_id)
     if not service.is_available:
         raise HTTPException(
@@ -222,28 +233,10 @@ async def order_from_service(
         intent.order_id = order.id
     await notify_user(
         db, user_id=service.booster_id, type=NotificationType.ORDER_ACCEPTED,
-        title="服务卡收到新订单", content=order.title, link=f"/orders/{order.id}", ref_id=order.id,
-    )
-    chat_service = get_chat_service(db)
-    await chat_service.create_or_get_conversation(
-        current_user=current_user,
-        target_user_id=service.booster_id,
-        order_id=order.id,
-    )
-    await send_order_system_message(
-        db=db,
-        order_id=order.id,
-        content="用户已从服务卡片发起订单",
-        meta_json={
-            "event": "service_order_created",
-            "order_id": order.id,
-            "service_id": service.id,
-            "user_id": current_user.id,
-            "booster_id": service.booster_id,
-        },
+        title="服务卡订单待确认", content=f"{order.title}，请在30分钟内确认接单，逾期自动退款", link=f"/orders/{order.id}", ref_id=order.id,
     )
 
-    return OrderResponse.model_validate(order)
+    return await sign_urls_in_payload(db, OrderResponse.model_validate(order), current_user)
 
 
 @router.get("/{service_id}", response_model=BoosterServiceResponse)
@@ -262,12 +255,12 @@ async def get_service(
     ))
     if owner_visible is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="服务不存在")
-    if not service.is_available and not can_view_unavailable:
+    if (not service.is_available or service.moderation_hidden) and not can_view_unavailable:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="服务不存在",
         )
-    return BoosterServiceResponse.model_validate(service)
+    return await sign_urls_in_payload(db, BoosterServiceResponse.model_validate(service), current_user)
 
 
 @router.put("/{service_id}", response_model=BoosterServiceResponse)
@@ -300,7 +293,7 @@ async def update_service(
 
     await db.flush()
     await db.refresh(service)
-    return BoosterServiceResponse.model_validate(service)
+    return await sign_urls_in_payload(db, BoosterServiceResponse.model_validate(service), current_user)
 
 
 @router.delete("/{service_id}", response_model=MessageResponse)

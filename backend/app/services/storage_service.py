@@ -201,10 +201,20 @@ def _clean_cdn_domain(value: Any) -> str | None:
     raw = _clean(value)
     if not raw:
         return None
-    if "://" in raw:
-        raw = raw.split("://", 1)[1]
-    raw = raw.split("/", 1)[0].strip()
-    return raw or None
+    from urllib.parse import urlsplit
+    import re
+    if "\\" in raw or any(ord(char) < 33 for char in raw):
+        return None
+    try:
+        parsed = urlsplit(raw if "://" in raw else "https://" + raw)
+        host = parsed.hostname
+        if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+            return None
+        if not host or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host):
+            return None
+        return host
+    except ValueError:
+        return None
 
 
 async def _build_storage_config(db) -> StorageConfig:

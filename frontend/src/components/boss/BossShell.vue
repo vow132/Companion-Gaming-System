@@ -9,6 +9,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import BxIcon from '@/components/boss/BxIcon.vue'
+import { safeHtml } from '@/utils/safeHtml'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
@@ -29,6 +30,7 @@ const siteStore = useSiteStore()
 
 const scrolled = ref(false)
 const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
+const siteFooterHtml = computed(() => (siteStore.settings.footer_html || '').trim())
 const isDark = computed(() => settingsStore.resolvedTheme === 'dark')
 const unread = computed(() => Number(chatStore.unreadTotal || 0))
 const user = computed(() => authStore.user)
@@ -49,6 +51,7 @@ const tabs = computed(() => [
 ])
 const desktopNav = computed(() => [
   ...tabs.value.slice(0, 3),
+  tabs.value[3],
   { key: 'rank', label: '排行榜', to: { name: 'boss-rank' }, match: ['boss-rank'] },
 ])
 const isActive = (item) => item.match.includes(route.name)
@@ -94,7 +97,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
         >
           <img v-if="siteStore.settings.site_logo_url" :src="siteStore.settings.site_logo_url" class="h-8 w-8 rounded-full object-cover" alt="" />
           <span v-else class="bx-logo" aria-hidden="true" />
-          <span class="bx-display text-[22px] leading-none">{{ siteName }}</span>
+          <span class="bx-display max-w-[42vw] truncate text-[22px] leading-none md:max-w-none">{{ siteName }}</span>
         </router-link>
 
         <nav class="ml-8 hidden items-center gap-1 md:flex" aria-label="主导航">
@@ -104,7 +107,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
             :to="item.to"
             class="bx-navlink"
             :class="{ 'bx-navlink--active': isActive(item) }"
-          >{{ item.label }}</router-link>
+          ><span>{{ item.label }}</span><span v-if="item.badge" class="ml-1 bx-tag bx-tag-quiet">{{ item.badge > 99 ? '99+' : item.badge }}</span></router-link>
         </nav>
 
         <div class="ml-auto flex items-center gap-1">
@@ -132,7 +135,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
       <slot />
     </main>
 
-    <footer class="mt-24 hidden border-t bx-hairline md:block">
+    <footer class="mt-12 border-t bx-hairline md:mt-24">
       <div class="bx-container flex items-end justify-between py-10">
         <div>
           <p class="bx-display text-3xl">{{ siteName }}</p>
@@ -140,6 +143,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
         </div>
         <p class="text-xs bx-faint">© {{ new Date().getFullYear() }} {{ siteName }}</p>
       </div>
+      <div v-if="siteFooterHtml" class="bx-container pb-6 text-center text-xs bx-faint" v-html="safeHtml(siteFooterHtml)" />
     </footer>
 
     <nav v-if="!hideTabbar" class="bx-tabbar md:hidden" aria-label="底部导航">

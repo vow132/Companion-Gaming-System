@@ -32,6 +32,7 @@ import time
 import uuid
 
 import anyio
+from fastapi import HTTPException
 from captcha.image import ImageCaptcha
 
 from app.core import redis_client
@@ -39,6 +40,8 @@ from app.core import redis_client
 # 去掉易混淆字符 0o1il
 _CHARSET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
 _TTL_SECONDS = 5 * 60
+MAX_MEMORY_CAPTCHAS = 5000
+MAX_MEMORY_RATE_KEYS = 20_000
 _SCENES = ("register", "accept")
 
 # captcha_id -> (code, expire_at)
@@ -129,6 +132,8 @@ def create(
     """
     scene = _normalize_scene(scene)
     _purge_expired()
+    if len(_store) >= MAX_MEMORY_CAPTCHAS:
+        raise HTTPException(503, "验证码服务繁忙，请稍后再试")
     code = "".join(secrets.choice(_CHARSET) for _ in range(4))
     captcha_id = uuid.uuid4().hex
     binding: tuple[str, int] | None = None
@@ -202,6 +207,9 @@ def check_rate_limit(key: str, limit: int = _RATE_LIMIT) -> bool:
         True 表示允许，False 表示超限。
     """
     now = time.time()
+    _purge_expired(now)
+    if key not in _rate and len(_rate) >= MAX_MEMORY_RATE_KEYS:
+        return False
     window_start, count = _rate.get(key, (0.0, 0))
     if now - window_start >= _RATE_WINDOW:
         _rate[key] = [now, 1]

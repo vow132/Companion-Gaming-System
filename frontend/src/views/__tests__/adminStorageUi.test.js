@@ -55,19 +55,16 @@ describe('admin storage tab wiring', () => {
     expect(adminSource).toContain('resolveAdminTab(route.query.tab, visibleGroups.value)')
   })
 
-  it('lists 对象存储 between 站点管理 and 支付设置 for administrators', () => {
-    const items = adminModuleGroups(true).find(group => group.label === '系统').items
-    const index = items.findIndex(item => item.key === 'storage')
-    expect(index).toBeGreaterThan(0)
-    expect(items.slice(index - 1, index + 2).map(item => item.label))
-      .toEqual(['站点管理', '对象存储', '支付设置'])
-    expect(items[index].adminOnly).toBe(true)
+  it('groups storage under system settings and restricts it to super admins', () => {
+    const system = adminModuleGroups('SUPER_ADMIN').flatMap(group => group.items).find(item => item.key === 'site')
+    expect(system.children.map(item => item.key)).toContain('storage')
+    expect(resolveAdminTab('storage', adminModuleGroups('OPERATOR'))).toBe('dashboard')
+    expect(resolveAdminTab('storage', adminModuleGroups('FINANCE'))).toBe('dashboard')
   })
 
   it('imports and renders AdminStorageSettings like AdminSiteSettings', () => {
-    expect(adminSource).toMatch(
-      /import AdminSiteSettings from '@\/components\/admin\/AdminSiteSettings\.vue'\s*\n\s*import AdminStorageSettings from '@\/components\/admin\/AdminStorageSettings\.vue'/
-    )
+    expect(adminSource).toContain("const AdminStorageSettings = defineAsyncComponent(() => import('@/components/admin/AdminStorageSettings.vue'))")
+    expect(adminSource).toContain("const AdminSiteSettings = defineAsyncComponent(() => import('@/components/admin/AdminSiteSettings.vue'))")
     expect(adminSource).toMatch(
       /<AdminSiteSettings v-else-if="activeTab === 'site'" \/>\s*\n\s*<AdminStorageSettings v-else-if="activeTab === 'storage'" \/>/
     )

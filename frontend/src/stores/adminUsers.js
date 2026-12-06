@@ -43,9 +43,14 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
   // POST /admin/users/bulk-publish-permission —— { scope:'selected'|'all_non_admin', user_ids?, can_publish }
   async function bulkPublishPermission(payload) { try { const r = await api.post('/admin/users/bulk-publish-permission', payload); return { success: true, data: r.data } } catch (e) { return fail(e) } }
   async function confirmAdjustment(id, amount, reason, type) {
-    const preview = await getUser(id)
+    let preview
+    try { preview = { success: true, data: (await api.get(`/admin/users/${id}/balance`)).data } }
+    catch (e) { preview = fail(e) }
     if (!preview.success) return preview
     const isDeposit = type === 'deposit'
+    if (isDeposit && amount > 0 && preview.data.role !== 'BOOSTER') {
+      return { success: false, error: '只有打手可以转入保证金；老板账号不适用保证金权益' }
+    }
     const label = isDeposit ? '保证金' : '可用余额'
     const before = Number(isDeposit ? preview.data.wallet.deposit_balance : preview.data.wallet.available)
     const projected = (Math.round(before * 100) + Math.round(amount * 100)) / 100

@@ -40,8 +40,10 @@ from app.models.marketing import (
     SCOPE_PRODUCT,
     STATUS_UNUSED,
     STATUS_USED,
+    STATUS_REVOKED,
     CouponTemplate,
     InviteReward,
+    MarketingSetting,
     UserCoupon,
 )
 from app.models.order import Order, OrderStatus
@@ -66,6 +68,8 @@ def _bad(message: str) -> HTTPException:
 
 
 def coupon_display_status(coupon: UserCoupon, now: datetime | None = None) -> str:
+    if coupon.status == STATUS_REVOKED:
+        return STATUS_REVOKED
     if coupon.status == STATUS_USED:
         return "USED"
     if coupon.expires_at <= (now or _now()):
@@ -180,6 +184,94 @@ async def on_user_registered(db: AsyncSession, user: User, invite_code: str | No
             await issue_from_template(db, user.id, template, source="INVITE")
 
 
+async def get_marketing_setting(db: AsyncSession) -> MarketingSetting:
+    from app.db.singleton_rows import get_or_create_singleton
+
+    return await get_or_create_singleton(db, MarketingSetting, {})
+
+
+async def invite_source_risk(db: AsyncSession, publisher: User, policy: MarketingSetting) -> tuple[str | None, bool]:
+    """Compare observed sessions; an IP match is a warning unless configured to block."""
+    from sqlalchemy.orm import aliased
+    from app.models.user_session import UserSession
+
+    inviter = aliased(UserSession)
+    invitee = aliased(UserSession)
+    shared_device = await db.scalar(select(inviter.id).join(invitee, inviter.device_id == invitee.device_id).where(
+        inviter.user_id == publisher.invited_by_id, invitee.user_id == publisher.id,
+        inviter.device_id.is_not(None), inviter.device_id != "",
+    ).limit(1))
+    shared_ip = await db.scalar(select(inviter.id).join(invitee, inviter.ip_address == invitee.ip_address).where(
+        inviter.user_id == publisher.invited_by_id, invitee.user_id == publisher.id,
+        inviter.ip_address.is_not(None), inviter.ip_address != "",
+    ).limit(1))
+    reasons = []
+    if shared_device is not None:
+        reasons.append("邀请双方使用相同设备")
+    if shared_ip is not None:
+        reasons.append("邀请双方使用相同 IP")
+    return ("；".join(reasons) or None,
+            bool((shared_device is not None and policy.block_shared_device) or
+                 (shared_ip is not None and policy.block_shared_ip)))
+
+
+async def invite_reward_reserve(db: AsyncSession, user_id: int) -> Decimal:
+    return _dec(await db.scalar(select(func.sum(InviteReward.recovery_due)).where(InviteReward.inviter_id == user_id)))
+
+
+async def revoke_refunded_invite_reward(db: AsyncSession, order: Order) -> None:
+    """Revoke rebates when the qualifying order falls below the paid threshold.
+
+    Unused coupons become unusable. Used rebates are collected from free funds,
+    with any shortfall reserved against future spending and withdrawals.
+    """
+    reward = await db.scalar(select(InviteReward).where(InviteReward.order_id == order.id).with_for_update())
+    if reward is None or reward.revoked_at is not None:
+        return
+    paid = _dec(await db.scalar(select(func.sum(-WalletTransaction.amount)).where(
+        WalletTransaction.order_id == order.id,
+        WalletTransaction.type.in_((WalletTransactionType.ESCROW_HOLD, WalletTransactionType.ESCROW_RELEASE,
+                                   WalletTransactionType.AFTERSALE_REFUND)),
+    )))
+    if paid >= _dec(reward.min_paid_snapshot):
+        return
+    coupons = list((await db.scalars(select(UserCoupon).where(UserCoupon.id.in_(reward.coupon_ids or [])).with_for_update())).all())
+    debt = _ZERO
+    for coupon in coupons:
+        if coupon.status == STATUS_USED and coupon.order_id:
+            used_order = await db.get(Order, coupon.order_id)
+            if used_order:
+                subsidy, reclaimed, _gross, _released = await _subsidy_ledger(db, used_order.id)
+                from app.models.platform_income import PlatformIncome
+                refunded_subsidy = _dec(await db.scalar(select(func.sum(PlatformIncome.amount)).where(
+                    PlatformIncome.order_id == used_order.id, PlatformIncome.source == "AFTERSALE_SUBSIDY_RECOVERY",
+                )))
+                debt += max(_ZERO, subsidy - reclaimed - refunded_subsidy)
+        elif coupon.status == STATUS_UNUSED:
+            coupon.status = STATUS_REVOKED
+    if debt > _ZERO:
+        from app.services.after_sale_service import pending_refund_reserve
+        from app.services.wallet_service import get_wallet_service
+
+        wallets = get_wallet_service(db)
+        wallet = await wallets.get_or_create_wallet(reward.inviter_id)
+        wallet = await wallets._lock_wallet(wallet.id)
+        protected = await pending_refund_reserve(db, reward.inviter_id) + await invite_reward_reserve(db, reward.inviter_id)
+        collected = min(debt, max(_ZERO, _dec(wallet.available_balance) - protected))
+        if collected > _ZERO:
+            await wallets._apply(wallet, tx_type=WalletTransactionType.ADMIN_ADJUST, amount=-collected,
+                                 available_delta=-collected, order_id=order.id,
+                                 remark=f"邀请奖励失效，追回已使用返利 ¥{collected}")
+            from app.models.platform_income import PlatformIncome
+            db.add(PlatformIncome(order_id=order.id, booster_id=None,
+                                  source="INVITE_REWARD_RECOVERY", amount=collected))
+        reward.recovery_due = debt - collected
+        reward.recovery_collected = collected
+    reward.revoked_at = _now()
+    reward.risk_reason = "邀请首单退款后不满足最低实付门槛，返利已撤销"
+    await db.flush()
+
+
 async def on_order_completed(db: AsyncSession, order: Order) -> None:
     """被邀请人第一张完成的订单 → 给邀请人发返利券（每个被邀请人只返一次）。"""
     if _dec(order.price) * max(order.max_claims or 1, 1) <= _dec(order.coupon_discount):
@@ -191,27 +283,37 @@ async def on_order_completed(db: AsyncSession, order: Order) -> None:
         WalletTransaction.order_id == order.id,
         WalletTransaction.type.in_((WalletTransactionType.ESCROW_HOLD, WalletTransactionType.ESCROW_RELEASE)),
     ))
-    if _dec(paid_by_publisher) <= _ZERO:
+    policy = await get_marketing_setting(db)
+    if _dec(paid_by_publisher) < _dec(policy.invite_min_paid):
         return
     exists = (
         await db.execute(select(InviteReward.id).where(InviteReward.invitee_id == publisher.id))
     ).scalar_one_or_none()
     if exists is not None:
         return
+    risk_reason, blocked = await invite_source_risk(db, publisher, policy)
     templates = await _active_templates(db, AUTO_INVITE_INVITER)
     try:
         async with db.begin_nested():
-            reward = InviteReward(inviter_id=publisher.invited_by_id, invitee_id=publisher.id, order_id=order.id)
+            reward = InviteReward(inviter_id=publisher.invited_by_id, invitee_id=publisher.id, order_id=order.id,
+                                  risk_reason=risk_reason, revoked_at=_now() if blocked else None,
+                                  min_paid_snapshot=policy.invite_min_paid)
             db.add(reward)
             await db.flush()
     except IntegrityError:
         return  # 并发完成的另一单已经返过
     issued = 0
+    coupon_ids = []
+    if blocked:
+        return
     for template in templates:
         # 返利不受「每人限领」约束：邀请多少人就返多少次
-        if await issue_from_template(db, publisher.invited_by_id, template, source="INVITE", enforce_limits=False):
+        coupon = await issue_from_template(db, publisher.invited_by_id, template, source="INVITE", enforce_limits=False)
+        if coupon:
             issued += 1
+            coupon_ids.append(coupon.id)
     reward.coupons_issued = issued
+    reward.coupon_ids = coupon_ids
     await db.flush()
 
 
@@ -234,7 +336,7 @@ async def _has_prior_orders(db: AsyncSession, user_id: int) -> bool:
 def _eligibility(coupon: UserCoupon, *, scope: str, total: Decimal, has_prior: bool, now: datetime) -> str | None:
     """不能用时返回原因，能用返回 None。"""
     if coupon.status != STATUS_UNUSED:
-        return "已使用"
+        return "返利已撤销" if coupon.status == STATUS_REVOKED else "已使用"
     if coupon.expires_at <= now:
         return "已过期"
     if coupon.scope not in (SCOPE_ALL, scope):
@@ -370,7 +472,36 @@ async def reclaim_subsidy(db: AsyncSession, order: Order, *, release: Decimal) -
         order_id=order.id,
         remark=f"订单 #{order.id} 退款，收回优惠券补贴",
     )
+    await settle_recovered_rebate(db, order, share)
+
     return share
+
+
+async def settle_recovered_rebate(db: AsyncSession, order: Order, share: Decimal) -> None:
+    from app.services.wallet_service import get_wallet_service
+    wallet_service = get_wallet_service(db)
+    wallet = await wallet_service.get_or_create_wallet(order.user_id)
+    # A rebate may already have been clawed back from its inviter. Returning
+    # that same unused subsidy from escrow settles the debt, not a second charge.
+    if order.coupon_id:
+        rewards = list((await db.scalars(select(InviteReward).where(
+            InviteReward.inviter_id == order.user_id, InviteReward.revoked_at.is_not(None),
+            func.json_contains(InviteReward.coupon_ids, str(order.coupon_id)),
+        ).limit(1).with_for_update())).all())
+        for reward in rewards:
+            if order.coupon_id not in (reward.coupon_ids or []):
+                continue
+            waived = min(share, _dec(reward.recovery_due))
+            reward.recovery_due -= waived
+            returned = min(share - waived, _dec(reward.recovery_collected))
+            if returned > _ZERO:
+                await wallet_service.credit(wallet, amount=returned, tx_type=WalletTransactionType.ADMIN_ADJUST,
+                                            remark=f"未使用返利补贴已退回，撤销重复追回 ¥{returned}")
+                reward.recovery_collected -= returned
+                from app.models.platform_income import PlatformIncome
+                db.add(PlatformIncome(order_id=order.id, booster_id=None,
+                                      source="INVITE_REWARD_RECOVERY_REVERSAL", amount=-returned))
+            break
 
 
 async def restore_coupon_if_unserved(db: AsyncSession, order: Order, *, held_after: Decimal) -> bool:
@@ -386,6 +517,7 @@ async def restore_coupon_if_unserved(db: AsyncSession, order: Order, *, held_aft
             select(func.count(WalletTransaction.id)).where(
                 WalletTransaction.order_id == order.id,
                 WalletTransaction.type.in_((
+                    WalletTransactionType.ORDER_INCOME,
                     WalletTransactionType.ORDER_PAYMENT,
                     WalletTransactionType.SERVICE_FEE_SETTLE,
                 )),
@@ -405,11 +537,15 @@ async def restore_coupon_if_unserved(db: AsyncSession, order: Order, *, held_aft
         return False
     # Compare-and-set preserves idempotency and cannot reset a coupon already
     # reused on another order. Legacy orders without subsidy rows remain valid.
+    revoked_reward = await db.scalar(select(InviteReward.id).where(
+        InviteReward.inviter_id == order.user_id, InviteReward.revoked_at.is_not(None),
+        func.json_contains(InviteReward.coupon_ids, str(order.coupon_id)),
+    ).limit(1))
     result = await db.execute(update(UserCoupon).where(
         UserCoupon.id == order.coupon_id,
         UserCoupon.status == STATUS_USED,
         UserCoupon.order_id == order.id,
-    ).values(status=STATUS_UNUSED, order_id=None, used_at=None))
+    ).values(status=STATUS_REVOKED if revoked_reward is not None else STATUS_UNUSED, order_id=None, used_at=None))
     await db.flush()
     return bool(result.rowcount)
 
@@ -437,6 +573,42 @@ async def template_stats(db: AsyncSession) -> dict[int, dict]:
 async def invite_summary(db: AsyncSession, user: User) -> dict:
     invited = (await db.execute(select(func.count(User.id)).where(User.invited_by_id == user.id))).scalar() or 0
     rewarded = (
-        await db.execute(select(func.count(InviteReward.id)).where(InviteReward.inviter_id == user.id))
+        await db.execute(select(func.count(InviteReward.id)).where(
+            InviteReward.inviter_id == user.id, InviteReward.revoked_at.is_(None), InviteReward.coupons_issued > 0,
+        ))
     ).scalar() or 0
     return {"invited": int(invited), "rewarded": int(rewarded)}
+
+
+async def repay_invite_debt(db: AsyncSession, user: User, amount: Decimal) -> Decimal:
+    from app.services.wallet_service import get_wallet_service
+    from app.services.after_sale_service import pending_refund_reserve
+
+    rewards = list((await db.scalars(select(InviteReward).where(
+        InviteReward.inviter_id == user.id, InviteReward.recovery_due > 0,
+    ).order_by(InviteReward.id).with_for_update())).all())
+    amount = _dec(amount)
+    if amount <= 0 or amount > sum((_dec(r.recovery_due) for r in rewards), _ZERO):
+        raise _bad("偿还金额超过待追回返利")
+    wallets = get_wallet_service(db)
+    wallet = await wallets.get_or_create_wallet(user.id)
+    wallet = await wallets._lock_wallet(wallet.id)
+    reserve = await pending_refund_reserve(db, user.id)
+    if _dec(wallet.available_balance) - amount + _dec(wallet.deposit_balance) < reserve:
+        raise _bad("需优先保留售后退款资金")
+    await wallets._apply(wallet, tx_type=WalletTransactionType.ADMIN_ADJUST, amount=-amount,
+                         available_delta=-amount, remark="偿还已撤销的邀请返利")
+    remaining = amount
+    for reward in rewards:
+        portion = min(remaining, _dec(reward.recovery_due))
+        reward.recovery_due -= portion
+        reward.recovery_collected += portion
+        if portion > _ZERO and reward.order_id:
+            from app.models.platform_income import PlatformIncome
+            db.add(PlatformIncome(order_id=reward.order_id, booster_id=None,
+                                  source="INVITE_REWARD_RECOVERY", amount=portion))
+        remaining -= portion
+        if remaining <= 0:
+            break
+    await db.flush()
+    return amount

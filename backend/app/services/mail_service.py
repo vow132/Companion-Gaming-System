@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import ipaddress
 import smtplib
 import socket
 import ssl
@@ -75,11 +76,16 @@ def _build_message(config: SmtpConfig, to: str, subject: str, text: str, html: s
 
 
 class _SMTP(smtplib.SMTP):
+    def __init__(self, *args, pinned_addresses=None, **kwargs):
+        self._pinned_addresses = pinned_addresses
+        super().__init__(*args, **kwargs)
+
     def _get_socket(self, host, port, timeout):
         allowed = settings.SMTP_INTERNAL_RELAY
-        if allowed and f"{host}:{port}" == allowed:
+        if self._pinned_addresses is None and allowed and f"{host}:{port}" == allowed:
             return super()._get_socket(host, port, timeout)
-        for family, kind, proto, _, addr in public_addresses(host, port):
+        addresses = self._pinned_addresses or public_addresses(host, port)
+        for family, kind, proto, _, addr in addresses:
             sock = socket.socket(family, kind, proto)
             try:
                 sock.settimeout(timeout)
@@ -98,13 +104,23 @@ class _SMTPSSL(_SMTP):
 
 def _send_sync(config: SmtpConfig, message: EmailMessage) -> None:
     context = ssl.create_default_context()
+    addresses = None
+    if config.security == "none" and f"{config.host}:{config.port}" != settings.SMTP_INTERNAL_RELAY:
+        raise MailError("明文 SMTP 仅允许显式配置的内网中继，请启用 SSL 或 STARTTLS")
+    if config.security == "none":
+        try:
+            addresses = socket.getaddrinfo(config.host, config.port, type=socket.SOCK_STREAM)
+            if not addresses or any(not ipaddress.ip_address(addr[4][0]).is_private for addr in addresses):
+                raise MailError("明文 SMTP 中继必须解析到内网地址")
+        except (OSError, ValueError) as exc:
+            raise MailError("无法验证内网 SMTP 中继地址") from exc
     try:
         if config.security == "ssl":
             server: smtplib.SMTP = _SMTPSSL(
                 config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS
             )
         else:
-            server = _SMTP(config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS)
+            server = _SMTP(config.host, config.port, timeout=SMTP_TIMEOUT_SECONDS, pinned_addresses=addresses)
         with server:
             server.ehlo()
             if config.security == "starttls":
@@ -131,7 +147,7 @@ async def send_mail(
     """发送一封邮件；失败抛 :class:`MailError`（不含密码等敏感信息）。"""
     message = _build_message(config, to, subject, text, html)
     await anyio.to_thread.run_sync(_send_sync, config, message)
-    logger.info("Mail sent to=%s subject=%s", _mask(to), subject)
+    logger.info("Mail sent to=%s", _mask(to))
 
 
 def _mask(email: str) -> str:

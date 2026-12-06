@@ -217,6 +217,7 @@ class OrderSettlementMixin:
         payout_amount: Decimal | None = None,
         note: str | None = None,
         deduction: Decimal | None = None,
+        fee_amount: Decimal | None = None,
     ) -> Decimal | None:
         """结算一个打手在某订单上的全部资金流。
 
@@ -226,6 +227,7 @@ class OrderSettlementMixin:
         3) 非管理员发布人：从该单托管冻结里扣出一个整单价格额度——
            打手净额走 ORDER_PAYMENT，服务费差额走 SERVICE_FEE_SETTLE
            （只减冻结、不动可用）并写入 platform_income（幂等）；
+           显式部分打款时不收服务费，未裁定给打手的本金按补贴比例退回；
            托管不足时整笔结算回滚。
 
         Returns:
@@ -300,22 +302,27 @@ class OrderSettlementMixin:
                 )
                 if paid is None:
                     raise HTTPException(409, "订单打款流水已存在，请核对账目")
-            fee = price - payout
+            # An explicit payout is the administrator's final net award. The
+            # unawarded principal belongs to the buyer; it is not a service fee.
+            fee = _to_decimal(fee_amount) if fee_amount is not None else (price - payout if payout_amount is None else _ZERO)
+            if fee < _ZERO or payout + fee > price:
+                raise HTTPException(409, "审核资金拆分超过托管金额")
             if fee > _ZERO:
                 settled = await wallet_service.settle_service_fee(
                     order, booster_id=booster_id, amount=fee, note=note
                 )
                 if settled is None:
                     raise HTTPException(409, "订单服务费流水已存在，请核对账目")
-                if payout_amount is not None:
-                    rate = (fee * 100 / price).quantize(Decimal("0.01"))
-                else:
-                    rate = resolve_service_fee_rate(
-                        tier_rate if tier_rate is not None else order.service_fee_rate
-                    ) * 100
+                rate = (fee * 100 / price).quantize(Decimal("0.01")) if fee_amount is not None else resolve_service_fee_rate(
+                    tier_rate if tier_rate is not None else order.service_fee_rate
+                ) * 100
                 await platform_income_service.record_order_service_fee(
                     self._db, order_id=order.id, booster_id=booster_id,
                     amount=fee, rate=rate,
+                )
+            if price > payout + fee:
+                await self.release_escrow(
+                    order, requested=price - payout - fee, reason="审核部分打款，退回剩余本金"
                 )
 
         return payout
@@ -357,6 +364,7 @@ class OrderSettlementMixin:
         payout_amount: Decimal | None = None,
         note: str | None = None,
         deduction: Decimal | None = None,
+        fee_amount: Decimal | None = None,
     ) -> None:
         """Settle one claim's booster payout and mark the claim SETTLED."""
         await self._settle_booster_funds(
@@ -365,6 +373,7 @@ class OrderSettlementMixin:
             payout_amount=payout_amount,
             note=note,
             deduction=deduction,
+            fee_amount=fee_amount,
         )
         claim.status = ClaimLifecycleStatus.SETTLED
         claim.settled_at = datetime.now(timezone.utc)
@@ -405,6 +414,7 @@ class OrderSettlementMixin:
             payout_amount=payout_amount,
             note=note,
             deduction=deduction,
+            fee_amount=claim.approved_service_fee_amount,
         )
         claim.status = ClaimLifecycleStatus.SETTLED
         claim.settled_at = datetime.now(timezone.utc)
@@ -480,10 +490,12 @@ class OrderSettlementMixin:
         if closed or order.claimed_count >= order.max_claims:
             if not counts.get(ClaimLifecycleStatus.SETTLED, 0):
                 order.status = OrderStatus.CANCELLED
+                order.game_password = None
                 order.cancelled_at = order.cancelled_at or now
                 return True
             order.status = OrderStatus.COMPLETED
             order.completed_at = now
+            order.game_password = None
             # 邀请返利：被邀请人的第一张完成订单给邀请人发券（幂等）
             from app.services import marketing_service
 
@@ -642,6 +654,7 @@ class OrderSettlementMixin:
         claim.delivery_rejection_reason = reason[:500]
         claim.delivery_rejected_at = datetime.now(timezone.utc)
         claim.approved_payout_amount = None
+        claim.approved_service_fee_amount = None
         claim.approved_deduction = None
         claim.approved_note = None
         claim.settlement_mode_snapshot = None
@@ -808,6 +821,10 @@ class OrderSettlementMixin:
                 )
             claim.approved_payout_amount = calculate_order_income(
                 order, payout_amount, fee_rate=tier_rate
+            )
+            claim.approved_service_fee_amount = (
+                max(_ZERO, _to_decimal(order.price) - claim.approved_payout_amount)
+                if payout_amount is None else _ZERO
             )
             claim.approved_deduction = _to_decimal(deduction) if deduction is not None else _ZERO
             claim.approved_note = note.strip() if note and note.strip() else None
@@ -997,16 +1014,19 @@ class OrderSettlementMixin:
                 claim_payout = claim.approved_payout_amount
                 claim_deduction = claim.approved_deduction
                 claim_note = claim.approved_note
+                claim_fee = claim.approved_service_fee_amount
             else:
                 claim_payout = payout_amount
                 claim_deduction = None
                 claim_note = note
+                claim_fee = None
             await self._settle_claim(
                 order,
                 claim,
                 payout_amount=claim_payout,
                 note=claim_note,
                 deduction=claim_deduction,
+                fee_amount=claim_fee,
             )
 
         await self._auto_complete_if_done(order)

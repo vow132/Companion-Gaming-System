@@ -15,6 +15,7 @@ from app.models.user_session import UserSession
 from app.schemas.push import browser_push_endpoint
 
 logger = logging.getLogger(__name__)
+_PUSH_CONCURRENCY = asyncio.Semaphore(16)
 
 
 class _PushSession(Session):
@@ -56,9 +57,12 @@ async def push_user_notification(user_id: int, payload: dict) -> None:
         await db.commit()
         devices = list((await db.scalars(select(PushSubscription.id).where(
             PushSubscription.user_id == user_id, PushSubscription.enabled.is_(True),
-        ))).all())
+            PushSubscription.session_sid.in_(select(UserSession.sid).where(
+                UserSession.user_id == user_id, UserSession.revoked_at.is_(None), UserSession.expires_at > now,
+            )),
+        ).limit(8))).all())
 
-    for device_id in devices:
+    async def send_device(device_id):
         async with async_session_factory() as db:
             row = (await db.execute(
                 select(PushSubscription.endpoint, PushSubscription.p256dh, PushSubscription.auth, PushSubscription.session_sid)
@@ -69,13 +73,14 @@ async def push_user_notification(user_id: int, payload: dict) -> None:
                        UserSession.revoked_at.is_(None), UserSession.expires_at > datetime.now(timezone.utc).replace(tzinfo=None))
             )).first()
         if row is None:
-            continue
+            return
         try:
             # 已排队的锁屏通知可能在退出后才到达；详情只在登录后的消息中心展示。
-            await asyncio.to_thread(
-                _send, row.endpoint, {"p256dh": row.p256dh, "auth": row.auth},
-                {"title": "游戏服务平台", "body": "你有一条新通知，打开消息中心查看。", "link": "/notifications"},
-            )
+            async with _PUSH_CONCURRENCY:
+                await asyncio.to_thread(
+                    _send, row.endpoint, {"p256dh": row.p256dh, "auth": row.auth},
+                    {"title": "游戏服务平台", "body": "你有一条新通知，打开消息中心查看。", "link": "/notifications"},
+                )
         except Exception as exc:
             if getattr(getattr(exc, "response", None), "status_code", None) in (404, 410):
                 async with async_session_factory() as db:
@@ -85,3 +90,5 @@ async def push_user_notification(user_id: int, payload: dict) -> None:
                     await db.commit()
             else:
                 logger.debug("Web Push failed", exc_info=True)
+
+    await asyncio.gather(*(send_device(device_id) for device_id in devices))

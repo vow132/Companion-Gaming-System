@@ -41,6 +41,7 @@ return {1, 0}
 
 _BUCKET_CLEANUP_INTERVAL = 60.0
 _BUCKET_IDLE_SECONDS = 3600.0
+MAX_MEMORY_BUCKETS = 20_000
 
 # key -> 请求时间戳（monotonic 秒），deque 内按时间递增
 _buckets: dict[str, deque[float]] = {}
@@ -62,6 +63,10 @@ def check(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
     now = time.monotonic()
     bucket = _buckets.get(key)
     if bucket is None:
+        _cleanup(now)
+        if len(_buckets) >= MAX_MEMORY_BUCKETS:
+            # Do not evict active buckets: that would reset an attacker's limits.
+            return False, 60
         bucket = deque()
         _buckets[key] = bucket
 

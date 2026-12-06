@@ -90,6 +90,35 @@ from app.services.url_signing import sign_urls_in_payload
 router = APIRouter(prefix="/orders", tags=["订单"])
 logger = logging.getLogger(__name__)
 
+
+class RejectDesignationRequest(BaseModel):
+    reason: str = Field(default="当前无法承接该订单", min_length=2, max_length=255)
+    block_publisher: bool = False
+
+
+@router.get("/my-quota", summary="当前接单配额")
+async def my_accept_quota(current_user: CurrentUser, db: DatabaseSession):
+    if current_user.role != UserRole.BOOSTER:
+        raise HTTPException(403, "只有打手可以查询接单配额")
+    service = get_order_service(db)
+    return {"active_count": await service._active_claim_count(current_user.id),
+            "active_limit": await service._global_quota_limit()}
+
+
+@router.post("/{order_id}/reject-designation", response_model=OrderResponse, summary="拒绝未接的指定订单")
+async def reject_designation(order_id: int, payload: RejectDesignationRequest,
+                             current_user: CurrentUser, db: DatabaseSession) -> OrderResponse:
+    await enforce_user_limit(current_user.id, "reject_designation", 20, 60, code="order_rate_limited")
+    order = await get_order_service(db).reject_designation(
+        order_id, current_user, reason=payload.reason, block_publisher=payload.block_publisher
+    )
+    await notify_user(db, user_id=order.user_id, type=NotificationType.ORDER_CANCELLED,
+                      title="指定打手已拒单", content=f"{order.title}：{payload.reason}，托管资金已退回",
+                      link=f"/orders/{order.id}", ref_id=order.id)
+    await broadcast_order_state_changed(order_id=order.id, status=order.status,
+                                         claim_status=order.claim_status, claimed_count=order.claimed_count)
+    return await sign_urls_in_payload(db, OrderResponse.model_validate(order), current_user)
+
 # 反自动化限流参数（2026-11-11）：脚本抢单器会以 0.25-0.8 秒一轮拉大厅、
 # 并发预取多张验证码，再在放行瞬间连发接单。正常前端是「WS 为主 + 摘要
 # 2 秒兜底 + 列表 10 秒对账」，下列额度都留了数倍余量：
@@ -384,7 +413,8 @@ async def _enrich_order_response(db, response: OrderResponse, order, viewer: Use
         if claim_view is not None:
             response.my_claim = OrderClaimItem.model_validate(claim_view)
             # 已接单打手可见老板联系方式
-            if response.boss_contact is None:
+            from app.services.order_access import has_retained_order_access
+            if response.boss_contact is None and await has_retained_order_access(db, order.id, viewer.id):
                 response.boss_contact = order.boss_contact
         elif order.user_id != viewer.id:
             # Reset even if the incoming response was not serialized defensively.
@@ -431,12 +461,16 @@ async def _enrich_order_responses(
 
     if viewer.role != UserRole.ADMIN:
         claim_views = await order_service.claims_view_for_booster(orders, viewer)
+        from app.services.order_access import retained_order_condition
+        retained_ids = set((await db.scalars(select(Order.id).where(
+            Order.id.in_(list(claim_views)), retained_order_condition(viewer.id),
+        ))).all()) if claim_views else set()
         for response in responses:
             claim_view = claim_views.get(response.id)
             if claim_view is not None:
                 response.my_claim = OrderClaimItem.model_validate(claim_view)
                 # All claim viewers, including the first claimant, are restored here.
-                if response.boss_contact is None:
+                if response.boss_contact is None and response.id in retained_ids:
                     response.boss_contact = orders_by_id[response.id].boss_contact
             elif orders_by_id[response.id].user_id != viewer.id:
                 response.boss_contact = None
@@ -486,6 +520,12 @@ async def analyze_requirement(
     - server: Game server/region
     - is_risky: Flag for prohibited content
     """
+    setting = await get_or_create_site_setting(db)
+    required = bool(setting.publish_permission_required)
+    if current_user.role != UserRole.ADMIN and (current_user.publish_banned or (required and not current_user.can_publish)):
+        raise HTTPException(403, "请先开通发单权限")
+    await enforce_user_limit(current_user.id, "order_analyze", 5, 60, code="analyze_rate_limited")
+    await enforce_user_limit(current_user.id, "order_analyze_daily", 100, 86400, code="analyze_rate_limited")
     order_service = get_order_service(db)
     result = await order_service.analyze_requirement(request.description, llm_service)
 
@@ -959,7 +999,7 @@ async def upload_order_attachment(
     attachments.append(item)
     order.attachments = [entry.model_dump() for entry in attachments]
     await db.flush()
-    return item
+    return await sign_urls_in_payload(db, item, current_user)
 
 
 @router.delete(
@@ -1029,7 +1069,7 @@ async def upload_deliver_attachment(
     items.append(item)
     claim.delivery_attachments = [entry.model_dump() for entry in items]
     await db.flush()
-    return item
+    return await sign_urls_in_payload(db, item, current_user)
 
 
 @router.delete(

@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
+const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
@@ -16,7 +18,7 @@ const listSource = read('../../views/OrderList.vue')
 const detailSource = read('../../views/OrderDetail.vue')
 const createSource = read('../../views/OrderCreate.vue')
 const registerSource = read('../../views/RegisterView.vue')
-const profileSource = read('../../views/ProfileView.vue')
+const profileSource = read('../../components/settings/AccountSettings.vue')
 const permissionViewSource = read('../../views/PublishPermissionView.vue')
 const routerSource = read('../../router/index.js')
 const authStoreSource = read('../../stores/auth.js')
@@ -56,12 +58,12 @@ describe('发单权限 UI 契约', () => {
 
   it('registers the 发单申请 admin tab after 公告管理', () => {
     expect(adminSource).toMatch(/'publishRequests'/)
-    expect(adminSource).toMatch(/import AdminPublishApplications from '@\/components\/admin\/AdminPublishApplications\.vue'/)
+    expect(adminSource).toMatch(/AdminPublishApplications = defineAsyncComponent\(\(\) => import\('@\/components\/admin\/AdminPublishApplications\.vue'\)\)/)
 
     const operations = adminModuleGroups(true).find(group => group.label === '运营').items
     const announcementsIndex = operations.findIndex(item => item.key === 'announcements')
     expect(announcementsIndex).toBeGreaterThan(-1)
-    expect(operations[announcementsIndex + 1]).toEqual({ key: 'publishRequests', label: '发单申请', adminOnly: true })
+    expect(operations[announcementsIndex + 1]).toEqual(expect.objectContaining({ key: 'publishRequests', label: '发单申请', roles: expect.arrayContaining(['OPERATOR']) }))
     expect(resolveAdminTab('publishRequests', adminModuleGroups(false))).toBe('dashboard')
 
     expect(adminSource).toMatch(/<AdminPublishApplications v-else-if="activeTab === 'publishRequests'" \/>/)
@@ -186,19 +188,19 @@ describe('发单权限 UI 契约', () => {
   })
 
   it('gates the hall publish entry and shows apply/contact guidance', () => {
-    expect(hallSource).toMatch(/const canPublish = computed\(\(\) => authStore\.canPublish\)/)
-    expect(hallSource).toMatch(/const publishApplyEnabled = computed\(\(\) => siteStore\.settings\.publish_permission_apply_enabled !== false\)/)
-    expect(hallSource).toMatch(/v-if="isAuthenticated && canPublish"[\s\S]{0,200}发布订单/)
-    expect(hallSource).toMatch(/v-else-if="isAuthenticated && publishApplyEnabled"[\s\S]{0,220}申请发单权限/)
-    expect(hallSource).toMatch(/发单权限未开通，请联系管理员/)
-    expect(hallSource).toMatch(/:to="\{ name: 'publish-permission' \}"/)
+    expect(hallSource + hallCardSource).toMatch(/const canPublish = computed\(\(\) => authStore\.canPublish\)/)
+    expect(hallSource + hallCardSource).toMatch(/const publishApplyEnabled = computed\(\(\) => siteStore\.settings\.publish_permission_apply_enabled !== false\)/)
+    expect(hallSource + hallCardSource).toMatch(/v-if="isAuthenticated && canPublish"[\s\S]{0,200}发布订单/)
+    expect(hallSource + hallCardSource).toMatch(/v-else-if="isAuthenticated && publishApplyEnabled"[\s\S]{0,220}申请发单权限/)
+    expect(hallSource + hallCardSource).toMatch(/发单权限未开通，请联系管理员/)
+    expect(hallSource + hallCardSource).toMatch(/:to="\{ name: 'publish-permission' \}"/)
   })
 
   it('gates the my-orders publish entry, rebuild/repeat buttons and empty copy', () => {
-    expect(listSource).toMatch(/const canPublish = computed\(\(\) => authStore\.canPublish\)/)
-    expect(listSource).toMatch(/const isAuthenticated = computed\(\(\) => authStore\.isAuthenticated\)/)
-    expect(listSource).toMatch(/v-if="isAuthenticated && canPublish"[\s\S]{0,160}发布订单/)
-    expect(listSource).toMatch(/v-else-if="isAuthenticated && publishApplyEnabled"[\s\S]{0,200}申请发单权限/)
+    expect(listSource + listCardSource).toMatch(/const canPublish = computed\(\(\) => authStore\.canPublish\)/)
+    expect(listSource + listCardSource).toMatch(/const isAuthenticated = computed\(\(\) => authStore\.isAuthenticated\)/)
+    expect(listSource + listCardSource).toMatch(/v-if="isAuthenticated && canPublish"[\s\S]{0,160}发布订单/)
+    expect(listSource + listCardSource).toMatch(/v-else-if="isAuthenticated && publishApplyEnabled"[\s\S]{0,200}申请发单权限/)
 
     // 空状态：无权限时不再提示点发布，改为申请/联系管理员
     const emptyCopy = slice(listSource, 'const publishedEmptyCopy = computed', 'function getOrderUnreadCount')
@@ -209,11 +211,11 @@ describe('发单权限 UI 契约', () => {
       .toBeLessThan(emptyCopy.indexOf('点右上角「发布订单」'))
 
     // 重建/续单仅在有权限时渲染
-    const rebuildBlock = slice(listSource, "v-for=\"order in publishedOrders\"", '</article>')
+    const rebuildBlock = listCardSource
     expect(rebuildBlock).toMatch(/v-if="canPublish"[\s\S]{0,120}rebuildOrder\(order\.id\)/)
     expect(rebuildBlock).toMatch(/v-if="canPublish"[\s\S]{0,120}repeatOrder\(order\.id\)/)
     // 列表上方有统一的申请/联系管理员引导
-    expect(listSource).toMatch(/v-if="!canPublish"[\s\S]{0,500}申请发单权限/)
+    expect(listSource + listCardSource).toMatch(/v-if="!canPublish"[\s\S]{0,500}申请发单权限/)
   })
 
   it('gates order-detail rebuild/repeat and the accept button', () => {

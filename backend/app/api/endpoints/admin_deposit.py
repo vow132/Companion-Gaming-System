@@ -215,15 +215,15 @@ async def list_deposit_transactions(
             conditions.append(
                 or_(
                     User.id == int(query_text),
-                    User.username.contains(query_text),
-                    User.email.contains(query_text),
+                    User.username.contains(query_text, autoescape=True),
+                    User.email.contains(query_text, autoescape=True),
                 )
             )
         else:
             conditions.append(
                 or_(
-                    User.username.contains(query_text),
-                    User.email.contains(query_text),
+                    User.username.contains(query_text, autoescape=True),
+                    User.email.contains(query_text, autoescape=True),
                 )
             )
 

@@ -11,6 +11,8 @@ import { getClaimStatusMeta } from '@/utils/order'
 const router = useRouter()
 const auth = useAuthStore()
 const store = useAdminUsersStore()
+const isSuperAdmin = computed(() => (auth.user?.admin_role || 'OPERATOR') === 'SUPER_ADMIN')
+const canAdjust = computed(() => ['SUPER_ADMIN', 'FINANCE'].includes(auth.user?.admin_role || 'OPERATOR'))
 const siteStore = useSiteStore()
 
 // ── 筛选（角色两态：管理员 / 打手）──
@@ -203,6 +205,7 @@ async function openEdit(user) {
     bio: detail.bio || '',
     is_verified: !!detail.is_verified,
     role: detail.role,
+    admin_role: detail.admin_role || 'OPERATOR',
     originalRole: detail.role,
     error: '',
     submitting: false,
@@ -225,7 +228,8 @@ async function saveEdit() {
     is_verified: state.is_verified,
   }
   // 仅当用户改过角色、或原角色本就非 ADMIN（如 USER→BOOSTER）时提交 role
-  if (state.role !== state.originalRole || state.originalRole !== 'ADMIN') payload.role = state.role
+  if (isSuperAdmin.value && state.role !== state.originalRole) payload.role = state.role
+  if (isSuperAdmin.value && state.role === 'ADMIN') payload.admin_role = state.admin_role
   const result = await store.updateUser(state.id, payload)
   state.submitting = false
   if (result.success) {
@@ -647,9 +651,9 @@ onMounted(async () => {
                 <td class="whitespace-nowrap text-ink-3">{{ formatDateTime(user.created_at) }}</td>
                 <td>
                   <div class="flex flex-wrap justify-end gap-1.5">
-                    <button type="button" class="btn-ghost !px-3 !py-1.5" @click="openEdit(user)">编辑</button>
+                    <button type="button" class="btn-ghost !px-3 !py-1.5" v-if="isSuperAdmin" @click="openEdit(user)">编辑</button>
                     <button type="button" class="btn-secondary !px-3 !py-1.5" @click="openTransactions(user)">明细</button>
-                    <button v-if="user.role !== 'ADMIN'" type="button" class="btn-ghost !px-3 !py-1.5" @click="openResetPassword(user)">重置密码</button>
+                    <button v-if="isSuperAdmin && user.role !== 'ADMIN'" type="button" class="btn-ghost !px-3 !py-1.5" @click="openResetPassword(user)">重置密码</button>
                     <button type="button" class="btn-ghost !px-3 !py-1.5" :disabled="isSelf(user)" @click="toggleStatus(user)">{{ user.is_active ? '禁用' : '启用' }}</button>
                     <button
                       type="button"
@@ -665,8 +669,8 @@ onMounted(async () => {
                       :title="isSelf(user) ? '不能给自己设置' : ''"
                       @click="toggleAccept(user)"
                     >{{ (user.can_accept ?? true) ? '禁接单' : '解除禁接单' }}</button>
-                    <button type="button" class="btn-ghost !px-3 !py-1.5" @click="openBalance(user)">调余额</button>
-                    <button type="button" class="btn-ghost !px-3 !py-1.5" @click="openDeposit(user)">调保证金</button>
+                    <button type="button" class="btn-ghost !px-3 !py-1.5" v-if="canAdjust" @click="openBalance(user)">调余额</button>
+                    <button type="button" class="btn-ghost !px-3 !py-1.5" v-if="canAdjust && (user.role === 'BOOSTER' || Number(user.wallet?.deposit_balance) > 0)" @click="openDeposit(user)">调保证金</button>
                     <button type="button" class="btn-ghost !px-3 !py-1.5" @click="openUserOrders(user)">订单</button>
                   </div>
                 </td>
@@ -706,8 +710,8 @@ onMounted(async () => {
             </p>
             <div class="mt-3 flex flex-wrap gap-2">
               <button type="button" class="btn-secondary min-h-[44px] !px-4 !py-2" @click="openTransactions(user)">明细</button>
-              <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" @click="openEdit(user)">编辑</button>
-              <button v-if="user.role !== 'ADMIN'" type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" @click="openResetPassword(user)">重置密码</button>
+              <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" v-if="isSuperAdmin" @click="openEdit(user)">编辑</button>
+              <button v-if="isSuperAdmin && user.role !== 'ADMIN'" type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" @click="openResetPassword(user)">重置密码</button>
               <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" @click="toggleStatus(user)">{{ user.is_active ? '禁用' : '启用' }}</button>
               <button
                 type="button"
@@ -723,8 +727,8 @@ onMounted(async () => {
                 :title="isSelf(user) ? '不能给自己设置' : ''"
                 @click="toggleAccept(user)"
               >{{ (user.can_accept ?? true) ? '禁接单' : '解除禁接单' }}</button>
-              <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" @click="openBalance(user)">调余额</button>
-              <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" @click="openDeposit(user)">调保证金</button>
+              <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" v-if="canAdjust" @click="openBalance(user)">调余额</button>
+              <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" v-if="canAdjust && (user.role === 'BOOSTER' || Number(user.wallet?.deposit_balance) > 0)" @click="openDeposit(user)">调保证金</button>
               <button type="button" class="btn-ghost min-h-[44px] !px-4 !py-2" @click="openUserOrders(user)">订单</button>
             </div>
           </article>
@@ -866,12 +870,14 @@ onMounted(async () => {
             </div>
             <div>
               <label class="label" for="edit-role">角色</label>
-              <select id="edit-role" v-model="editModal.role" class="input" :disabled="editModal.submitting">
+              <select id="edit-role" v-model="editModal.role" class="input" :disabled="editModal.submitting || !isSuperAdmin">
                 <option v-for="option in editRoleOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
               </select>
               <p class="mt-1 text-xs text-ink-3">打手即普通注册用户（含历史 USER 角色）；不能降级自己的管理员角色。</p>
             </div>
             <div>
+              <label v-if="editModal.role === 'ADMIN' && isSuperAdmin" class="label" for="edit-admin-role">管理权限</label>
+              <select v-if="editModal.role === 'ADMIN' && isSuperAdmin" id="edit-admin-role" v-model="editModal.admin_role" class="input"><option value="SUPER_ADMIN">超级管理员</option><option value="FINANCE">财务</option><option value="OPERATOR">运营客服</option></select>
               <label class="label" for="edit-bio">简介</label>
               <textarea id="edit-bio" v-model="editModal.bio" rows="3" class="input resize-none" maxlength="500" :disabled="editModal.submitting"></textarea>
             </div>

@@ -1,6 +1,6 @@
 <script setup>
 /** 陪玩入驻：提交申请（游戏、段位、证明截图），管理员审核通过后升级为打手。 */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -31,6 +31,11 @@ const STEPS = [
 function onFile(event) {
   const file = event.target.files?.[0]
   if (!file) return
+  if (file.size > 10 * 1024 * 1024 || !/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+    error.value = '请选择 10MB 以内的 PNG、JPEG、WebP 或 GIF 图片'
+    return
+  }
+  if (preview.value) URL.revokeObjectURL(preview.value)
   form.proof = file
   preview.value = URL.createObjectURL(file)
 }
@@ -54,13 +59,19 @@ async function submit() {
   }
 }
 
-onMounted(async () => {
+async function loadApplication() {
+  loading.value = true
+  error.value = ''
   try {
     application.value = await bossApi.boosterApplication()
+  } catch (e) {
+    error.value = errorText(e, '申请状态加载失败，请重试')
   } finally {
     loading.value = false
   }
-})
+}
+onMounted(loadApplication)
+onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
 </script>
 
 <template>
@@ -81,6 +92,7 @@ onMounted(async () => {
       </ol>
 
       <div v-if="loading" class="bx-skeleton mt-8 h-64" />
+      <p v-else-if="error && !application" class="mt-8 text-sm" role="alert">{{ error }} <button class="underline" type="button" @click="loadApplication">重试</button></p>
 
       <section v-else-if="authStore.isBooster" class="state mt-8">
         <BxIcon name="check" :size="28" />

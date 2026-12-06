@@ -111,6 +111,8 @@ class Settings(BaseSettings):
     # 测试环境在 conftest 里关闭，避免既有用例连续请求触发 429；需要验证
     # 限流的用例会显式打开。
     RATE_LIMIT_ENABLED: bool = True
+    ADMIN_REAUTH_REQUIRED: bool = True
+    METRICS_TOKEN: str = ""
 
     PUSH_VAPID_PUBLIC_KEY: str = ""
     PUSH_VAPID_PRIVATE_KEY: str = ""

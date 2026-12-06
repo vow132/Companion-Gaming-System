@@ -92,6 +92,8 @@ services:
       # API Keys
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       SECRET_KEY: ${SECRET_KEY:?先运行 ./scripts/init-env.sh 生成 .env}
+      ADMIN_REAUTH_REQUIRED: ${ADMIN_REAUTH_REQUIRED:-true}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
       # Web Push / VAPID（私钥仅从服务器 .env 注入，不提交到仓库）
       SMTP_INTERNAL_RELAY: ${SMTP_INTERNAL_RELAY:-}
       PUSH_ENABLED: ${PUSH_ENABLED:-false}

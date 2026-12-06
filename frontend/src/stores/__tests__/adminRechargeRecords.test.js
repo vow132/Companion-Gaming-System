@@ -24,8 +24,8 @@ describe('admin payment records (支付记录)', () => {
 
   it('registers a 支付记录 tab wired to the records component', () => {
     expect(adminSource).toMatch(/'recharges'/)
-    expect(adminModuleGroups(true).find(group => group.label === '资金').items)
-      .toContainEqual({ key: 'recharges', label: '支付记录', adminOnly: true })
+    expect(adminModuleGroups(true).find(group => group.label === '资金').items.flatMap(item => item.children || [item]))
+      .toContainEqual(expect.objectContaining({ key: 'recharges', label: '支付记录', roles: expect.arrayContaining(['FINANCE']) }))
     expect(adminSource).toMatch(/AdminRechargeRecords/)
     expect(adminSource).toMatch(/activeTab === 'recharges'/)
   })

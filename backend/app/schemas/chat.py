@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
+from app.schemas.serializers import AvatarUrl
 from app.core.privacy import mask_email
 from app.models.chat import ConversationType, MessageType
 from app.models.order import OrderStatus
@@ -50,7 +51,7 @@ class ChatUserBrief(BaseModel):
     username: str = Field(description="用户名")
     email: str = Field(description="邮箱地址（脱敏）")
     role: UserRole = Field(description="用户角色")
-    avatar_url: str | None = Field(default=None, description="头像URL")
+    avatar_url: AvatarUrl = Field(default=None, description="头像URL")
 
     model_config = ConfigDict(from_attributes=True)
 

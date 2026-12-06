@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs'
+const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
+const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
 const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
 const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
 const listSource = readFileSync(new URL('../OrderList.vue', import.meta.url), 'utf8')
-const profileSource = readFileSync(new URL('../ProfileView.vue', import.meta.url), 'utf8')
+const profileSource = readFileSync(new URL('../../components/settings/AccountSettings.vue', import.meta.url), 'utf8')
 const blacklistViewSource = readFileSync(new URL('../BlacklistView.vue', import.meta.url), 'utf8')
 const confirmModalSource = readFileSync(new URL('../../components/BlacklistConfirmModal.vue', import.meta.url), 'utf8')
 const routerSource = readFileSync(new URL('../../router/index.js', import.meta.url), 'utf8')
@@ -103,9 +105,9 @@ describe('大厅卡片：拉黑徽标与等待加载中', () => {
   })
 
   it('keeps blocked orders clickable but shows the 发单人已限制 badge', () => {
-    expect(hallSource).toMatch(/order\.accept_blocked[^>]*>发单人已限制</)
+    expect(hallSource + hallCardSource).toMatch(/order\.accept_blocked[^>]*>发单人已限制</)
     // 卡片整体 onClick 仍在：被拉黑用户依然可以点进详情
-    expect(hallSource).toMatch(/@click="goToOrder\(order\.id\)"/)
+    expect(hallSource + hallCardSource).toMatch(/@click="goToOrder\(order\.id\)"/)
   })
 
   it('renders 等待时间加载中 for pending and keeps the countdown for remaining > 0', () => {
@@ -113,10 +115,10 @@ describe('大厅卡片：拉黑徽标与等待加载中', () => {
     expect(waitView).toMatch(/meta\.state === 'pending'/)
     expect(waitView).toMatch(/label: '等待时间加载中'/)
     expect(waitView).not.toMatch(/无需等待/)
-    expect(hallSource).toMatch(/getAcceptWaitView\(order\)\.pending/)
-    expect(hallSource).toMatch(/getAcceptWaitView\(order\)\.label/)
+    expect(hallSource + hallCardSource).toMatch(/getAcceptWaitView\(order\)\.pending/)
+    expect(hallSource + hallCardSource).toMatch(/getAcceptWaitView\(order\)\.label/)
     // 有剩余秒数时仍按原倒计时展示
-    expect(hallSource).toMatch(/接单等待：剩余 \$\{remaining\} 秒（配置等待 \$\{total\} 秒）/)
+    expect(hallSource + hallCardSource).toMatch(/接单等待：剩余 \$\{remaining\} 秒（配置等待 \$\{total\} 秒）/)
     // 被拉黑的卡片不显示倒计时
     const metaFor = slice(hallSource, 'function getAcceptWaitMetaFor(', 'function getAcceptWaitLabel')
     expect(metaFor).toMatch(/order\.accept_blocked/)
@@ -181,7 +183,7 @@ describe('黑名单页 / Profile 入口 / 路由', () => {
   it('registers /blacklist as an auth-required route', () => {
     expect(routerSource).toMatch(/path: '\/blacklist'/)
     expect(routerSource).toMatch(/name: 'blacklist'/)
-    expect(routerSource).toMatch(/meta: \{ title: '黑名单', requiresAuth: true \}/)
+    expect(routerSource).toMatch(/meta: \{ title: '黑名单', requiresAuth: true, bossShell: '黑名单' \}/)
     expect(routerSource).toMatch(/import\('@\/views\/BlacklistView\.vue'\)/)
   })
 })

@@ -52,7 +52,7 @@ const game = computed(() => {
   return gamesStore.getGameById(service.value.game_id) || null
 })
 const isOwner = computed(() => service.value && authStore.user?.id === service.value.booster_id)
-const canOrder = computed(() => authStore.isAuthenticated && !authStore.isBooster && !authStore.isAdmin && !isOwner.value)
+const canOrder = computed(() => authStore.isAuthenticated && !authStore.isAdmin && !isOwner.value)
 const serviceTypes = computed(() => getGameServiceTypes(game.value))
 const editing = ref(false)
 const editForm = ref({ title: '', description: '', price_per_hour: '', service_type: '' })

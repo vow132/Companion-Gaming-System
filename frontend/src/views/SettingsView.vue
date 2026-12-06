@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import AccountSettings from '@/components/settings/AccountSettings.vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
@@ -10,11 +11,13 @@ const router = useRouter()
 const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
 
-const activeTab = ref('notifications')
+const route = useRoute()
+const activeTab = ref(['account', 'notifications', 'privacy', 'cache'].includes(route.query.tab) ? route.query.tab : 'notifications')
 const saving = ref(false)
 const message = ref({ type: '', text: '' })
 
 const tabs = [
+  { key: 'account', label: '资料与密码', icon: '' },
   { key: 'notifications', label: '通知偏好', icon: '🔔' },
   { key: 'privacy', label: '隐私', icon: '🔒' },
   { key: 'cache', label: '缓存与数据', icon: '💾' },
@@ -132,13 +135,8 @@ function clearChatCache() {
 function clearAllLocalData() {
   if (!window.confirm('确定要清除所有本地缓存数据？（不会影响账号和云端数据）')) return
   try {
-    const token = authStore.accessToken
-    const refreshToken = authStore.refreshToken
-    const deviceId = localStorage.getItem('device_id')
-    localStorage.clear()
-    // 设备标识与登录令牌保留（令牌按「免登录」选择写回原来的位置）
-    if (deviceId) localStorage.setItem('device_id', deviceId)
-    if (token && refreshToken) authStore.setTokens(token, refreshToken)
+    const keys = Object.keys(localStorage).filter((key) => key === 'search_history' || key === 'gb.orders.lastTab' || key.startsWith('chat_cache_'))
+    keys.forEach((key) => localStorage.removeItem(key))
     message.value = { type: 'success', text: '本地数据已清除（保留了登录状态）' }
   } catch {
     message.value = { type: 'error', text: '清除失败' }
@@ -186,10 +184,16 @@ onMounted(async () => {
         </button>
       </div>
 
+      <AccountSettings v-if="activeTab === 'account'" />
+
       <!-- Notification Settings Tab -->
       <section v-if="activeTab === 'notifications'" class="surface-card space-y-5 p-6">
         <h2 class="text-xl font-semibold text-ink-1">通知偏好</h2>
         <p class="text-sm text-ink-2">选择您希望接收的通知类型</p>
+        <label class="info-tile flex min-h-11 cursor-pointer items-center justify-between gap-4">
+          <span><span class="block text-sm font-medium text-ink-1">全局免打扰</span><span class="mt-1 block text-xs text-ink-2">关闭声音与主动提醒，消息仍可在消息中心查看</span></span>
+          <input v-model="localDnd" type="checkbox" aria-label="全局免打扰" class="h-5 w-5 accent-primary" />
+        </label>
 
         <div class="info-tile flex items-center justify-between gap-4">
           <div>

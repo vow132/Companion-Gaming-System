@@ -204,7 +204,7 @@ async def import_payout_receipt(
     current_admin: Annotated[User, Depends(get_current_admin)],
     file: UploadFile = File(..., description="渠道批量转账回执文件"),
 ) -> ImportReceiptResultResponse:
-    content = await file.read()
+    content = await file.read(_MAX_RECEIPT_BYTES + 1)
     if len(content) > _MAX_RECEIPT_BYTES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

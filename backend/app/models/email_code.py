@@ -12,6 +12,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base
 
 
+class EmailCodeLock(Base):
+    """Durable lock row also serializes the first code for an unregistered email."""
+
+    __tablename__ = "email_code_locks"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    touched_at: Mapped[datetime] = mapped_column(DateTime(), nullable=False)
+
+
 class EmailCode(Base):
     __tablename__ = "email_codes"
     __table_args__ = (

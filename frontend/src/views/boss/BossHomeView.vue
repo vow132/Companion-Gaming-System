@@ -24,6 +24,7 @@ const categories = ref([])
 const featured = ref([])
 const products = ref([])
 const boosters = ref([])
+const announcements = ref([])
 const activeCategory = ref(null)
 const loading = ref(true)
 const loadingMore = ref(false)
@@ -31,7 +32,7 @@ const page = ref(1)
 const pages = ref(1)
 
 const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
-const notice = computed(() => siteStore.settings.announcement || '下单资金由平台托管，验收后结算')
+const notice = computed(() => announcements.value[0]?.title || '下单资金由平台托管，验收后结算')
 
 // 老板最常用的是「发需求」，放第一位（原来只能在「我的」列表里找到）；
 // 客户点单榜仍可在排行榜页切换查看。
@@ -39,7 +40,9 @@ const entries = computed(() => [
   { key: 'publish', title: '发布需求', sub: '自定玩法和预算', icon: 'plus', to: { name: 'order-create' } },
   { key: 'boosters', title: '找达人', sub: '按状态和等级挑选', icon: 'users', to: { name: 'boss-boosters' } },
   { key: 'rank-b', title: '陪玩榜', sub: '本周接单排行', icon: 'trophy', to: { name: 'boss-rank', query: { tab: 'booster' } } },
-  authStore.isBooster
+  authStore.isAdmin
+    ? { key: 'admin', title: '管理后台', sub: '处理运营事务', icon: 'settings', to: { name: 'admin' } }
+    : authStore.isBooster
     ? { key: 'desk', title: '打手工作台', sub: '前往接单大厅', icon: 'briefcase', to: { name: 'hall' } }
     : { key: 'apply', title: '陪玩入驻', sub: '提交入驻申请', icon: 'user-add', to: { name: 'boss-apply' } },
 ])
@@ -72,8 +75,12 @@ async function loadSection(name) {
     if (name === 'categories') categories.value = await bossApi.categories()
     else if (name === 'featured') featured.value = (await bossApi.products({ featured: true, page_size: 8 })).items
     else if (name === 'boosters') boosters.value = (await bossApi.boosters({ work_status: 'AVAILABLE', sort: 'level', page_size: 4 })).items
+    else if (name === 'announcements') {
+      const data = await bossApi.announcements()
+      announcements.value = Array.isArray(data) ? data : data.items || []
+    }
   } catch {
-    errors.value[name] = { categories: '商品分类加载失败', featured: '精选商品加载失败', boosters: '达人推荐加载失败' }[name]
+    errors.value[name] = { categories: '商品分类加载失败', featured: '精选商品加载失败', boosters: '达人推荐加载失败', announcements: '公告加载失败' }[name]
   }
 }
 
@@ -93,7 +100,7 @@ function search() {
 
 onMounted(() => {
   loadProducts()
-  for (const name of ['categories', 'featured', 'boosters']) loadSection(name)
+  for (const name of ['categories', 'featured', 'boosters', 'announcements']) loadSection(name)
 })
 </script>
 

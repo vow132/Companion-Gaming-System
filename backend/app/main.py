@@ -629,9 +629,14 @@ async def health_check() -> dict:
 
 
 @app.get("/metrics", include_in_schema=False)
-async def metrics_endpoint() -> Response:
+async def metrics_endpoint(request: Request) -> Response:
     """Prometheus 抓取入口。只在容器网络内可达（nginx 不转发 /metrics）。"""
     from app.core.metrics import render
+    import hmac
+
+    supplied = request.headers.get("authorization", "").removeprefix("Bearer ")
+    if not settings.METRICS_TOKEN or not hmac.compare_digest(supplied, settings.METRICS_TOKEN):
+        raise HTTPException(403, "监控接口需要有效的抓取令牌")
 
     body, content_type = render()
     return Response(content=body, media_type=content_type)

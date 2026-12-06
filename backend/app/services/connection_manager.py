@@ -18,6 +18,8 @@ from app.core import redis_client
 from app.core.config import settings
 from app.db import session as db_session_module
 from app.models.chat import ConversationParticipant
+from app.models.chat import Conversation
+from app.services.order_access import conversation_claim_access
 
 logger = logging.getLogger(__name__)
 
@@ -566,8 +568,9 @@ class ConnectionManager:
         # 调用时再取工厂：测试/运维替换 app.db.session.async_session_factory 后立即生效
         async with db_session_module.async_session_factory() as session:
             result = await session.execute(
-                select(ConversationParticipant.user_id).where(
-                    ConversationParticipant.conversation_id == conversation_id
+                select(ConversationParticipant.user_id).join(Conversation).where(
+                    ConversationParticipant.conversation_id == conversation_id,
+                    conversation_claim_access(ConversationParticipant.user_id),
                 )
             )
             participant_ids = list(dict.fromkeys(result.scalars().all()))

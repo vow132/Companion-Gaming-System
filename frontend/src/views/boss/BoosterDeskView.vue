@@ -1,7 +1,9 @@
 <script setup>
 /** 打手的达人资料：接单状态、性别、简介，以及勾选可接的平台商品。 */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
+import ServiceCardManager from '@/components/booster/ServiceCardManager.vue'
+import api from '@/utils/api'
 import BossShell from '@/components/boss/BossShell.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import { LEVEL_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
@@ -17,6 +19,14 @@ const STATUSES = [
 
 const profile = reactive({ work_status: 'AVAILABLE', gender: null, bio: '' })
 const products = ref([])
+const categories = ref([])
+const categoryId = ref('')
+const keyword = ref('')
+const catalogPage = ref(1)
+const catalogPages = ref(1)
+const catalogLoading = ref(false)
+const avatarBusy = ref(false)
+let catalogSequence = 0
 const selected = ref(new Set())
 const catalogReady = ref(false)
 const saving = ref(false)
@@ -33,11 +43,11 @@ function flash(text) {
 }
 
 async function saveProfile(patch = {}) {
-  Object.assign(profile, patch)
   saving.value = true
   error.value = ''
   try {
-    await bossApi.updateMyBoosterProfile({ work_status: profile.work_status, gender: profile.gender || undefined, bio: profile.bio })
+    await bossApi.updateMyBoosterProfile(Object.keys(patch).length ? patch : { gender: profile.gender || null, bio: profile.bio })
+    if (patch.work_status) profile.work_status = patch.work_status
     await authStore.fetchCurrentUser()
     flash('资料已保存')
   } catch (e) {
@@ -67,6 +77,29 @@ async function saveProducts() {
   }
 }
 
+async function loadCatalog(page = 1) {
+  const sequence = ++catalogSequence
+  catalogLoading.value = true
+  try {
+    const data = await bossApi.products({ page, page_size: 20, category_id: categoryId.value, q: keyword.value.trim() })
+    if (sequence !== catalogSequence) return
+    products.value = data.items
+    catalogPage.value = page
+    catalogPages.value = data.pages
+  } catch (e) { if (sequence === catalogSequence) error.value = errorText(e, '可接服务加载失败') }
+  finally { if (sequence === catalogSequence) catalogLoading.value = false }
+}
+watch(categoryId, () => loadCatalog())
+async function uploadAvatar(event) {
+  const image = event.target.files?.[0]
+  if (!image) return
+  if (image.size > 10 * 1024 * 1024) { error.value = '头像请小于10MB'; return }
+  avatarBusy.value = true
+  try { const data = new FormData(); data.append('image', image); await api.post('/users/me/avatar', data); await authStore.fetchCurrentUser(); flash('头像已更新') }
+  catch (e) { error.value = errorText(e, '头像上传失败') }
+  finally { avatarBusy.value = false }
+}
+
 onMounted(async () => {
   const user = authStore.user
   if (user) {
@@ -75,12 +108,8 @@ onMounted(async () => {
     profile.bio = user.bio || ''
   }
   try {
-    const [first, mine] = await Promise.all([bossApi.products({ page: 1, page_size: 50 }), bossApi.myProducts()])
-    products.value = first.items
-    for (let page = 2; page <= first.pages; page += 1) {
-      const next = await bossApi.products({ page, page_size: 50 })
-      products.value.push(...next.items)
-    }
+    const [mine, categoryData] = await Promise.all([bossApi.myProducts(), bossApi.categories(), loadCatalog()])
+    categories.value = categoryData
     selected.value = new Set(mine.product_ids)
     catalogReady.value = true
   } catch (e) {
@@ -123,6 +152,7 @@ onMounted(async () => {
 
       <section class="panel mt-3 space-y-4">
         <h2 class="font-semibold">基本资料</h2>
+        <div class="flex items-center gap-4"><img v-if="authStore.user?.avatar_url" :src="authStore.user.avatar_url" alt="头像" class="h-16 w-16 rounded-2xl object-cover" /><label class="block"><span class="bx-field-label">上传头像</span><input type="file" accept="image/png,image/jpeg,image/webp" :disabled="avatarBusy" @change="uploadAvatar" class="bx-input" /></label></div>
         <div class="flex gap-2">
           <button type="button" class="bx-chip" :class="{ 'bx-chip-active': profile.gender === 'MALE' }" @click="profile.gender = 'MALE'">男</button>
           <button type="button" class="bx-chip" :class="{ 'bx-chip-active': profile.gender === 'FEMALE' }" @click="profile.gender = 'FEMALE'">女</button>
@@ -142,6 +172,8 @@ onMounted(async () => {
           </div>
           <span class="bx-num text-sm bx-muted">{{ selected.size }} 项</span>
         </div>
+        <form class="mt-4 flex flex-wrap gap-3" role="search" @submit.prevent="loadCatalog()"><select v-model="categoryId" class="bx-input flex-1" aria-label="商品分类"><option value="">全部分类</option><option v-for="category in categories" :key="category.id" :value="category.id">{{ category.name }}</option></select><input v-model="keyword" class="bx-input flex-1" type="search" aria-label="搜索可接服务" placeholder="搜索服务" /><button type="submit" class="bx-btn bx-btn-ghost">搜索</button></form>
+        <p v-if="catalogLoading" class="mt-3 text-sm bx-muted" role="status">正在加载…</p>
         <ul class="mt-4 space-y-2">
           <li v-for="product in products" :key="product.id">
             <button
@@ -162,8 +194,10 @@ onMounted(async () => {
             </button>
           </li>
         </ul>
+        <div v-if="catalogPages > 1" class="mt-3 flex items-center justify-between"><button type="button" class="bx-btn bx-btn-ghost" :disabled="catalogPage <= 1 || catalogLoading" @click="loadCatalog(catalogPage - 1)">上一页</button><span class="text-sm bx-muted">{{ catalogPage }} / {{ catalogPages }}</span><button type="button" class="bx-btn bx-btn-ghost" :disabled="catalogPage >= catalogPages || catalogLoading" @click="loadCatalog(catalogPage + 1)">下一页</button></div>
         <button type="button" class="bx-btn bx-btn-primary mt-5" :disabled="savingProducts || !catalogReady" @click="saveProducts">保存可接服务</button>
       </section>
+      <ServiceCardManager />
     </div>
   </BossShell>
 </template>

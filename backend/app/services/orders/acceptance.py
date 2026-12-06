@@ -356,7 +356,7 @@ class OrderAcceptanceMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="代练账号不可用",
             )
-        if not locked_booster.can_accept:
+        if not locked_booster.can_accept or locked_booster.work_status == "RESTING":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="您已被禁止接单",

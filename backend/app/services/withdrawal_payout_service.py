@@ -47,6 +47,11 @@ from app.services.wallet_service import WalletService, _to_decimal
 
 logger = logging.getLogger(__name__)
 
+
+def _safe_spreadsheet_text(value) -> str:
+    text = str(value or "")
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+
 __all__ = ["MAX_BATCH_ITEMS", "WithdrawalPayoutService"]
 
 # 单个批次最多允许的笔数（与 Excel 单文件可承载明细上限一致）。
@@ -578,8 +583,9 @@ class WithdrawalPayoutService:
         for offset, item in enumerate(exportable):
             row_index = 2 + offset
             sheet.write(row_index, 0, item.id)  # 序号 = 提现 id（整数）
-            sheet.write(row_index, 1, item.account_no)  # 收款方账号
-            sheet.write(row_index, 2, item.account_name)  # 姓名
+            # 强制文本单元格，前缀引号同时兼容渠道/CSV 转换工具的公式识别。
+            sheet.write(row_index, 1, _safe_spreadsheet_text(item.account_no))
+            sheet.write(row_index, 2, _safe_spreadsheet_text(item.account_name))
             sheet.write(row_index, 3, f"{_payout_amount(item):.2f}")  # 实际打款金额（已扣手续费）
             sheet.write(row_index, 4, f"GW提现单W{item.id}")  # 备注（回执据此回填提现 id）
 

@@ -15,10 +15,11 @@ from sqlalchemy import select
 
 from app.api.notification_utils import notify_boosters_new_order
 from app.models.deposit import DepositSetting, DepositTier
-from app.models.notification import Notification
 from app.models.order import Order
 from app.models.publisher_blacklist import PublisherBlacklist
 from app.models.user import User
+from app.models.user import UserRole
+from app.models.site_setting import SiteSetting
 from app.models.wallet import Wallet
 from app.services.blacklist_service import (
     ACCEPT_BLOCKED_DETAIL,
@@ -266,22 +267,37 @@ async def test_blacklist_limit_500(client: AsyncClient, db_session, make_captcha
     assert resp.status_code == 200
 
 
-async def test_blacklist_requires_publish_permission(
+async def test_booster_can_manage_blacklist_without_publish_permission(
     client: AsyncClient, db_session, make_captcha
 ):
     user = await _register(client, make_captcha, "nopub@example.com", "NoPub")
     await _set_can_publish(db_session, user["user"]["id"], False)
+    target = await _register(client, make_captcha, "malicious.pub@example.com", "MaliciousPub")
 
     headers = auth_header(user)
     mine = await client.get("/blacklist/mine", headers=headers)
-    assert mine.status_code == 403
-    assert mine.json()["detail"] == PUBLISHER_ONLY_DETAIL
+    assert mine.status_code == 200 and mine.json()["items"] == []
     assert (
-        await client.get("/blacklist/lookup", params={"q": "NoPub"}, headers=headers)
-    ).status_code == 403
-    assert (
-        await _add_blacklist(client, user, user["user"]["id"])
-    ).status_code == 403
+        await client.get("/blacklist/lookup", params={"q": "MaliciousPub"}, headers=headers)
+    ).status_code == 200
+    added = await _add_blacklist(client, user, target["user"]["id"])
+    assert added.status_code == 200, added.text
+    assert (await client.get("/blacklist/mine", headers=headers)).json()["items"][0]["blocked_user_id"] == target["user"]["id"]
+    assert (await client.delete(f"/blacklist/{added.json()['id']}", headers=headers)).status_code == 204
+
+
+async def test_customer_blacklist_still_respects_required_publish_permission(client, db_session, make_captcha):
+    user = await _register(client, make_captcha, "nopub.customer@example.com", "NoPubCustomer")
+    record = await db_session.get(User, user["user"]["id"])
+    record.role = UserRole.USER
+    record.can_publish = False
+    setting = await db_session.get(SiteSetting, 1)
+    setting.publish_permission_required = True
+    await db_session.commit()
+    headers = auth_header(user)
+    mine = await client.get("/blacklist/mine", headers=headers)
+    assert mine.status_code == 403 and mine.json()["detail"] == PUBLISHER_ONLY_DETAIL
+    assert (await client.get("/blacklist/lookup", params={"q": "NoPubCustomer"}, headers=headers)).status_code == 403
     assert (await client.delete("/blacklist/999", headers=headers)).status_code == 403
 
 

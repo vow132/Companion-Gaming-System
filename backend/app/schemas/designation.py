@@ -11,12 +11,13 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+from app.schemas.serializers import AvatarUrl
 class DesignationCandidate(BaseModel):
     """一个可选打手候选。"""
 
     id: int = Field(description="打手用户ID")
     username: str = Field(description="打手昵称")
-    avatar_url: str | None = Field(default=None, description="头像URL")
+    avatar_url: AvatarUrl = Field(default=None, description="头像URL")
     deposit_balance: Decimal = Field(
         default=Decimal("0.00"),
         description="保证金余额（无钱包记录时为 0）",

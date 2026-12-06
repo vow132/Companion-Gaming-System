@@ -35,17 +35,20 @@ from pydantic import BaseModel
 from sqlalchemy import Integer, String, and_, bindparam, delete, func, or_, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 
-from app.models.chat import ConversationParticipant, Message, MessageType
+from app.models.chat import Conversation, ConversationParticipant, Message, MessageType
 from app.models.order import Order, OrderClaim
 from app.models.order_after_sale import OrderAfterSale
 from app.services.media_access import is_private_key, is_public_key, local_media_url
 from app.models.signed_url_cache import SignedUrlCache
 from app.models.user import User, UserRole
+from app.core.avatar import public_avatar_url
+from app.services.order_access import retained_claim_access, conversation_claim_access
 
 logger = logging.getLogger(__name__)
 
 # 签名窗口：7 天。与老板确认的「7 天有效」一致，也是 COS 预签名允许的常规上限。
 SIGN_WINDOW_SECONDS = 7 * 24 * 3600
+PRIVATE_SIGN_WINDOW_SECONDS = 300
 # 剩余有效期不足 1 小时就提前重新签发：避免用户在「还剩 3 分钟」时打开页面，
 # 然后一边看一边过期（浏览器缓存里那张图会突然 403）。
 SIGN_SAFETY_REMAINING_SECONDS = 3600
@@ -279,6 +282,12 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
     unique_keys = sorted({key for key in keys if is_public_key(key) or is_private_key(key)})
     if not unique_keys:
         return {}
+    private_keys = [key for key in unique_keys if is_private_key(key)]
+    public_keys = [key for key in unique_keys if is_public_key(key)]
+    if private_keys and public_keys:
+        public = await _sign_keys(db, public_keys)
+        public.update(await _sign_keys(db, private_keys))
+        return public
 
     config = await _load_config(db)
     if config is None or getattr(config, "mode", None) != _COS_MODE:
@@ -297,7 +306,8 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
         return {}
 
     now = int(time.time())
-    expire_at_int = next_expire_at(now)
+    window = PRIVATE_SIGN_WINDOW_SECONDS if private_keys else SIGN_WINDOW_SECONDS
+    expire_at_int = (now // window + 1) * window
     remaining = expire_at_int - now
     expire_at_dt = _expire_dt(expire_at_int)
     cache_prefix = _config_id(config) + "/"
@@ -315,7 +325,7 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
     # 剩余有效期不足 1 小时时即使命中缓存也重新签发（同一个 expire_at 行被覆盖）。
     need_sign = [
         key for key in unique_keys
-        if key not in cached or remaining <= SIGN_SAFETY_REMAINING_SECONDS
+        if key not in cached or remaining <= (30 if private_keys else SIGN_SAFETY_REMAINING_SECONDS)
     ]
     if not need_sign:
         return cached
@@ -461,6 +471,7 @@ def _rewrite_managed_urls(value: Any, signed: dict[str, str]) -> Any:
 
 async def sign_urls_in_payload(db, obj, viewer: User | None = None):
     """Issue private capabilities only after checking the actual recipient."""
+    obj = _filter_avatar_fields(obj)
     urls: list[str] = []
     _collect_managed_urls(obj, urls)
     unique = {url: key_from_url(url) for url in urls}
@@ -479,6 +490,26 @@ async def sign_urls_in_payload(db, obj, viewer: User | None = None):
         if is_private_key(key):
             signed.setdefault(key, local_media_url(key))
     return _rewrite_managed_urls(obj, signed) if signed else obj
+
+
+def _filter_avatar_fields(value):
+    """Remove legacy tracker URLs from response copies, never mutate stored data."""
+    if isinstance(value, BaseModel):
+        updates = {}
+        for name in type(value).model_fields:
+            current = getattr(value, name, None)
+            filtered = public_avatar_url(current) if name == "avatar_url" else _filter_avatar_fields(current)
+            if filtered is not current:
+                updates[name] = filtered
+        return value.model_copy(update=updates) if updates else value
+    if isinstance(value, dict):
+        return {name: public_avatar_url(current) if name == "avatar_url" else _filter_avatar_fields(current)
+                for name, current in value.items()}
+    if isinstance(value, list):
+        return [_filter_avatar_fields(current) for current in value]
+    if isinstance(value, tuple):
+        return tuple(_filter_avatar_fields(current) for current in value)
+    return value
 
 
 # =============================================================================
@@ -521,10 +552,15 @@ async def _visible_order_attachment_urls(db, user: User, urls: list[str]) -> set
     ]
     if user.role == UserRole.BOOSTER:
         permitted.append(build_public_hall_scope(user))
+    revoked_claim = select(OrderClaim.id).where(
+        OrderClaim.order_id == Order.id, OrderClaim.booster_id == user.id,
+        ~retained_claim_access(),
+    ).correlate(Order).exists()
     stmt = (select(images.c.url).join(Order, Order.id == images.c.order_id)
-        .outerjoin(OrderClaim, and_(OrderClaim.order_id == Order.id, OrderClaim.booster_id == user.id))
+        .outerjoin(OrderClaim, and_(OrderClaim.order_id == Order.id, OrderClaim.booster_id == user.id, retained_claim_access()))
         .group_by(images.c.url)
-        .having(func.count(func.distinct(Order.user_id)) == 1, func.max(or_(*permitted)) == 1))
+        .having(func.count(func.distinct(Order.user_id)) == 1,
+                func.max(and_(or_(*permitted), ~revoked_claim)) == 1))
     rows = await db.scalars(stmt, {"urls": urls})
     return set(rows)
 
@@ -535,13 +571,14 @@ async def _authorize_order_attachment(db, user: User, url: str) -> bool:
     candidates = _json_contains_candidates(url)
     in_claim = or_(*(func.json_contains(OrderClaim.delivery_attachments, c) for c in candidates))
     if await db.scalar(select(OrderClaim.id).join(Order, Order.id == OrderClaim.order_id).where(
-        in_claim, or_(Order.user_id == user.id, OrderClaim.booster_id == user.id)
+        in_claim, or_(Order.user_id == user.id, and_(OrderClaim.booster_id == user.id, retained_claim_access()))
     ).limit(1)) is not None:
         return True
     # Legacy single-claim orders can predate the claim attachment column.
     legacy = or_(*(func.json_contains(Order.delivery_attachments, c) for c in candidates))
     return await db.scalar(select(Order.id).where(
-        legacy, or_(Order.user_id == user.id, (Order.max_claims == 1) & (Order.booster_id == user.id))
+        legacy, or_(Order.user_id == user.id, and_(Order.max_claims == 1, Order.booster_id == user.id,
+            ~select(OrderClaim.id).where(OrderClaim.order_id == Order.id).correlate(Order).exists()))
     ).limit(1)) is not None
 
 
@@ -554,9 +591,10 @@ async def _authorize_chat_image(db, user: User, url: str) -> bool:
     if not conversation_ids:
         return False
     participant = await db.execute(
-        select(ConversationParticipant.id).where(
+        select(ConversationParticipant.id).join(Conversation).where(
             ConversationParticipant.conversation_id.in_(conversation_ids),
             ConversationParticipant.user_id == user.id,
+            conversation_claim_access(user.id),
         )
     )
     return participant.first() is not None

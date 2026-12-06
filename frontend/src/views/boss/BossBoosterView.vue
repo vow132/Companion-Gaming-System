@@ -3,6 +3,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
+import api from '@/utils/api'
 import BossShell from '@/components/boss/BossShell.vue'
 import BottomSheet from '@/components/boss/BottomSheet.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
@@ -16,6 +17,13 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const booster = ref(null)
+const reputation = ref(null)
+const reputationError = ref(false)
+async function loadReputation() {
+  reputationError.value = false
+  try { reputation.value = (await api.get(`/users/${route.params.id}/profile`)).data }
+  catch { reputationError.value = true }
+}
 const failedAvatar = ref(null)
 const loading = ref(true)
 const error = ref('')
@@ -26,6 +34,20 @@ const serviceForm = reactive({ estimated_hours: 1, server: '', notes: '' })
 
 const products = computed(() => booster.value?.services.filter((s) => s.kind === 'PRODUCT') || [])
 const cards = computed(() => booster.value?.services.filter((s) => s.kind === 'SERVICE') || [])
+const favorited = ref(false)
+const favoriteBusy = ref(false)
+async function loadFavorite() {
+  if (!authStore.isAuthenticated || authStore.isAdmin) return
+  try { const data = (await api.get('/users/me/favorite-boosters')).data; favorited.value = (data.items || []).some(item => Number(item.id) === Number(route.params.id)) }
+  catch { /* A failed fetch leaves the follow action available for explicit retry. */ }
+}
+async function toggleFavorite() {
+  if (!authStore.isAuthenticated) { router.push({ name:'login',query:{redirect:route.fullPath} }); return }
+  favoriteBusy.value = true
+  try { const path = `/users/me/favorite-boosters/${booster.value.id}`; const data = favorited.value ? (await api.delete(path)).data : (await api.put(path)).data; favorited.value = data.favorited }
+  catch (e) { orderError.value = errorText(e, '关注更新失败，请重试') }
+  finally { favoriteBusy.value = false }
+}
 const isSelf = computed(() => authStore.user?.id === booster.value?.id)
 const isAce = computed(() => booster.value?.booster_level === 'ACE')
 const resting = computed(() => booster.value?.work_status === 'RESTING')
@@ -108,6 +130,8 @@ async function submitService() {
 }
 
 onMounted(async () => {
+  loadReputation()
+  loadFavorite()
   try {
     booster.value = await bossApi.booster(route.params.id)
   } catch (e) {
@@ -140,6 +164,7 @@ onMounted(async () => {
               <h1 class="bx-display mt-1 break-words text-4xl md:text-6xl">{{ booster.username }}</h1>
               <div class="mt-3 flex flex-wrap items-center gap-2">
                 <span class="bx-status" :class="`bx-status-${booster.work_status}`">{{ WORK_STATUS_LABEL[booster.work_status] }}</span>
+                <button v-if="!isSelf && !authStore.isAdmin" type="button" class="bx-chip" :disabled="favoriteBusy" :aria-pressed="favorited" @click="toggleFavorite">{{ favorited ? '已关注' : '关注达人' }}</button>
                 <span v-if="booster.gender" class="bx-tag bx-tag-quiet">{{ booster.gender === 'FEMALE' ? '女' : '男' }}</span>
               </div>
             </div>
@@ -151,9 +176,12 @@ onMounted(async () => {
           </dl>
         </div>
         <p v-if="booster.bio" class="relative mt-6 max-w-2xl text-[15px] leading-relaxed bx-muted">{{ booster.bio }}</p>
+        <p v-if="orderError && !activeService" role="alert" class="relative mt-3 text-sm text-danger">{{ orderError }}</p>
         <p v-if="resting" class="relative mt-4 text-sm" style="color: var(--bx-busy)">该达人正在休息，暂不接新单</p>
       </section>
 
+      <dl v-if="reputation" class="mt-4 grid grid-cols-2 gap-4 rounded-2xl border bx-hairline p-5 md:grid-cols-4"><div><dt class="text-xs bx-muted">信誉分</dt><dd class="mt-1 text-lg bx-num">{{ reputation.credit_score }}</dd></div><div><dt class="text-xs bx-muted">完成率</dt><dd class="mt-1 text-lg bx-num">{{ reputation.completion_rate }}%</dd></div><div><dt class="text-xs bx-muted">平均响应</dt><dd class="mt-1 text-lg bx-num">{{ reputation.avg_response_minutes > 0 ? `${reputation.avg_response_minutes} 分钟` : '—' }}</dd></div><div><dt class="text-xs bx-muted">争议次数</dt><dd class="mt-1 text-lg bx-num">{{ reputation.total_disputed }}</dd></div></dl>
+      <p v-else-if="reputationError" role="status" class="mt-4 text-sm bx-muted">信誉数据暂时无法读取 <button type="button" class="underline" @click="loadReputation">重试</button></p>
       <!-- 平台商品 -->
       <section v-if="products.length" class="mt-12">
         <h2 class="bx-display text-3xl md:text-4xl">可接服务</h2>
@@ -177,6 +205,7 @@ onMounted(async () => {
       <!-- 个人服务卡 -->
       <section v-if="cards.length" class="mt-12">
         <h2 class="bx-display text-3xl md:text-4xl">个人定制</h2>
+        <p class="mt-2 text-sm bx-muted">下单后等待达人确认，30分钟未接将自动退款。</p>
         <ul class="mt-5 grid gap-3 md:grid-cols-2">
           <li v-for="service in cards" :id="`service-${service.id}`" :key="service.id" class="row">
             <div class="min-w-0 flex-1">

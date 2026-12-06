@@ -21,6 +21,18 @@ from app.services.user_service import get_user_service
 router = APIRouter(prefix="/users", tags=["users"])
 
 
+@router.post("/me/avatar", summary="上传头像")
+async def upload_avatar(current_user: CurrentUser, db: DatabaseSession, image: UploadFile = File(...)):
+    from app.api.rate_limit import enforce_user_limit
+    await enforce_user_limit(current_user.id, "avatar_upload", 10, 300, code="upload_rate_limited")
+    data, suffix, content_type = await validate_image_upload(image, max_size_bytes=5 * 1024 * 1024)
+    key = f"avatars/{current_user.id}/{uuid4().hex}{suffix}"
+    await storage_service.save_bytes(data, key, content_type, db)
+    current_user.avatar_url = f"/uploads/{key}"
+    await db.flush()
+    return await sign_urls_in_payload(db, {"url": current_user.avatar_url}, current_user)
+
+
 def _map_application_response(user: User) -> BoosterApplicationResponse:
     return BoosterApplicationResponse(
         version=user.booster_application_version,

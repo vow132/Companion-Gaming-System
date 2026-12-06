@@ -27,6 +27,20 @@ const editing = ref(null) // null = 关闭；{} = 新建；{id} = 编辑
 const saving = ref(false)
 const form = reactive({})
 
+const riskSettings = reactive({ invite_min_paid: '20', block_shared_device: true, block_shared_ip: false })
+const riskRewards = ref([])
+const riskPage = ref(1)
+const riskSaving = ref(false)
+async function loadRisks(page = 1) {
+  try { const [settings, rewards] = await Promise.all([api.get('/admin/marketing/settings'), api.get('/admin/marketing/invite-rewards', { params: { page, page_size: 20 } })]); Object.assign(riskSettings, settings.data); riskRewards.value = Array.isArray(rewards.data) ? rewards.data : rewards.data.items || []; riskPage.value = page }
+  catch (e) { notice.value = { type: 'error', text: e.message || '反刷设置加载失败' } }
+}
+async function saveRisks() {
+  riskSaving.value = true
+  try { await api.put('/admin/marketing/settings', { ...riskSettings, invite_min_paid: String(riskSettings.invite_min_paid) }); notice.value = { type: 'success', text: '返利门槛已保存' } }
+  catch (e) { notice.value = { type: 'error', text: e.message || '保存失败' } }
+  finally { riskSaving.value = false }
+}
 const grantTarget = ref(null)
 const grantInput = ref('')
 const granting = ref(false)
@@ -138,7 +152,7 @@ async function grant() {
   }
 }
 
-onMounted(load)
+onMounted(() => { load(); loadRisks() })
 </script>
 
 <template>
@@ -153,6 +167,8 @@ onMounted(load)
 
     <div v-if="notice.text" class="mt-4" :class="notice.type === 'success' ? 'message-success' : 'message-error'">{{ notice.text }}</div>
 
+    <form class="info-tile mt-5 space-y-3" @submit.prevent="saveRisks"><h3 class="font-semibold">邀请返利反刷</h3><label class="block"><span class="label">首单最低实付（元）</span><input v-model="riskSettings.invite_min_paid" type="number" step="0.01" min="0" max="100000" class="input" required /></label><label class="flex min-h-11 items-center gap-2"><input v-model="riskSettings.block_shared_device" type="checkbox" />拦截同设备关联账号</label><label class="flex min-h-11 items-center gap-2"><input v-model="riskSettings.block_shared_ip" type="checkbox" />拦截同IP关联账号（共享网络可能误拦）</label><p class="text-xs text-ink-2">默认同IP仅预警。全额退款会撤销返利，已使用返利形成追缴记录。</p><button type="submit" class="btn-secondary" :disabled="riskSaving">保存反刷设置</button></form>
+    <section class="mt-4 space-y-2"><h3 class="font-semibold">邀请返利与同源风险</h3><p v-if="!riskRewards.length" class="text-sm text-ink-2">暂无记录</p><div v-for="reward in riskRewards" :key="reward.id" class="info-tile text-sm">订单 #{{ reward.order_id }} · 邀请人 #{{ reward.inviter_id }} → #{{ reward.invitee_id }}<span v-if="reward.risk_reason" class="ml-2 text-warning">{{ reward.risk_reason }}</span><span v-if="reward.revoked_at" class="ml-2 text-danger">已撤回</span><span v-if="Number(reward.recovery_due)>0" class="ml-2 text-danger">待追缴 {{ formatPrice(reward.recovery_due) }}</span></div><div class="flex gap-3"><button type="button" class="btn-ghost" :disabled="riskPage <= 1" @click="loadRisks(riskPage - 1)">上一页</button><button type="button" class="btn-ghost" :disabled="riskRewards.length < 20" @click="loadRisks(riskPage + 1)">下一页</button></div></section>
     <div v-if="overview" class="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5">
       <article class="stat-card"><p class="text-xs text-ink-2">已发券</p><p class="mt-2 text-xl font-semibold tabular-nums">{{ overview.issued }}</p></article>
       <article class="stat-card"><p class="text-xs text-ink-2">已使用</p><p class="mt-2 text-xl font-semibold tabular-nums">{{ overview.used }}</p></article>

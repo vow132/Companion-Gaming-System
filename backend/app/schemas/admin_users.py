@@ -35,6 +35,7 @@ class AdminUserResponse(BaseModel):
     email: str
     username: str
     role: UserRole
+    admin_role: Literal["SUPER_ADMIN", "FINANCE", "OPERATOR"] = "OPERATOR"
     is_active: bool
     is_verified: bool
     can_publish: bool = True
@@ -76,6 +77,7 @@ class AdminUserUpdate(BaseModel):
 
     username: str | None = Field(default=None, min_length=2, max_length=50)
     role: UserRole | None = None
+    admin_role: Literal["SUPER_ADMIN", "FINANCE", "OPERATOR"] | None = None
     phone: str | None = Field(default=None, max_length=20)
     bio: str | None = Field(default=None, max_length=500)
     is_verified: bool | None = None

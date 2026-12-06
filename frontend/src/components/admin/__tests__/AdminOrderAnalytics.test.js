@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+const hallCardSource = readFileSync(new URL('../../order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -12,7 +13,7 @@ const adminSource = readFileSync(new URL('../../../views/AdminView.vue', import.
 const adminWrapperSource = readFileSync(new URL('../AdminOrderAnalytics.vue', import.meta.url), 'utf8')
 const myViewSource = readFileSync(new URL('../../../views/MyOrderAnalyticsView.vue', import.meta.url), 'utf8')
 const routerSource = readFileSync(new URL('../../../router/index.js', import.meta.url), 'utf8')
-const profileSource = readFileSync(new URL('../../../views/ProfileView.vue', import.meta.url), 'utf8')
+const profileSource = readFileSync(new URL('../../settings/AccountSettings.vue', import.meta.url), 'utf8')
 const hallSource = readFileSync(new URL('../../../views/OrderHallView.vue', import.meta.url), 'utf8')
 
 function apiWith(responses = {}) {
@@ -35,10 +36,10 @@ describe('admin order analytics', () => {
     expect(componentSource).toContain('重试')
     expect(componentSource).toContain('role="alert"')
     expect(adminSource).toContain("'order-analytics'")
-    expect(adminModuleGroups(true).flatMap(group => group.items)).toContainEqual(
+    expect(adminModuleGroups(true).flatMap(group => group.items.flatMap(item => item.children || [item]))).toContainEqual(
       expect.objectContaining({ key: 'order-analytics', label: '发单数据' }),
     )
-    expect(adminModuleGroups(false).flatMap(group => group.items).map(item => item.key)).not.toContain('order-analytics')
+    expect(adminModuleGroups(false).flatMap(group => group.items.flatMap(item => item.children || [item])).map(item => item.key)).not.toContain('order-analytics')
     expect(adminWrapperSource).toContain('scope="admin"')
     expect(myViewSource).toContain('scope="self"')
     expect(routerSource).toContain("path: '/my-order-analytics'")
@@ -126,10 +127,10 @@ describe('admin order analytics', () => {
   })
 
   it('shows publisher nickname with the username fallback on order hall cards', () => {
-    expect(hallSource).toContain('function getPublisherNickname(order)')
-    expect(hallSource).toContain('order?.publisher_nickname || order?.user?.username')
-    expect(hallSource).toContain('发单人 · {{ getPublisherNickname(order) }}')
-    expect(hallSource).toContain('!bg-info-soft !text-info')
+    expect(hallSource + hallCardSource).toContain('function getPublisherNickname(order)')
+    expect(hallSource + hallCardSource).toContain('order?.publisher_nickname || order?.user?.username')
+    expect(hallSource + hallCardSource).toContain('发单人 · {{ getPublisherNickname(order) }}')
+    expect(hallSource + hallCardSource).toContain('!bg-info-soft !text-info')
   })
 
   it('loads the next page and appends the order rows', async () => {

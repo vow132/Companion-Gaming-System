@@ -40,7 +40,8 @@ _admin_url = _parsed_url.set(
     database="mysql",
 ).render_as_string(hide_password=False)
 
-_engine = create_async_engine(_test_url, echo=False, poolclass=NullPool, isolation_level="READ COMMITTED")
+_engine = create_async_engine(_test_url, echo=False, poolclass=NullPool, isolation_level="READ COMMITTED",
+                              connect_args={"init_command": "SET time_zone = '+00:00'"})
 _session_factory = async_sessionmaker(bind=_engine, class_=AsyncSession, expire_on_commit=False)
 
 
@@ -56,6 +57,8 @@ def override_async_session_factory(monkeypatch) -> None:
     monkeypatch.setattr(
         db_session_module, "async_session_factory", _session_factory
     )
+    # 单实例后台锁直接获取 engine；同样必须使用专用测试库连接。
+    monkeypatch.setattr(db_session_module, "engine", _engine)
 
 
 @pytest.fixture(scope="session")
@@ -470,6 +473,7 @@ async def admin_user(client: AsyncClient, db_session: AsyncSession, make_captcha
     result = await db_session.execute(select(User).where(User.email == "admin_test@example.com"))
     user = result.scalar_one()
     user.role = UserRole.ADMIN
+    user.admin_role = "SUPER_ADMIN"
     await db_session.commit()
 
     login_resp = await client.post("/auth/login", json={
@@ -477,7 +481,11 @@ async def admin_user(client: AsyncClient, db_session: AsyncSession, make_captcha
         "password": "AdminPass123",
     })
     assert login_resp.status_code == 200
-    return login_resp.json()
+    data = login_resp.json()
+    verification = await client.post("/admin/security/reauth", json={"password": "AdminPass123"},
+                                    headers={"Authorization": f"Bearer {data['access_token']}"})
+    assert verification.status_code == 200, verification.text
+    return data
 
 
 @pytest.fixture

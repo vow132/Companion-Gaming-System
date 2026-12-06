@@ -27,15 +27,15 @@ function updateShellHeight() {
   const rootEl = rootRef.value
   if (!rootEl) return
   let used = 0
-  const header = document.querySelector('.app-header')
+  const header = document.querySelector('.app-header, .bx-topbar')
   if (header) used += header.getBoundingClientRect().height
-  const tabbar = document.querySelector('.app-tabbar')
+  const tabbar = document.querySelector('.app-tabbar, .bx-tabbar')
   if (tabbar && getComputedStyle(tabbar).display !== 'none') {
     used += tabbar.getBoundingClientRect().height
   }
   const cs = getComputedStyle(rootEl)
   used += parseFloat(cs.paddingTop || 0) + parseFloat(cs.paddingBottom || 0)
-  const available = Math.max(window.innerHeight - used, 420)
+  const available = Math.max((window.visualViewport?.height || window.innerHeight) - used, 240)
   shellHeight.value = `${Math.round(available)}px`
 }
 

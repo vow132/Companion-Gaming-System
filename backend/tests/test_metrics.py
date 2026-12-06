@@ -5,11 +5,14 @@ import pytest
 from app.core.metrics import JOB_RUNS, track_job
 
 
-async def test_metrics_use_route_templates(client, raw_client, admin_user):
+async def test_metrics_use_route_templates(client, raw_client, admin_user, monkeypatch):
     from tests.conftest import auth_header
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "METRICS_TOKEN", "metrics-test-token")
 
     await client.get("/orders/999999", headers=auth_header(admin_user))
-    resp = await raw_client.get("http://test/metrics")
+    assert (await raw_client.get("http://test/metrics")).status_code == 403
+    resp = await raw_client.get("http://test/metrics", headers={"Authorization": "Bearer metrics-test-token"})
     assert resp.status_code == 200
     text = resp.text
     assert "http_requests_total" in text

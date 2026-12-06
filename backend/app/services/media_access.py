@@ -9,7 +9,7 @@ from app.core.config import settings
 
 
 _IMAGE_NAME = r"[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|gif|webp)"
-_PUBLIC = re.compile(rf"(?:(?:products|site|games)/{_IMAGE_NAME}|sounds/[A-Za-z0-9_-]+\.(?:mp3|wav))")
+_PUBLIC = re.compile(rf"(?:(?:products|site|games)/{_IMAGE_NAME}|avatars/[0-9]+/{_IMAGE_NAME}|sounds/[A-Za-z0-9_-]+\.(?:mp3|wav))")
 _PRIVATE = re.compile(
     rf"(?:(?:orders|deliveries)/(?:[0-9]+/)?{_IMAGE_NAME}|chat/{_IMAGE_NAME}|"
     rf"(?:withdrawals|aftersales)/[0-9]+/{_IMAGE_NAME}|booster-proof-[0-9]+-{_IMAGE_NAME})"
@@ -25,14 +25,14 @@ def is_private_key(key: str) -> bool:
 
 
 def _signature(key: str, expiry: int) -> str:
-    message = f"local-media-v1\n{key}\n{expiry}".encode()
+    message = f"local-media-v2\n{key}\n{expiry}".encode()
     return hmac.new(settings.SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()
 
 
 def local_media_url(key: str) -> str:
     if not is_private_key(key):
         raise ValueError("无效的私有媒体路径")
-    expiry = (int(time.time()) // 900 + 2) * 900
+    expiry = (int(time.time()) // 150 + 2) * 150
     return f"/uploads/{key}?expires={expiry}&signature={_signature(key, expiry)}"
 
 

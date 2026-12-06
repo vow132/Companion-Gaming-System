@@ -34,6 +34,7 @@ engine: AsyncEngine = create_async_engine(
     pool_pre_ping=False,
     connect_args={
         "connect_timeout": settings.DB_CONNECT_TIMEOUT,
+        "init_command": "SET time_zone = '+00:00'",
     },
 )
 
@@ -48,7 +49,7 @@ read_engine: AsyncEngine | None = (
         pool_timeout=settings.DB_POOL_TIMEOUT,
         pool_recycle=settings.DB_POOL_RECYCLE,
         pool_pre_ping=False,
-        connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT},
+        connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT, "init_command": "SET time_zone = '+00:00'"},
     )
     if (settings.DB_READ_URL or "").strip()
     else None

@@ -18,6 +18,7 @@ from app.models.admin_audit import AdminAuditLog
 from app.models.user import BOOSTER_ONLY_DETAIL, HALL_FORBIDDEN_DETAIL, User, UserRole
 from app.models.user_session import UserSession
 from app.services import user_session_service
+from app.services import admin_audit_service  # noqa: F401
 
 # HTTP Bearer token security scheme
 security = HTTPBearer(
@@ -141,9 +142,22 @@ async def get_current_user(
             detail="账户已被禁用",
         )
 
+    request.state.auth_sid = sid
     method = request.scope.get("method")
+    if user.role == UserRole.ADMIN:
+        from app.services.admin_security import authorize_admin_business
+        await authorize_admin_business(user, request.url.path, method or "GET", sid)
+        from app.core.client_ip import client_ip_from_request
+        db.info["admin_audit_context"] = {"ip_address": client_ip_from_request(request)[:64], "session_id": sid,
+                                         "target_ids": dict(request.path_params)}
     if user.role == UserRole.ADMIN and method in ("POST", "PUT", "PATCH", "DELETE"):
-        log = AdminAuditLog(actor_id=user.id, method=method, path=request.url.path[:512])
+        from app.core.client_ip import client_ip_from_request
+
+        log = AdminAuditLog(actor_id=user.id, method=method, path=request.url.path[:512],
+                            session_id=sid, ip_address=client_ip_from_request(request)[:64],
+                            target_ids={key: int(value) if key.endswith("_id") and str(value).isdigit() and len(str(value)) < 20 else str(value)[:100]
+                                        for key, value in request.path_params.items()},
+                            reason=(request.headers.get("X-Admin-Reason") or "")[:500] or None)
         db.add(log)
         db.info["admin_audit"] = log
     return user
@@ -253,7 +267,19 @@ def ensure_hall_access(user: User) -> None:
         )
 
 
-get_current_admin = require_role(UserRole.ADMIN)
+async def get_current_admin(
+    request: HTTPConnection,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    from app.services.admin_security import is_sensitive, permitted, require_reauth
+
+    method = request.scope.get("method", "GET")
+    if not permitted(current_user, request.url.path, method):
+        raise HTTPException(403, "当前管理员岗位没有此操作权限")
+    if is_sensitive(request.url.path, method):
+        # 已验证的 JWT 会话 ID 由 get_current_user 写入请求状态。
+        await require_reauth(current_user, getattr(request.state, "auth_sid", None))
+    return current_user
 
 
 async def get_optional_current_user(

@@ -254,9 +254,11 @@ async def test_sign_url_returns_none_for_invalid_key(db_session, cos_mode, fake_
 
 
 async def test_sign_url_reuses_cached_row_within_the_same_window(
-    db_session, cos_mode, fake_cos
+    db_session, cos_mode, fake_cos, monkeypatch
 ):
     """同窗口第二次必须拿到同一串 URL（浏览器缓存命中的唯一前提）。"""
+    now = int(url_signing.time.time())
+    monkeypatch.setattr(url_signing, "time", _FrozenTime((now // url_signing.PRIVATE_SIGN_WINDOW_SECONDS) * url_signing.PRIVATE_SIGN_WINDOW_SECONDS + 60))
     first = await url_signing.sign_url(db_session, "orders/stable.jpg")
     second = await url_signing.sign_url(db_session, "orders/stable.jpg")
     assert first and second
@@ -277,7 +279,7 @@ async def test_sign_url_reuses_cached_row_within_the_same_window(
 def _expected_expire_dt() -> datetime:
     """当前窗口到期瞬间对应的 naive UTC datetime。"""
     return datetime.fromtimestamp(
-        url_signing.next_expire_at(), tz=timezone.utc
+        (int(url_signing.time.time()) // url_signing.PRIVATE_SIGN_WINDOW_SECONDS + 1) * url_signing.PRIVATE_SIGN_WINDOW_SECONDS, tz=timezone.utc
     ).replace(tzinfo=None)
 
 
@@ -288,8 +290,8 @@ async def test_sign_url_regenerates_when_remaining_below_safety_and_upserts(
     first = await url_signing.sign_url(db_session, "orders/near-expiry.jpg")
     assert first
 
-    # 把「现在」推到窗口末尾前 30 分钟：仍在同一个 7 天窗口内
-    near_end = url_signing.next_expire_at() - 1800
+    # 私有图片仅5分钟，最后10秒时提前重签同一窗口。
+    near_end = int(_expected_expire_dt().replace(tzinfo=timezone.utc).timestamp()) - 10
     monkeypatch.setattr(url_signing, "time", _FrozenTime(near_end))
 
     second = await url_signing.sign_url(db_session, "orders/near-expiry.jpg")
@@ -315,7 +317,7 @@ async def test_sign_url_generates_new_row_in_a_new_window(
     first = await url_signing.sign_url(db_session, "orders/next-window.jpg")
     assert first
 
-    monkeypatch.setattr(url_signing, "time", _FrozenTime(url_signing.next_expire_at()))
+    monkeypatch.setattr(url_signing, "time", _FrozenTime(_expected_expire_dt().replace(tzinfo=timezone.utc).timestamp()))
     second = await url_signing.sign_url(db_session, "orders/next-window.jpg")
     assert second and second != first
     assert len(fake_cos.calls) == 2

@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 
+from app.schemas.serializers import AvatarUrl
 from app.models.user import UserRole
 from app.schemas.serializers import serialize_datetime_utc
 
@@ -189,6 +190,22 @@ class UserUpdate(BaseModel):
         description="个人简介",
     )
 
+    @field_validator("username")
+    @classmethod
+    def strip_username(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("用户名至少需要两个非空白字符")
+        return value
+
+    @field_validator("avatar_url")
+    @classmethod
+    def owned_avatar(cls, value: str | None) -> str | None:
+        from app.core.avatar import validate_avatar_write
+        return validate_avatar_write(value)
+
 
 class PasswordChange(BaseModel):
     """Schema for changing password."""
@@ -219,6 +236,17 @@ class PasswordChange(BaseModel):
         return v
 
 
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(min_length=1, max_length=10)
+    new_password: str = Field(min_length=8, max_length=100)
+
+    @field_validator("new_password")
+    @classmethod
+    def strong_password(cls, value: str) -> str:
+        return PasswordChange.validate_new_password(value)
+
+
 # =============================================================================
 # OUTPUT SCHEMAS (Response Bodies)
 # =============================================================================
@@ -231,6 +259,7 @@ class UserResponse(BaseModel):
     username: str = Field(description="用户名")
     role: UserRole = Field(description="用户角色（非管理员均显示为打手）")
     display_role: UserRole = Field(description="前端展示角色")
+    admin_role: str = "OPERATOR"
     is_active: bool = Field(description="是否激活")
     is_verified: bool = Field(description="是否验证")
     can_publish: bool = Field(default=True, description="是否已开通发单权限（can_publish）")
@@ -246,7 +275,7 @@ class UserResponse(BaseModel):
     gender: str | None = Field(default=None, description="性别 MALE/FEMALE")
     booster_level: str = Field(default="NORMAL", description="打手等级 NORMAL/ACE")
     work_status: str = Field(default="AVAILABLE", description="接单状态 AVAILABLE/BUSY/RESTING")
-    avatar_url: str | None = Field(default=None, description="头像URL")
+    avatar_url: AvatarUrl = Field(default=None, description="头像URL")
     phone: str | None = Field(default=None, description="手机号")
     bio: str | None = Field(default=None, description="个人简介")
     created_at: datetime = Field(description="注册时间")
@@ -292,7 +321,7 @@ class BoosterProfileResponse(BaseModel):
 
     id: int = Field(description="用户ID")
     username: str = Field(description="用户名")
-    avatar_url: str | None = Field(default=None, description="头像URL")
+    avatar_url: AvatarUrl = Field(default=None, description="头像URL")
     bio: str | None = Field(default=None, description="个人简介")
     created_at: datetime = Field(description="注册时间")
 

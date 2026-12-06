@@ -129,9 +129,9 @@ async def test_search_matches_username_and_email_without_email_and_balances(
         db_session,
         username="AlphaCandidate",
         email="alpha.login@example.com",
-        avatar_url="/avatars/alpha.png",
         deposit_balance="123.45",
     )
+    alpha.avatar_url = f"/uploads/avatars/{alpha.id}/alpha.png"
     beta = await _make_user(
         db_session,
         username="BetaCandidate",
@@ -150,7 +150,7 @@ async def test_search_matches_username_and_email_without_email_and_balances(
     item = body["results"][0]
     assert item["id"] == alpha.id
     assert item["username"] == "AlphaCandidate"
-    assert item["avatar_url"] == "/avatars/alpha.png"
+    assert item["avatar_url"] == f"/uploads/avatars/{alpha.id}/alpha.png"
     assert _as_decimal(item["deposit_balance"]) == Decimal("123.45")
     assert item["can_accept"] is True
     assert set(item) == CANDIDATE_KEYS

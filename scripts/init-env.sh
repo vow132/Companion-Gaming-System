@@ -50,6 +50,7 @@ values = {
     "MYSQL_ROOT_PASSWORD": root_pw,
     "MYSQL_PASSWORD": db_pw,
     "SECRET_KEY": secret,
+    "METRICS_TOKEN": secrets.token_urlsafe(32),
     "DATA_ENCRYPTION_KEYS": enc_keys,
     "DEFAULT_ADMIN_PASSWORD": admin_pw,
     "MYSQL_INNODB_BUFFER_POOL_SIZE": f"{pool_mb}M",

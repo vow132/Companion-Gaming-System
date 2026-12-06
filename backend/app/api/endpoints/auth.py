@@ -16,6 +16,7 @@ from app.core.post_commit import run_after_commit
 from app.core.security import (
     LOGIN_CHALLENGE_TTL,
     create_login_challenge,
+    ahash_password,
     token_session_version,
     verify_token,
 )
@@ -28,6 +29,7 @@ from app.schemas.user import (
     LoginVerifyRequest,
     MessageResponse,
     PasswordChange,
+    PasswordResetRequest,
     TokenRefresh,
     TokenResponse,
     UserLogin,
@@ -46,6 +48,40 @@ from app.services.site_setting_service import (
 from app.services.user_service import get_user_service
 
 router = APIRouter(prefix="/auth", tags=["认证"])
+
+
+@router.post("/password-reset/code", response_model=MessageResponse, summary="获取找回密码验证码")
+async def send_password_reset_code(payload: EmailCodeRequest, db: DatabaseSession, request: Request):
+    ip = client_ip_from_request(request)
+    await enforce_key_limit(f"password_reset_code:ip:{ip}", 10, 3600, code="email_code_rate_limited")
+    setting = await get_or_create_site_setting(db)
+    if setting.registration_captcha_enabled and not await captcha_service.averify(
+        payload.captcha_id, payload.captcha_code, "register"
+    ):
+        raise HTTPException(400, detail={"code": "captcha_invalid", "message": "图形验证码错误或已过期"})
+    user = await get_user_service(db).get_user_by_email(str(payload.email))
+    if user is not None and user.is_active:
+        await email_code_service.issue_and_send(db, setting, email=user.email, purpose="password_reset", ip_address=ip)
+    return MessageResponse(message="若邮箱对应有效账号，验证码已发送，请检查邮箱", success=True)
+
+
+@router.post("/password-reset", response_model=MessageResponse, summary="通过邮箱重置密码")
+async def reset_password(payload: PasswordResetRequest, db: DatabaseSession, request: Request):
+    ip = client_ip_from_request(request)
+    await enforce_key_limit(f"password_reset:ip:{ip}", 20, 600, code="password_reset_rate_limited")
+    await email_code_service.verify(db, email=str(payload.email), purpose="password_reset", code=payload.code)
+    user = await get_user_service(db).get_user_by_email(str(payload.email))
+    if user is None or not user.is_active:
+        raise HTTPException(400, detail="验证码错误或已过期")
+    # Serialized with other password/session mutations; all old tokens become invalid.
+    from sqlalchemy import select
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    await db.refresh(user)
+    user.hashed_password = await ahash_password(payload.new_password)
+    user.token_version += 1
+    sids = await user_session_service.revoke_all(db, user.id, "password_changed")
+    await _close_revoked_sessions(user.id, sids, code=4001, reason="password changed")
+    return MessageResponse(message="密码已重置，请重新登录", success=True)
 
 # 撞库防护（次数, 窗口秒）：按 IP 放宽到 60 次/分钟，同一网吧/工作室共用出口
 # IP 的打手集中上线不会被误伤；按账号 30 次/15 分钟，换 IP 也挡得住。
@@ -116,7 +152,16 @@ async def _issue_session_tokens(
         ip_address=client_ip_from_request(request),
         remember=remember,
     )
-    await _close_revoked_sessions(user.id, revoked_sids)
+    if revoked_sids:
+        from sqlalchemy import select
+        from app.models.user_session import UserSession
+        limited = set((await db.scalars(select(UserSession.sid).where(
+            UserSession.user_id == user.id, UserSession.sid.in_(revoked_sids),
+            UserSession.revoked_reason == "device_limit",
+        ))).all())
+        await _close_revoked_sessions(user.id, [sid for sid in revoked_sids if sid in limited])
+        await _close_revoked_sessions(user.id, [sid for sid in revoked_sids if sid not in limited],
+                                      code=4001, reason="session replaced")
     tokens = get_user_service(db).create_tokens(
         user, session.sid, refresh_expires_at=session.expires_at
     )
@@ -333,7 +378,7 @@ async def login(
     ip = client_ip_from_request(request)
     await enforce_key_limit(f"login:ip:{ip}", *LOGIN_IP_LIMIT, code="login_rate_limited")
     await enforce_key_limit(
-        f"login:email:{email_code_service.normalize_email(credentials.email)}",
+        f"login:email_ip:{email_code_service.normalize_email(credentials.email)}:{ip}",
         *LOGIN_ACCOUNT_LIMIT,
         code="login_rate_limited",
     )

@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
+from app.schemas.serializers import AvatarUrl
 from app.core.money import resolve_service_fee_rate
 from app.core.privacy import mask_email
 from app.models.order import DEFAULT_PAYOUT_DELAY_DAYS, PaymentStatus, ClaimStatus
@@ -628,7 +629,7 @@ class DesignatedBoosterBrief(BaseModel):
 
     id: int
     username: str
-    avatar_url: str | None = Field(default=None, description="头像地址")
+    avatar_url: AvatarUrl = Field(default=None, description="头像地址")
 
     model_config = ConfigDict(from_attributes=True)
 

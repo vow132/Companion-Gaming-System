@@ -1,0 +1,116 @@
+"""岗位权限和与设备会话绑定的短期高危授权。"""
+import time
+import re
+from datetime import UTC, datetime
+
+from fastapi import HTTPException
+
+from app.core import redis_client
+from app.core.config import settings
+from app.models.user import UserRole
+
+REAUTH_SECONDS = 600
+_reauth: dict[str, float] = {}
+_OPERATOR_PREFIXES = (
+    "/orders", "/games", "/products", "/announcements", "/moderation",
+    "/publish-permission", "/dashboard", "/order-analytics", "/marketing", "/after-sales",
+)
+_FINANCE_PREFIXES = (
+    "/withdrawals", "/withdrawal", "/wallets", "/finance", "/service-fee",
+    "/platform-income", "/deposit", "/recharge", "/dashboard", "/order-analytics", "/orders", "/after-sales",
+)
+
+
+def admin_role(user) -> str:
+    return getattr(user, "admin_role", None) or "OPERATOR"
+
+
+def ensure_super_admin(user) -> None:
+    if user.role != UserRole.ADMIN or admin_role(user) != "SUPER_ADMIN":
+        raise HTTPException(403, "此操作仅限超级管理员")
+
+
+def permitted(user, path: str, method: str = "GET") -> bool:
+    if user.role != UserRole.ADMIN:
+        return False
+    if admin_role(user) == "SUPER_ADMIN":
+        return True
+    suffix = path.split("/admin", 1)[-1]
+    if suffix.startswith("/security/reauth") or suffix == "/todos":
+        return True
+    # 运营可审核入驻和发单权限，但不能改管理员、密码或余额。
+    if suffix.startswith("/users"):
+        if admin_role(user) == "OPERATOR":
+            return method == "GET" or suffix.endswith(("/review", "/restrictions", "/bulk-publish-permission"))
+        return (method == "GET" and suffix.endswith(("/balance", "/transactions"))) or (
+            method == "POST" and suffix.endswith(("/adjust-balance", "/adjust-deposit"))
+        )
+    if suffix.startswith("/orders") and method != "GET":
+        return suffix.endswith("/assign") if admin_role(user) == "OPERATOR" else not suffix.endswith("/assign")
+    if suffix.startswith("/after-sales") and method != "GET":
+        return admin_role(user) == "FINANCE"
+    if suffix.startswith("/service-fee") and method != "GET":
+        return False
+    prefixes = _OPERATOR_PREFIXES if admin_role(user) == "OPERATOR" else _FINANCE_PREFIXES
+    return any(suffix == prefix or suffix.startswith(prefix + "/") for prefix in prefixes)
+
+
+def is_sensitive(path: str, method: str) -> bool:
+    suffix = path.split("/admin", 1)[-1]
+    if suffix.startswith("/backup"):
+        return "/download" in suffix or method != "GET"
+    if method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return False
+    return (
+        suffix.startswith(("/payment", "/storage", "/mail", "/wallets", "/service-fee"))
+        or (suffix.startswith("/users") and (method == "PATCH" or suffix.endswith(("/reset-password", "/balance", "/adjust-balance", "/adjust-deposit"))))
+        or (suffix.startswith("/orders") and not suffix.endswith("/assign"))
+        or suffix.startswith("/after-sales")
+        or (suffix.startswith("/withdrawals") and ("mark-paid" in suffix or "import-receipt" in suffix))
+    )
+
+
+async def authorize_admin_business(user, path: str, method: str, sid: str) -> None:
+    """业务路由的 CurrentUser 也必须遵守后台岗位，不能凭 ADMIN 绕过。"""
+    suffix = path.removeprefix(settings.API_V1_PREFIX)
+    if method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return
+    if re.match(r"^/orders/[0-9]+(?:/|$)", suffix):
+        if re.fullmatch(r"/orders/[0-9]+/attachments(?:/[0-9]+)?", suffix) and method in ("POST", "DELETE"):
+            if admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
+                raise HTTPException(403, "当前管理员岗位没有此操作权限")
+            return
+        if admin_role(user) not in ("SUPER_ADMIN", "FINANCE"):
+            raise HTTPException(403, "订单资金与结算操作仅限财务或超级管理员")
+        await require_reauth(user, sid)
+    elif suffix in ("/orders", "/orders/", "/orders/create", "/orders/analyze") and admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
+        raise HTTPException(403, "当前管理员岗位没有发单权限")
+
+
+def _key(user, sid: str) -> str:
+    return f"{user.id}:{sid}:{user.token_version}"
+
+
+async def grant_reauth(user, sid: str) -> datetime:
+    key = _key(user, sid)
+    client = redis_client.get_redis()
+    if client is not None:
+        await client.set(redis_client.key("admin_reauth", key), "1", ex=REAUTH_SECONDS)
+    else:
+        now = time.monotonic()
+        for stale in [k for k, expiry in _reauth.items() if expiry <= now]:
+            _reauth.pop(stale, None)
+        if len(_reauth) >= 10000:
+            raise HTTPException(503, "验证服务繁忙，请稍后重试")
+        _reauth[key] = now + REAUTH_SECONDS
+    return datetime.fromtimestamp(time.time() + REAUTH_SECONDS, UTC)
+
+
+async def require_reauth(user, sid: str | None) -> None:
+    if not settings.ADMIN_REAUTH_REQUIRED:
+        return
+    client = redis_client.get_redis()
+    key = _key(user, sid or "")
+    valid = await client.get(redis_client.key("admin_reauth", key)) if client is not None else _reauth.get(key, 0) > time.monotonic()
+    if not valid:
+        raise HTTPException(403, "请先验证管理员密码", headers={"X-Admin-Reauth": "required"})

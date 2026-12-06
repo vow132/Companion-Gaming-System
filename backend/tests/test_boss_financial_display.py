@@ -33,7 +33,10 @@ async def test_zero_payout_settled_coupon_cannot_be_restored(
     assert review.status_code == 200, review.text
     closed = await client.put(f'/orders/{oid}/claim-control', json={'action': 'close'}, headers=auth_header(admin_user))
     assert closed.status_code == 200, closed.text
-    assert await _wallet(db_session, registered_user) == (Decimal('155'), Decimal('0'))
+    # Explicit zero is a zero net award, so the unawarded principal is
+    # returned. An implicit zero at a 100% fee still consumes the served slot.
+    expected_balance = Decimal('200') if explicit_zero else Decimal('155')
+    assert await _wallet(db_session, registered_user) == (expected_balance, Decimal('0'))
     mine = (await client.get('/marketing/coupons', headers=auth_header(registered_user))).json()
     assert mine[0]['status'] == 'USED' and mine[0]['order_id'] == oid
 
@@ -46,6 +49,29 @@ async def test_zero_payout_settled_coupon_cannot_be_restored(
     await db_session.execute(delete(WalletTransaction).where(WalletTransaction.order_id == oid))
     await db_session.flush()
     assert not await restore_coupon_if_unserved(db_session, order, held_after=Decimal('0'))
+
+
+async def test_single_slot_explicit_zero_returns_principal_without_restoring_served_coupon(
+    client, admin_user, registered_user, booster_user, db_session,
+):
+    template = await _template(client, admin_user, discount_amount='10', min_order_amount='0')
+    await _fund(client, admin_user, registered_user, 200)
+    coupon = await _claim(client, registered_user, template['id'])
+    created = await _publish(client, registered_user, price='50', coupon_id=coupon['id'])
+    assert created.status_code == 201, created.text
+    oid = created.json()['id']
+    assert (await client.put(f'/orders/{oid}/accept', headers=auth_header(booster_user))).status_code == 200
+    assert (await client.put(f'/orders/{oid}/deliver', headers=auth_header(booster_user))).status_code == 200
+    claim = (await client.get(f'/orders/{oid}/claims', headers=auth_header(admin_user))).json()['items'][0]
+    reviewed = await client.put(f"/orders/{oid}/claims/{claim['id']}/review", json={'action': 'approve', 'amount': '0'},
+                                headers=auth_header(admin_user))
+    assert reviewed.status_code == 200, reviewed.text
+    assert await _wallet(db_session, registered_user) == (Decimal('200'), Decimal('0'))
+    assert (await _wallet(db_session, booster_user))[0] == Decimal('0')
+    mine = (await client.get('/marketing/coupons', headers=auth_header(registered_user))).json()
+    assert mine[0]['status'] == 'USED' and mine[0]['order_id'] == oid
+    reused = await _publish(client, registered_user, coupon_id=coupon['id'])
+    assert reused.status_code == 400, reused.text
 
 
 async def test_cancelled_coupon_slot_list_and_detail_use_net_paid_principal(

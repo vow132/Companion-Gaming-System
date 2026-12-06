@@ -106,10 +106,11 @@ async def test_wrong_password_is_reported_in_chinese(smtp_server):
     assert smtp_server.messages == []
 
 
-async def test_unreachable_server_is_reported():
+async def test_unreachable_server_is_reported(monkeypatch):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
+    monkeypatch.setattr(mail_service.settings, "SMTP_INTERNAL_RELAY", f"127.0.0.1:{port}")
     with pytest.raises(mail_service.MailError, match="无法连接"):
         await mail_service.send_mail(_config(port), to="a@example.com", subject="s", text="t")
 

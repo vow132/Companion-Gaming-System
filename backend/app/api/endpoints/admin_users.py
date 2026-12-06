@@ -75,6 +75,7 @@ def _user_response(user: User, wallet: Wallet | None) -> AdminUserResponse:
         email=user.email,
         username=user.username,
         role=user.role,
+        admin_role=user.admin_role,
         is_active=user.is_active,
         is_verified=user.is_verified,
         can_publish=user.can_publish,
@@ -97,6 +98,20 @@ async def _load_user(user_id: int, db: DatabaseSession, *, lock: bool = False) -
     return user
 
 
+async def _record_bulk_publish_audit(db, *, can_publish: bool, scope: str, user_ids: list[int] | None = None):
+    audit = db.info.get("admin_audit")
+    if audit is None:
+        return
+    filters = [User.id.in_(user_ids)] if user_ids is not None else [User.role != UserRole.ADMIN, User.is_active.is_(True)]
+    counts = (await db.execute(select(User.can_publish, User.publish_banned, func.count(User.id))
+                              .where(*filters).group_by(User.can_publish, User.publish_banned))).all()
+    audit.reason = "批量开通发单权限" if can_publish else "批量撤销发单权限"
+    audit.target_ids = {"scope": scope, "user_ids": (user_ids or [])[:100], "count": sum(int(row[2]) for row in counts)}
+    audit.changes = [{"table": "users", "action": "bulk_update",
+                      "before": [{"can_publish": row[0], "publish_banned": row[1], "count": int(row[2])} for row in counts],
+                      "after": _bulk_publish_values(can_publish)}]
+
+
 @router.get("", response_model=AdminUserListResponse)
 async def list_admin_users(
     db: DatabaseSession,
@@ -112,8 +127,8 @@ async def list_admin_users(
 ) -> AdminUserListResponse:
     filters = []
     if query and query.strip():
-        term = f"%{query.strip()}%"
-        filters.append(or_(User.email.ilike(term), User.username.ilike(term)))
+        term = query.strip()
+        filters.append(or_(User.email.contains(term, autoescape=True), User.username.contains(term, autoescape=True)))
     if role is not None:
         filters.append(User.role == role)
     if is_active is not None:
@@ -166,6 +181,7 @@ async def bulk_update_publish_permission(
         target_ids = [int(uid) for uid in result.scalars().all()]
         skipped = len(unique_ids) - len(target_ids)
         if target_ids:
+            await _record_bulk_publish_audit(db, can_publish=payload.can_publish, scope="selected", user_ids=target_ids)
             values = _bulk_publish_values(payload.can_publish)
             await db.execute(
                 update(User).where(User.id.in_(target_ids)).values(**values)
@@ -175,6 +191,7 @@ async def bulk_update_publish_permission(
         return BulkPublishPermissionResponse(updated=len(target_ids), skipped=skipped)
 
     # 全量分支：一条 UPDATE 直接改库，不把全部非管理员 ID 物化进内存
+    await _record_bulk_publish_audit(db, can_publish=payload.can_publish, scope="all")
     result = await db.execute(
         update(User)
         .where(
@@ -237,6 +254,16 @@ async def get_admin_user(
     return AdminUserDetailResponse(**_user_response(user, wallet).model_dump(), phone=user.phone, bio=user.bio)
 
 
+@router.get("/{user_id}/balance", summary="财务调账预览")
+async def get_admin_user_balance_preview(user_id: int, db: DatabaseSession,
+                                         current_admin: Annotated[User, Depends(get_current_admin)]):
+    user = await _load_user(user_id, db)
+    wallet = await db.scalar(select(Wallet).where(Wallet.user_id == user_id))
+    summary = _summary(wallet)
+    return {"id": user.id, "username": user.username, "role": user.role.value,
+            "wallet": {"available": summary.available, "deposit_balance": summary.deposit_balance}}
+
+
 @router.patch("/{user_id}", response_model=AdminUserDetailResponse)
 async def update_admin_user(
     user_id: int,
@@ -248,6 +275,19 @@ async def update_admin_user(
         await lock_publish_permission_admin(db, current_admin.id)
     user = await _load_user(user_id, db, lock=True)
     data = payload.model_dump(exclude_unset=True)
+    if data.get("admin_role") is not None or data.get("role") == UserRole.ADMIN or user.role == UserRole.ADMIN:
+        from app.services.admin_security import ensure_super_admin
+        ensure_super_admin(current_admin)
+    if data.get("admin_role") is not None and data.get("role", user.role) != UserRole.ADMIN:
+        raise HTTPException(400, "仅管理员账号可以设置岗位权限")
+    if data.get("role") == UserRole.ADMIN and user.role != UserRole.ADMIN:
+        data.setdefault("admin_role", "OPERATOR")
+        payload = AdminUserUpdate(**data)
+    if user.id == current_admin.id and data.get("admin_role", user.admin_role) != "SUPER_ADMIN":
+        raise HTTPException(400, "不能降低自己的超级管理员权限")
+    if data.get("admin_role") is not None and data["admin_role"] != user.admin_role:
+        from app.services.user_session_service import invalidate_role_sessions
+        await invalidate_role_sessions(db, user)
     # 显式传 publish_banned=null 视为不修改，避免把非空列写成 NULL；
     # 其余已传字段语义保持不变。
     if "publish_banned" in data and data["publish_banned"] is None:
@@ -462,7 +502,9 @@ async def adjust_admin_user_deposit(
     delta 为正存入、为负扣出；扣出后保证金不得为负（否则 400），
     每次调整都会落一条 WalletTransaction 流水。
     """
-    await _load_user(user_id, db)
+    user = await _load_user(user_id, db)
+    if payload.delta > 0 and user.role != UserRole.BOOSTER:
+        raise HTTPException(403, "仅打手账号可以存入保证金；历史错误余额可扣出纠正")
     wallet_service = get_wallet_service(db)
     wallet = await wallet_service.get_or_create_wallet(user_id)
     transaction = await wallet_service.adjust_deposit(

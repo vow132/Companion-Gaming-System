@@ -6,7 +6,7 @@ Defines booster-published service cards for the marketplace.
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, ForeignKey, Numeric, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -83,6 +83,7 @@ class BoosterService(TimestampMixin, Base):
         String(10), default="HOUR", server_default="HOUR", nullable=False
     )
     cover_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    moderation_hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", nullable=False)
 
     booster: Mapped["User"] = relationship(
         "User",

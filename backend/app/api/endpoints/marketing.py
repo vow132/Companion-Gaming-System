@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser, DatabaseSession, get_current_admin
@@ -27,6 +28,8 @@ from app.schemas.marketing import (
     GrantRequest,
     InviteInfoResponse,
     MarketingOverview,
+    MarketingSettingPayload,
+    InviteRewardResponse,
     UserCouponResponse,
 )
 from app.services import marketing_service
@@ -34,6 +37,23 @@ from app.services import marketing_service
 router = APIRouter(prefix="/marketing", tags=["营销"])
 admin_router = APIRouter(prefix="/admin/marketing", tags=["admin-marketing"])
 AdminUser = Annotated[User, Depends(get_current_admin)]
+
+
+class InviteRecoveryRequest(BaseModel):
+    amount: Decimal = Field(gt=0)
+
+
+@router.get("/invite/recovery")
+async def my_invite_recovery(current_user: CurrentUser, db: DatabaseSession):
+    return {"recovery_due": await marketing_service.invite_reward_reserve(db, current_user.id)}
+
+
+@router.post("/invite/recovery")
+async def repay_invite_recovery(payload: InviteRecoveryRequest, current_user: CurrentUser, db: DatabaseSession):
+    from app.api.rate_limit import enforce_user_limit
+    await enforce_user_limit(current_user.id, "invite_recovery", 10, 60, code="marketing_rate_limited")
+    amount = await marketing_service.repay_invite_debt(db, current_user, payload.amount)
+    return {"recovered": amount, "recovery_due": await marketing_service.invite_reward_reserve(db, current_user.id)}
 
 
 def _coupon_response(coupon: UserCoupon) -> UserCouponResponse:
@@ -229,6 +249,10 @@ async def marketing_overview(db: DatabaseSession, _admin: AdminUser) -> Marketin
             )
         )
     ).scalar()
+    from app.models.platform_income import PlatformIncome
+    recovered = await db.scalar(select(func.sum(PlatformIncome.amount)).where(
+        PlatformIncome.source.in_(("AFTERSALE_SUBSIDY_RECOVERY", "INVITE_REWARD_RECOVERY", "INVITE_REWARD_RECOVERY_REVERSAL"))))
+    subsidy = Decimal(str(subsidy or 0)) - Decimal(str(recovered or 0))
     invited = (await db.execute(select(func.count(User.id)).where(User.invited_by_id.is_not(None)))).scalar() or 0
     rewards = (await db.execute(select(func.count(InviteReward.id)))).scalar() or 0
     return MarketingOverview(
@@ -241,3 +265,24 @@ async def marketing_overview(db: DatabaseSession, _admin: AdminUser) -> Marketin
 
 
 __all__ = ["router", "admin_router", "STATUS_UNUSED"]
+
+
+@admin_router.get("/settings", response_model=MarketingSettingPayload)
+async def get_marketing_policy(db: DatabaseSession, _admin: AdminUser):
+    return await marketing_service.get_marketing_setting(db)
+
+
+@admin_router.put("/settings", response_model=MarketingSettingPayload)
+async def update_marketing_policy(payload: MarketingSettingPayload, db: DatabaseSession, _admin: AdminUser):
+    policy = await marketing_service.get_marketing_setting(db)
+    for key, value in payload.model_dump().items():
+        setattr(policy, key, value)
+    await db.flush()
+    return policy
+
+
+@admin_router.get("/invite-rewards", response_model=list[InviteRewardResponse])
+async def list_invite_rewards(db: DatabaseSession, _admin: AdminUser,
+                              page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100)):
+    return list((await db.scalars(select(InviteReward).order_by(InviteReward.id.desc())
+                                  .offset((page-1)*page_size).limit(page_size))).all())

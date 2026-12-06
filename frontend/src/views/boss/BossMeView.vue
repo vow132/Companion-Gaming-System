@@ -13,7 +13,9 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const wallet = ref(null)
-const counts = ref({ PENDING: 0, LOCKED: 0, DELIVERED: 0, COMPLETED: 0 })
+const walletError = ref('')
+const walletLoading = ref(false)
+const counts = ref({ PENDING: 0, LOCKED: 0, DELIVERED: 0, COMPLETED: 0, AFTER_SALE: 0 })
 const application = ref(null)
 
 const user = computed(() => authStore.user)
@@ -22,16 +24,25 @@ const ORDER_TABS = [
   { key: 'LOCKED', label: '进行中' },
   { key: 'DELIVERED', label: '待确认' },
   { key: 'COMPLETED', label: '已完成' },
+  { key: 'AFTER_SALE', label: '售后中' },
 ]
 const APP_STATUS = { NONE: '', PENDING: '审核中', APPROVED: '已通过', REJECTED: '未通过' }
 
 const links = computed(() => [
   { key: 'custom', label: '发布需求', hint: '自定义发单到大厅', icon: 'plus', to: { name: 'order-create' } },
-  authStore.isBooster
+  !authStore.isAdmin && (authStore.isBooster
     ? { key: 'desk', label: '打手工作台', hint: '去大厅接单', icon: 'briefcase', to: { name: 'hall' } }
-    : { key: 'apply', label: '申请入驻', hint: APP_STATUS[application.value?.status] || '成为达人赚取收益', icon: 'spark', to: { name: 'boss-apply' } },
+    : { key: 'apply', label: '申请入驻', hint: APP_STATUS[application.value?.status] || '成为达人赚取收益', icon: 'spark', to: { name: 'boss-apply' } }),
   authStore.isBooster && { key: 'profile', label: '达人资料', hint: '接单状态与可接服务', icon: 'user', to: { name: 'booster-desk' } },
+  authStore.isBooster && { key: 'claims', label: '我的接单', hint: '已接订单与交付', icon: 'briefcase', to: { name: 'orders', query: { tab: 'claims' } } },
+  authStore.isBooster && { key: 'services', label: '我的个人服务卡', hint: '管理报价与上下架', icon: 'receipt', to: { name: 'booster-desk', hash: '#services' } },
+  authStore.isBooster && { key: 'deposit', label: '我的保证金', hint: '接单额度与权益', icon: 'shield', to: { name: 'deposit' } },
+  { key: 'account', label: '个人资料与密码', hint: '账号安全', icon: 'user', to: { name: 'settings', query: { tab: 'account' } } },
+  { key: 'afterSales', label: '我的售后', hint: '进度与退款', icon: 'receipt', to: { name: 'orders', query: { tab: 'published', status: 'AFTER_SALE' } } },
+  authStore.canPublish && { key: 'blacklist', label: '黑名单管理', hint: '管理限制联系的用户', icon: 'shield', to: { name: 'blacklist' } },
+  { key: 'permission', label: '发单权限', hint: authStore.canPublish ? '已开通' : '尚未开通', icon: 'check', to: { name: 'publish-permission' } },
   authStore.isAdmin && { key: 'admin', label: '管理后台', hint: '', icon: 'settings', to: { name: 'admin' } },
+  !authStore.isAdmin && { key: 'favorites', label: '我的关注', hint: '常用达人', icon: 'star', to: { name: 'boss-favorites' } },
   { key: 'coupons', label: '我的优惠券', hint: '领券与用券', icon: 'receipt', to: { name: 'boss-coupons' } },
   { key: 'invite', label: '邀请好友', hint: '好友首单后得返利', icon: 'users', to: { name: 'boss-invite' } },
   { key: 'wallet', label: '我的钱包', hint: '充值与流水', icon: 'wallet', to: { name: 'wallet' } },
@@ -46,6 +57,14 @@ async function loadCounts() {
   counts.value = Object.fromEntries(results)
 }
 
+async function loadWallet() {
+  walletLoading.value = true
+  walletError.value = ''
+  try { wallet.value = await bossApi.wallet() }
+  catch { walletError.value = '余额读取失败，请重试'; wallet.value = null }
+  finally { walletLoading.value = false }
+}
+
 async function logout() {
   await authStore.signOut().catch(() => {})
   router.push({ name: 'home' })
@@ -53,7 +72,7 @@ async function logout() {
 
 onMounted(async () => {
   if (!authStore.accessToken) return
-  wallet.value = await bossApi.wallet().catch(() => null)
+  loadWallet()
   loadCounts()
   if (!authStore.isBooster && !authStore.isAdmin) {
     application.value = await bossApi.boosterApplication().catch(() => null)
@@ -94,12 +113,14 @@ onMounted(async () => {
             <div>
               <p class="text-xs bx-faint">可用余额</p>
               <p class="mt-1 flex items-baseline gap-1">
-                <span class="bx-display text-xl">¥</span>
-                <span class="bx-display text-5xl bx-num">{{ formatMoney(wallet?.available_balance ?? 0) }}</span>
+                <span v-if="wallet" class="bx-display text-xl">¥</span>
+                <span class="bx-display text-5xl bx-num">{{ wallet ? formatMoney(wallet.available_balance) : '—' }}</span>
               </p>
+              <p v-if="walletLoading" class="mt-2 text-xs bx-muted" role="status">正在读取余额…</p>
+              <p v-else-if="walletError" class="mt-2 text-xs bx-muted" role="alert">{{ walletError }} <button type="button" class="underline" @click="loadWallet">重试</button></p>
               <p v-if="Number(wallet?.frozen_balance) > 0" class="mt-1 text-xs bx-faint bx-num">托管中 ¥{{ formatMoney(wallet.frozen_balance) }}</p>
             </div>
-            <router-link :to="{ name: 'wallet' }" class="bx-btn bx-btn-primary bx-btn-sm">充值</router-link>
+            <router-link :to="{ name: 'wallet', query: { recharge: '1' } }" class="bx-btn bx-btn-primary bx-btn-sm">充值</router-link>
           </div>
         </section>
 
@@ -108,7 +129,7 @@ onMounted(async () => {
             <h2 class="font-semibold">我的订单</h2>
             <router-link :to="{ name: 'boss-orders' }" class="flex items-center gap-1 text-sm bx-muted">全部 <BxIcon name="chevron" :size="14" /></router-link>
           </div>
-          <div class="mt-4 grid grid-cols-4 text-center">
+          <div class="mt-4 grid grid-cols-5 text-center">
             <router-link
               v-for="tab in ORDER_TABS"
               :key="tab.key"

@@ -23,19 +23,20 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.mysql import insert as mysql_insert
 
 from app.core.config import settings
-from app.models.email_code import EmailCode
+from app.models.email_code import EmailCode, EmailCodeLock
 from app.services import mail_service
 
-PURPOSES = ("register", "login")
+PURPOSES = ("register", "login", "password_reset")
 CODE_TTL = timedelta(minutes=10)
 MAX_ATTEMPTS = 5
 RESEND_INTERVAL_SECONDS = 60
 HOURLY_LIMIT = 10
 RETENTION = timedelta(days=1)
 
-_PURPOSE_LABELS = {"register": "注册", "login": "登录"}
+_PURPOSE_LABELS = {"register": "注册", "login": "登录", "password_reset": "重置密码"}
 
 
 def _now() -> datetime:
@@ -88,12 +89,19 @@ async def issue(
     email = normalize_email(email)
     now = _now()
 
+    # Lock a durable unique row even when no previous code exists. The insert
+    # waits for concurrent issuers and the row lock lives until commit/rollback.
+    lock_key = hashlib.sha256(f"{purpose}:{email}".encode()).hexdigest()
+    await db.execute(mysql_insert(EmailCodeLock).values(key=lock_key, touched_at=now).on_duplicate_key_update(touched_at=now))
+    await db.execute(select(EmailCodeLock.key).where(EmailCodeLock.key == lock_key).with_for_update())
+
     latest = (
         await db.execute(
             select(EmailCode.created_at, EmailCode.consumed_at)
             .where(EmailCode.email == email, EmailCode.purpose == purpose)
             .order_by(EmailCode.created_at.desc(), EmailCode.id.desc())
             .limit(1)
+            .with_for_update()
         )
     ).one_or_none()
     # 最新一封已经被成功使用（旧码只会被「更新的码」作废，最新一封被消费只能
@@ -105,15 +113,15 @@ async def issue(
             raise _too_many(f"验证码已发送，请 {wait} 秒后再试", wait)
 
     hour_ago = now - timedelta(hours=1)
-    sent_last_hour = (
+    sent_last_hour = len((
         await db.execute(
-            select(func.count(EmailCode.id)).where(
+            select(EmailCode.id).where(
                 EmailCode.email == email,
                 EmailCode.purpose == purpose,
                 EmailCode.created_at > hour_ago,
-            )
+            ).with_for_update()
         )
-    ).scalar() or 0
+    ).scalars().all())
     if sent_last_hour >= HOURLY_LIMIT:
         oldest = (
             await db.execute(
@@ -195,7 +203,8 @@ async def _reserve_attempt(code_id: int) -> bool:
     async with session_module.async_session_factory() as session:
         result = await session.execute(
             update(EmailCode)
-            .where(EmailCode.id == code_id, EmailCode.attempts < MAX_ATTEMPTS)
+            .where(EmailCode.id == code_id, EmailCode.attempts < MAX_ATTEMPTS,
+                   EmailCode.consumed_at.is_(None), EmailCode.expires_at > _now())
             .values(attempts=EmailCode.attempts + 1)
         )
         await session.commit()
@@ -239,15 +248,18 @@ async def verify(
         raise _invalid()
     if row.attempts >= MAX_ATTEMPTS:
         raise _invalid("验证码错误次数过多，请重新获取")
+    # Reserve before comparing even a correct code. Concurrent guesses can
+    # perform no more than MAX_ATTEMPTS comparisons across workers.
+    if not await _reserve_attempt(row.id):
+        raise _invalid("验证码错误次数过多，请重新获取")
     if not (code.isdigit() and len(code) == 6) or not hmac.compare_digest(
         _digest(email, purpose, code), row.code_hash
     ):
-        if not await _reserve_attempt(row.id):
-            raise _invalid("验证码错误次数过多，请重新获取")
         raise _invalid()
     consumed = await db.execute(
         update(EmailCode)
-        .where(EmailCode.id == row.id, EmailCode.consumed_at.is_(None), EmailCode.attempts < MAX_ATTEMPTS)
+        .where(EmailCode.id == row.id, EmailCode.consumed_at.is_(None), EmailCode.attempts <= MAX_ATTEMPTS,
+               EmailCode.expires_at > _now())
         .values(consumed_at=_now())
     )
     if consumed.rowcount != 1:  # 并发的另一个请求刚用掉
@@ -331,6 +343,8 @@ async def cleanup_old_codes(db: AsyncSession, *, batch_size: int = 5000) -> int:
             )
         ).scalars().all()
         if not ids:
+            await db.execute(delete(EmailCodeLock).where(EmailCodeLock.touched_at < cutoff))
+            await db.commit()
             return total
         await db.execute(delete(EmailCode).where(EmailCode.id.in_(ids)))
         await db.commit()

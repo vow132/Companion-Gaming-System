@@ -74,6 +74,12 @@ from app.api.endpoints.uploads import router as direct_uploads_router
 
 # Create main API router
 api_router = APIRouter()
+from app.api.endpoints.admin_security import router as admin_security_router
+from app.api.endpoints.admin_moderation import router as admin_moderation_router
+api_router.include_router(admin_security_router)
+api_router.include_router(admin_moderation_router)
+from app.api.endpoints.favorites import router as favorites_router
+api_router.include_router(favorites_router)
 
 # Include all endpoint routers
 api_router.include_router(auth_router)

@@ -8,7 +8,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
@@ -29,6 +29,16 @@ AUTO_ISSUE = (AUTO_NONE, AUTO_NEW_USER, AUTO_INVITE_INVITER, AUTO_INVITE_INVITEE
 
 STATUS_UNUSED = "UNUSED"
 STATUS_USED = "USED"
+STATUS_REVOKED = "REVOKED"
+
+
+class MarketingSetting(Base):
+    __tablename__ = "marketing_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True, default=1, autoincrement=False)
+    invite_min_paid: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("20"), server_default="20")
+    block_shared_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    block_shared_ip: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class CouponTemplate(Base):
@@ -91,4 +101,10 @@ class InviteReward(Base):
     invitee_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), nullable=True)
     coupons_issued: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    coupon_ids: Mapped[list[int] | None] = mapped_column(JSON, nullable=True)
+    risk_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    recovery_due: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0"), server_default="0")
+    recovery_collected: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("0"), server_default="0")
+    min_paid_snapshot: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, default=Decimal("20"), server_default="20")
     created_at: Mapped[datetime] = mapped_column(DateTime(), nullable=False, default=func.now(), server_default=func.now())

@@ -10,6 +10,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
+from app.schemas.serializers import AvatarUrl
 from app.schemas.serializers import serialize_datetime_utc
 
 
@@ -30,7 +31,7 @@ class PublisherBlacklistItem(BaseModel):
     id: int = Field(description="黑名单记录ID")
     blocked_user_id: int = Field(description="被拉黑用户ID")
     username: str = Field(description="被拉黑用户名")
-    avatar_url: str | None = Field(default=None, description="被拉黑用户头像")
+    avatar_url: AvatarUrl = Field(default=None, description="被拉黑用户头像")
     reason: str | None = Field(default=None, description="拉黑备注")
     created_at: datetime = Field(description="拉黑时间")
 
@@ -56,6 +57,6 @@ class PublisherBlacklistLookupResponse(BaseModel):
 
     id: int = Field(description="用户ID")
     username: str = Field(description="用户名")
-    avatar_url: str | None = Field(default=None, description="用户头像")
+    avatar_url: AvatarUrl = Field(default=None, description="用户头像")
 
     model_config = ConfigDict(from_attributes=True)

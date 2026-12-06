@@ -8,11 +8,33 @@ import BossShell from '@/components/boss/BossShell.vue'
 import BottomSheet from '@/components/boss/BottomSheet.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import EmptyState from '@/components/boss/EmptyState.vue'
+import ProductCoupons from '@/components/boss/ProductCoupons.vue'
 import ProductCoverFallback from '@/components/boss/ProductCoverFallback.vue'
 import { LEVEL_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
+import { useAuthStore } from '@/stores/auth'
+import { useChatStore } from '@/stores/chat'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
+const chatStore = useChatStore()
+const supportBusy = ref(false)
+const supportError = ref('')
+
+async function contactSupport() {
+  if (!authStore.isAuthenticated) {
+    router.push({ name: 'login', query: { redirect: route.fullPath } })
+    return
+  }
+  supportBusy.value = true
+  supportError.value = ''
+  try {
+    const result = await chatStore.startAdminConversation()
+    if (!result.success) throw new Error(result.error || '客服会话创建失败')
+    router.push({ name: 'chat-detail', params: { id: result.data.id } })
+  } catch (e) { supportError.value = errorText(e, '联系平台失败，请重试') }
+  finally { supportBusy.value = false }
+}
 
 const product = ref(null)
 const loading = ref(true)
@@ -149,11 +171,14 @@ onMounted(async () => {
             </div>
 
             <div class="mt-8 hidden gap-3 md:flex">
+              <button type="button" class="bx-btn bx-btn-ghost" :disabled="supportBusy" @click="contactSupport">联系客服</button>
               <router-link :to="{ name: 'boss-boosters', query: { product: product.id, category: product.category_id } }" class="bx-btn bx-btn-ghost">看看达人</router-link>
               <button type="button" class="bx-btn bx-btn-primary flex-1" :disabled="limitReached" @click="book">
                 {{ limitReached ? '今日已达限购数量' : '立即预约' }}
               </button>
             </div>
+            <p v-if="supportError" role="alert" class="mt-3 text-sm bx-muted">{{ supportError }}</p>
+            <ProductCoupons :total="price" />
           </div>
         </section>
       </div>
@@ -171,9 +196,9 @@ onMounted(async () => {
 
     <!-- 手机底部操作条 -->
     <div v-if="product" class="action-bar md:hidden">
-      <router-link :to="{ name: 'message-center' }" class="flex flex-col items-center gap-0.5 px-2 text-[11px] bx-muted">
+      <button type="button" :disabled="supportBusy" @click="contactSupport" class="flex min-h-11 flex-col items-center gap-0.5 px-2 text-[11px] bx-muted">
         <BxIcon name="chat" :size="20" />客服
-      </router-link>
+      </button>
       <button type="button" class="bx-btn bx-btn-primary flex-1" :disabled="limitReached" @click="book">
         {{ limitReached ? '今日已达限购' : sku ? `立即预约 · ¥${formatMoney(sku.price)}` : '立即预约' }}
       </button>

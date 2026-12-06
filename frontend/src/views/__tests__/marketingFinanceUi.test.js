@@ -66,13 +66,13 @@ describe('营销 / 分成 / 财务报表页面', () => {
     expect(admin).toMatch(/<AdminFinanceReports v-else-if="activeTab === 'finance'" \/>/)
     expect(admin).toMatch(/<AdminMarketing v-else-if="activeTab === 'marketing'" \/>/)
     const groups = adminModuleGroups(true)
-    expect(groups.find(group => group.label === '资金').items)
-      .toContainEqual({ key: 'finance', label: '财务报表', adminOnly: true })
+    expect(groups.find(group => group.label === '资金').items.flatMap(item => item.children || [item]))
+      .toContainEqual(expect.objectContaining({ key: 'finance', label: '财务报表', roles: expect.arrayContaining(['FINANCE']) }))
     expect(resolveAdminTab('products', groups)).toBe('products')
     expect(resolveAdminTab('boosterApplications', groups)).toBe('boosterApplications')
     expect(admin).toMatch(/<optgroup v-for="group in visibleGroups"/)
     expect(admin).toMatch(/role="group" :aria-label="group.label"/)
-    expect(admin).toMatch(/router\.push\(\{ name: 'admin', query: \{ \.\.\.route\.query, tab \}/)
+    expect(admin).toMatch(/router\.push\(\{ name: 'admin', query: \{ tab \} \}\)/)
   })
 
   it('注册页带上邀请码', () => {

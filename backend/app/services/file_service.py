@@ -7,7 +7,7 @@ import warnings
 
 import anyio
 from fastapi import HTTPException, UploadFile, status
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.services import storage_service
 
@@ -76,10 +76,24 @@ def _validate_and_normalize_image(data: bytes, content_type: str, suffix: str, a
 
     standard_info = _FORMAT_INFO.get(actual_format)
     if standard_info and declared_matches and extension_matches and content_type == standard_info[1] and not must_compress:
-        return data, standard_info[0], standard_info[1]
+        # Decode and copy pixels for every raster, including small images: EXIF,
+        # GPS, ICC profiles and ancillary text are never retained in uploads.
+        with Image.open(BytesIO(data)) as source:
+            source = ImageOps.exif_transpose(source)
+            # Copy pixel storage and the color palette together. A new P-mode
+            # canvas would retain indices while losing their colors.
+            clean = source.copy()
+            transparency = source.info.get("transparency")
+            clean.info.clear()
+            if transparency is not None:
+                clean.info["transparency"] = transparency
+            output = BytesIO()
+            clean.save(output, format=actual_format)
+            return output.getvalue(), standard_info[0], standard_info[1]
 
     try:
         with Image.open(BytesIO(data)) as image:
+            image = ImageOps.exif_transpose(image)
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
                 image.load()

@@ -11,6 +11,21 @@ from app.services.orders.common import *  # noqa: F401,F403
 class OrderCancellationMixin:
     """取消、协商取消、争议。"""
 
+    async def reject_designation(self, order_id: int, user: User, *, reason: str, block_publisher: bool = False) -> Order:
+        await self._db.execute(select(User.id).where(User.id == user.id).with_for_update())
+        order = await self._db.scalar(select(Order).where(Order.id == order_id).with_for_update()
+                                      .execution_options(populate_existing=True))
+        if order is None:
+            raise HTTPException(404, "订单不存在")
+        if user.role != UserRole.BOOSTER or order.designated_booster_id != user.id:
+            raise HTTPException(403, "只有指定打手可拒绝该订单")
+        if order.status != OrderStatus.PENDING or order.claimed_count or order.booster_id is not None:
+            raise HTTPException(409, "订单已接单或已结束，无法拒接")
+        if block_publisher:
+            from app.services.blacklist_service import add_blacklist
+            await add_blacklist(self._db, user, target_user_id=order.user_id, reason=reason)
+        return await self._cancel_order_locked(order, reason=f"指定打手拒单：{reason}")
+
     async def cancel_order(
         self,
         order_id: int,
@@ -799,6 +814,7 @@ class OrderCancellationMixin:
             )
 
         order.status = OrderStatus.CANCELLED
+        order.game_password = None
         order.cancelled_at = order.cancelled_at or datetime.now(timezone.utc)
         # 取消订单：未结算的报名名额一并终止，打手端不再显示"进行中"；
         # 已结算（SETTLED）名额保留原状，钱已入账不受取消影响。

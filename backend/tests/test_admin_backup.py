@@ -459,7 +459,10 @@ async def test_download_link_is_single_use_and_streams(
     )
     assert link.status_code == 200, link.text
     url = link.json()["url"]
-    assert url.startswith("/api/v1/admin/backup/download?token=")
+    assert url == "/api/v1/admin/backup/download"
+    assert "HttpOnly" in link.headers["set-cookie"]
+    assert "SameSite=strict" in link.headers["set-cookie"]
+    capability = client.cookies.get("backup_download")
     path = url.removeprefix("/api/v1")
 
     first = await client.get(path)
@@ -469,8 +472,11 @@ async def test_download_link_is_single_use_and_streams(
     assert first.headers["cache-control"] == "no-store"
 
     # 同一链接第二次使用失效
+    # 恢复原Cookie，验证服务器持久消费，而不是仅依赖浏览器删除Cookie。
+    client.cookies.set("backup_download", capability, path="/api/v1/admin/backup/download")
     again = await client.get(path)
     assert again.status_code == 403
 
-    forged = await client.get(path[:-4] + "abcd")
+    client.cookies.set("backup_download", "invalid", path="/api/v1/admin/backup/download")
+    forged = await client.get(path)
     assert forged.status_code == 403

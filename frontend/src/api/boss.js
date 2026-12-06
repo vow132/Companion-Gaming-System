@@ -12,7 +12,7 @@ function clean(params = {}) {
 
 /** 把后端错误转成一句给人看的话 */
 export function errorText(error, fallback = '操作失败，请稍后重试') {
-  const detail = error?.response?.data?.detail
+  const detail = error?.errors ?? error?.original?.response?.data?.detail
   if (typeof detail === 'string') return detail
   if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg).replace(/^Value error, /, '')
   if (detail?.message) return detail.message
@@ -20,6 +20,7 @@ export function errorText(error, fallback = '操作失败，请稍后重试') {
 }
 
 export const bossApi = {
+  announcements: () => api.get('/announcements').then((r) => r.data),
   categories: () => api.get('/products/categories').then((r) => r.data),
   products: (params) => api.get('/products', { params: clean(params) }).then((r) => r.data),
   product: (id) => api.get(`/products/${id}`).then((r) => r.data),

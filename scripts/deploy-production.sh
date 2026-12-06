@@ -239,8 +239,36 @@ if [[ -n $db_data || -n $uploads ]]; then
         tar -czf "$scratch/backup/uploads.tar.gz" -C "$uploads" .
         tar -tzf "$scratch/backup/uploads.tar.gz" >/dev/null
     fi
-    backup="$base/backups/$(date -u +%Y%m%dT%H%M%SZ)-${scratch##*.}"
-    mv "$scratch/backup" "$backup"
+    # 与异地备份共用只含公钥的 keyring；持久目录只留加密快照。
+    recipient_file="$base/backup-recipient"
+    keyring="$base/backup-keyring"
+    [[ -f $recipient_file && ! -L $recipient_file && $(stat -c '%u %a' "$recipient_file") == '0 600' ]] || die 'Provision the backup recipient before deployment.'
+    [[ -d $keyring && ! -L $keyring && $(stat -c '%u %a' "$keyring") == '0 700' ]] || die 'Provision the public backup keyring before deployment.'
+    recipient=$(cat "$recipient_file")
+    [[ $recipient =~ ^[A-F0-9]{40}$ ]] || die 'Invalid backup recipient fingerprint.'
+    backup="$base/backups/$(date -u +%Y%m%dT%H%M%SZ)-${scratch##*.}.tar.gpg"
+    tar -C "$scratch/backup" -czf - . |
+        gpg --homedir "$keyring" --batch --no-tty --trust-model always --recipient "$recipient" \
+            --cipher-algo AES256 --compress-algo none --encrypt > "$scratch/encrypted-backup"
+    [[ -s $scratch/encrypted-backup ]] || die 'Encrypted pre-migration backup is empty.'
+    mv "$scratch/encrypted-backup" "$backup"
+    sync -f "$backup"
+    # 将旧部署脚本生成的明文目录转成加密归档，成功持久化后才清理源目录。
+    while IFS= read -r -d '' legacy; do
+        legacy_name=${legacy##*/}
+        [[ $legacy_name =~ ^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]+$ ]] || continue
+        [[ ! -L $legacy && $(realpath -- "$legacy") == "$base/backups/$legacy_name" ]] || die 'Unexpected legacy backup path.'
+        [[ ! -e $legacy.tar.gpg ]] || die 'Legacy backup archive already exists; verify it before removing the original.'
+        tar -C "$legacy" -czf - . |
+            gpg --homedir "$keyring" --batch --no-tty --trust-model always --recipient "$recipient" \
+                --cipher-algo AES256 --compress-algo none --encrypt > "$scratch/legacy-backup"
+        [[ -s $scratch/legacy-backup ]] || die 'Encrypted legacy backup is empty.'
+        mv "$scratch/legacy-backup" "$legacy.tar.gpg"
+        sync -f "$legacy.tar.gpg"
+        rm -rf -- "$legacy"
+    done < <(find "$base/backups" -mindepth 1 -maxdepth 1 -type d -print0)
+    # 固定目录和后缀，只清理超过30天的加密快照。
+    find "$base/backups" -maxdepth 1 -type f -name '*.tar.gpg' -mtime +30 -delete
     printf 'Pre-migration backup: %s\n' "$backup"
 fi
 

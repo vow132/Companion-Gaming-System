@@ -56,14 +56,19 @@ const routes = [
   {
     path: '/me/orders',
     name: 'boss-orders',
-    component: () => import('@/views/boss/BossOrdersView.vue'),
-    meta: { title: '我的订单', layout: 'boss', requiresAuth: true },
+    redirect: to => ({ name: 'orders', query: { ...to.query, tab: 'published' } }),
   },
   {
     path: '/me/coupons',
     name: 'boss-coupons',
     component: () => import('@/views/boss/BossCouponsView.vue'),
     meta: { title: '我的优惠券', layout: 'boss', requiresAuth: true },
+  },
+  {
+    path: '/me/favorites',
+    name: 'boss-favorites',
+    component: () => import('@/views/boss/BossFavoritesView.vue'),
+    meta: { title: '我的关注', layout: 'boss', requiresAuth: true },
   },
   {
     path: '/me/invite',
@@ -87,7 +92,7 @@ const routes = [
     path: '/booster-desk',
     name: 'booster-desk',
     component: () => import('@/views/boss/BoosterDeskView.vue'),
-    meta: { title: '达人资料', layout: 'boss', requiresAuth: true, boosterOnly: true },
+    meta: { title: '达人资料', layout: 'boss', requiresAuth: true, boosterOnly: true, strictBooster: true },
   },
   // ── 打手端：订单大厅（原 /，2026-11-29 起移到 /hall，只对打手和管理员开放）──
   {
@@ -108,6 +113,12 @@ const routes = [
     meta: { title: '登录', guest: true, layout: 'boss' },
   },
   {
+    path: '/forgot-password',
+    name: 'forgot-password',
+    component: () => import('@/views/ForgotPasswordView.vue'),
+    meta: { title: '找回密码', guest: true, layout: 'boss' },
+  },
+  {
     path: '/register',
     name: 'register',
     component: () => import('@/views/RegisterView.vue'),
@@ -124,34 +135,30 @@ const routes = [
     path: '/my-order-analytics',
     name: 'my-order-analytics',
     component: () => import('@/views/MyOrderAnalyticsView.vue'),
-    meta: { title: '我的发单数据', requiresAuth: true },
+    meta: { title: '我的发单数据', requiresAuth: true, bossShell: '我的发单数据' },
   },
   {
     // 发单人黑名单（入口只对 canPublish 用户显示；后端同样按权限 403 兜底）
     path: '/blacklist',
     name: 'blacklist',
     component: () => import('@/views/BlacklistView.vue'),
-    meta: { title: '黑名单', requiresAuth: true },
+    meta: { title: '黑名单', requiresAuth: true, bossShell: '黑名单' },
   },
   {
     // 游戏专区（次级页面，原首页内容权重收敛）
     path: '/games',
     name: 'games',
-    component: () => import('@/views/GameCategoryView.vue'),
-    meta: { title: '游戏专区', bossShell: '游戏专区' },
+    redirect: { name: 'boss-category' },
   },
   {
     path: '/games/:id',
     name: 'game-zone',
-    component: () => import('@/views/GameZoneView.vue'),
-    meta: { title: '游戏专区' },
-    props: true,
+    redirect: { name: 'boss-category' },
   },
   {
     path: '/services',
     name: 'services',
-    component: () => import('@/views/ServiceListView.vue'),
-    meta: { title: '陪玩服务', bossShell: '陪玩服务' },
+    redirect: () => useAuthStore().isBooster ? { name: 'booster-desk' } : { name: 'boss-boosters' },
   },
   {
     path: '/services/:id',
@@ -163,9 +170,7 @@ const routes = [
   {
     path: '/booster/:id',
     name: 'booster-profile',
-    component: () => import('@/views/BoosterProfileView.vue'),
-    meta: { title: '代练主页', bossShell: '代练主页' },
-    props: true,
+    redirect: to => ({ name: 'boss-booster', params: { id: to.params.id } }),
   },
   {
     path: '/search',
@@ -216,7 +221,7 @@ const routes = [
     path: '/chat/:id',
     name: 'chat-detail',
     component: () => import('@/views/ChatDetailView.vue'),
-    meta: { title: '聊天详情', requiresAuth: true },
+    meta: { title: '聊天详情', requiresAuth: true, bossShell: '消息' },
     props: true,
   },
   {
@@ -233,8 +238,7 @@ const routes = [
   {
     path: '/profile',
     name: 'profile',
-    component: () => import('@/views/ProfileView.vue'),
-    meta: { title: '个人中心', requiresAuth: true, bossShell: '个人资料' },
+    redirect: { name: 'settings', query: { tab: 'account' } },
   },
   {
     path: '/wallet',
@@ -246,7 +250,7 @@ const routes = [
     path: '/deposit',
     name: 'deposit',
     component: () => import('@/views/DepositView.vue'),
-    meta: { title: '我的保证金', requiresAuth: true },
+    meta: { title: '我的保证金', requiresAuth: true, boosterOnly: true, strictBooster: true },
   },
   {
     path: '/admin',
@@ -335,6 +339,11 @@ router.beforeEach(async (to, from, next) => {
 
   if (to.meta.adminOnly && !authStore.isAdmin) {
     next({ name: 'home' })
+    return
+  }
+
+  if (to.meta.strictBooster && authStore.isAdmin) {
+    next({ name: 'admin' })
     return
   }
 

@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 
 from app.api.deps import CurrentUser, DatabaseSession
+from app.api.rate_limit import enforce_user_limit
 from app.models.user import UserRole
 from app.schemas.wallet import (
     WalletResponse,
@@ -108,6 +109,7 @@ async def upload_withdrawal_qrcode(
             detail="管理员无需上传提现二维码",
         )
 
+    await enforce_user_limit(current_user.id, "withdrawal_qrcode", 10, 60, code="upload_rate_limited")
     data, suffix, content_type = await validate_image_upload(file)
     name = Path(file.filename or "qrcode").name
     if not name or len(name) > 255:
@@ -118,12 +120,13 @@ async def upload_withdrawal_qrcode(
     url = await save_image_bytes(
         data, suffix, f"withdrawals/{current_user.id}", db, content_type=content_type
     )
-    return WithdrawalQrcodeUploadResponse(
+    result = WithdrawalQrcodeUploadResponse(
         url=url,
         name=name,
         size=len(data),
         content_type=content_type,
     )
+    return await sign_urls_in_payload(db, result, current_user)
 
 
 def _validate_qrcode_url(qrcode_url: str, user_id: int) -> str:

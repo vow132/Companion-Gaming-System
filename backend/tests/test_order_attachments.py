@@ -1,5 +1,6 @@
 """Focused tests for real order image attachments."""
 from io import BytesIO
+from urllib.parse import urlsplit
 
 from httpx import AsyncClient
 from PIL import Image
@@ -74,7 +75,7 @@ async def test_attachment_rejects_oversized_and_invalid_format(client: AsyncClie
     assert response.status_code == 201
     item = response.json()
     assert item["content_type"] == "image/jpeg"
-    assert item["url"].endswith(".jpg")
+    assert urlsplit(item["url"]).path.endswith(".jpg")
     response = await upload(client, admin_user, order["id"], b"not image", "proof.exe", "application/octet-stream")
     assert response.status_code == 400
 
@@ -85,7 +86,7 @@ async def test_attachment_normalizes_decodable_formats_and_unknown_mime(client: 
     assert response.status_code == 201
     item = response.json()
     assert item["content_type"] == "image/jpeg"
-    assert item["url"].endswith(".jpg")
+    assert urlsplit(item["url"]).path.endswith(".jpg")
     response = await upload(client, admin_user, order["id"], WEBP, "proof.unknown", "")
     assert response.status_code == 201
     assert response.json()["content_type"] == "image/jpeg"
@@ -118,7 +119,11 @@ async def test_only_authorized_order_response_can_open_private_local_image(clien
     order = await create_order(client, admin_user)
     uploaded = await upload(client, admin_user, order["id"])
     assert uploaded.status_code == 201, uploaded.text
-    raw = uploaded.json()["url"]
+    preview = uploaded.json()["url"]
+    # Upload responses already carry the authorized short-lived capability,
+    # allowing immediate previews. Bare private object paths remain protected.
+    assert (await client.get("http://test" + preview)).status_code == 200
+    raw = urlsplit(preview).path
     assert (await client.get("http://test" + raw)).status_code == 404
     detail = await client.get(f"/orders/{order['id']}", headers=auth_header(admin_user))
     assert detail.status_code == 200, detail.text
@@ -128,3 +133,5 @@ async def test_only_authorized_order_response_can_open_private_local_image(clien
     assert media.status_code == 200
     assert media.content == PNG
     assert "no-store" in media.headers["cache-control"]
+    assert media.headers["x-content-type-options"] == "nosniff"
+    assert (await client.get("http://test" + signed.replace("signature=", "signature=invalid"))).status_code == 404

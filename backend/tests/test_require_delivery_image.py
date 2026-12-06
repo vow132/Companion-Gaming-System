@@ -113,10 +113,35 @@ def test_big_upload_is_compressed_and_capped():
         assert max(image.width, image.height) <= 2000
 
 
-def test_small_upload_passthrough_unchanged():
+def test_small_upload_is_reencoded_without_exif_and_preserves_dimensions():
     buf = io.BytesIO()
-    Image.new("RGB", (300, 200), "steelblue").save(buf, format="JPEG", quality=90)
+    metadata = Image.Exif()
+    metadata[271] = "private-device"
+    Image.new("RGB", (300, 200), "steelblue").save(buf, format="JPEG", quality=90, exif=metadata)
     data = buf.getvalue()
     out, suffix, mime = _validate_and_normalize_image(data, "image/jpeg", ".jpg")
-    assert out == data
+    assert out != data
+    with Image.open(io.BytesIO(out)) as image:
+        assert image.size == (300, 200)
+        assert not image.getexif()
+        expected_color = Image.new("RGB", (1, 1), "steelblue").getpixel((0, 0))
+        assert all(abs(a - b) <= 4 for a, b in zip(image.getpixel((150, 100)), expected_color))
     assert (suffix, mime) == (".jpg", "image/jpeg")
+
+
+def test_small_palette_png_retains_colors_and_transparency_without_metadata():
+    source = Image.new("P", (2, 2), 1)
+    source.putpalette([0, 0, 0, 255, 0, 0] + [0] * 762)
+    source.putpixel((0, 0), 0)
+    source.info["transparency"] = 0
+    metadata = Image.Exif()
+    metadata[271] = "private-device"
+    buf = io.BytesIO()
+    source.save(buf, format="PNG", exif=metadata)
+    out, suffix, mime = _validate_and_normalize_image(buf.getvalue(), "image/png", ".png")
+    assert (suffix, mime) == (".png", "image/png")
+    with Image.open(io.BytesIO(out)) as result:
+        rgba = result.convert("RGBA")
+        assert rgba.getpixel((1, 1)) == (255, 0, 0, 255)
+        assert rgba.getpixel((0, 0))[3] == 0
+        assert not result.getexif()

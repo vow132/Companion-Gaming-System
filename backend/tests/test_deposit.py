@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from httpx import AsyncClient
+import pytest
 from sqlalchemy import select
 
 from app.models.deposit import DepositTier
@@ -22,6 +23,7 @@ from tests.conftest import auth_header
 
 DEPOSIT_SETTINGS = "/admin/deposit/settings"
 MY_DEPOSIT = "/wallet/deposit"
+pytestmark = pytest.mark.usefixtures("registered_users_are_boosters")
 
 
 async def _enable_deposit(client: AsyncClient, admin_user: dict, **overrides):

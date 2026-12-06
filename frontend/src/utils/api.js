@@ -12,6 +12,7 @@ import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
 import { announceRefresh, findRefreshedTokens, isNewerRefresh, refreshClaims } from '@/utils/tokenStorage'
 import { privateSessionEpoch } from '@/utils/privateSession'
 import { pendingSessionRotation } from '@/utils/sessionRotation'
+import { requestAdminReauth } from '@/utils/adminReauth'
 
 const rawApiBaseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
 const apiBaseURL = rawApiBaseURL.endsWith('/')
@@ -178,6 +179,14 @@ api.interceptors.response.use(
       originalRequest._netRetryCount = (originalRequest._netRetryCount || 0) + 1
       await new Promise((resolve) => setTimeout(resolve, delay))
       return api(originalRequest)
+    }
+
+    if (error.response?.status === 403 && originalRequest && !originalRequest._adminReauthed
+      && authStore.isAdmin && error.response?.data?.detail === '请先验证管理员密码') {
+      originalRequest._adminReauthed = true
+      const approved = await requestAdminReauth(password => api.post('/admin/security/reauth', { password }))
+      if (approved && originalRequest.authGeneration === authStore.sessionGeneration) return api(originalRequest)
+      return Promise.reject({ status: 403, message: '操作已取消，请验证管理员身份后再试' })
     }
 
     // Handle 401 Unauthorized

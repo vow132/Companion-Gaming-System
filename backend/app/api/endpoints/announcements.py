@@ -59,6 +59,18 @@ async def _find_eligible_announcement(db, user_id: int) -> Announcement | None:
     return None
 
 
+@router.get("", response_model=list[AnnouncementPublicResponse], summary="公开有效公告")
+async def list_public_announcements(db: DatabaseSession) -> list[AnnouncementPublicResponse]:
+    now = _utc_now_naive()
+    rows = (await db.scalars(select(Announcement).where(
+        Announcement.is_enabled.is_(True),
+        or_(Announcement.start_at.is_(None), Announcement.start_at <= now),
+        or_(Announcement.end_at.is_(None), Announcement.end_at > now),
+    ).order_by(Announcement.priority.desc(), Announcement.updated_at.desc(), Announcement.id.desc()).limit(20))).all()
+    return [AnnouncementPublicResponse(id=row.id, title=row.title,
+             content_html=sanitize_announcement_html(row.content_html), frequency=row.frequency) for row in rows]
+
+
 @router.get("/active", response_model=AnnouncementPublicResponse | None, summary="获取当前公告")
 async def get_active_announcement(
     current_user: CurrentUser,

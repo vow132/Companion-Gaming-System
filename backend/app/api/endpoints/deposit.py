@@ -17,10 +17,10 @@ router = APIRouter(prefix="/wallet/deposit", tags=["保证金"])
 
 def _reject_admin(user) -> None:
     """管理员不参与打手保证金体系（与提现一致）。"""
-    if user.role == UserRole.ADMIN:
+    if user.role != UserRole.BOOSTER:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="管理员账号无需缴纳保证金",
+            detail="保证金仅对打手开放",
         )
 
 

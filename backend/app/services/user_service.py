@@ -163,6 +163,7 @@ class UserService:
             username=settings.DEFAULT_ADMIN_USERNAME,
             hashed_password=await ahash_password(password),
             role=UserRole.ADMIN,
+            admin_role="SUPER_ADMIN",
             is_active=True,
             is_verified=True,
             booster_quota=0,

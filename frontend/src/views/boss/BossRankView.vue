@@ -56,7 +56,7 @@ async function load() {
     items.value = result.items
   } catch (error) {
     if (requestSeq !== loadSeq) return
-    if (requestedTab === 'booster' && error?.response?.status === 401) needLogin.value = true
+    if (requestedTab === 'booster' && error?.status === 401) needLogin.value = true
     else loadError.value = true
   } finally {
     if (requestSeq === loadSeq) loading.value = false

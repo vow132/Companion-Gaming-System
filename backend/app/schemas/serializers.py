@@ -6,6 +6,13 @@ datetime 字段都应通过 field_serializer 调用这里输出的带 Z 的 UTC 
 """
 
 from datetime import datetime, timezone
+from typing import Annotated
+
+from pydantic import BeforeValidator
+
+from app.core.avatar import public_avatar_url
+
+AvatarUrl = Annotated[str | None, BeforeValidator(public_avatar_url)]
 
 
 def serialize_datetime_utc(value: datetime | None) -> str | None:

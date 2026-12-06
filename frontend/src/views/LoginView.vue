@@ -240,6 +240,7 @@ onMounted(async () => {
       </form>
 
       <form v-else class="space-y-5" @submit.prevent="handleLogin">
+        <router-link :to="{ name: 'forgot-password' }" class="inline-flex min-h-11 items-center text-sm underline bx-muted">忘记密码？</router-link>
         <div>
           <label for="email" class="label">{{ copy.email }}</label>
           <input

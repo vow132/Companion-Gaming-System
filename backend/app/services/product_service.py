@@ -496,7 +496,7 @@ class ProductService:
             stats[bid]["completed_orders"] = int(count)
         ratings = await self._db.execute(
             select(Review.target_id, func.avg(Review.rating), func.count(Review.id))
-            .where(Review.target_id.in_(booster_ids))
+            .where(Review.target_id.in_(booster_ids), Review.is_hidden.is_(False))
             .group_by(Review.target_id)
         )
         for bid, avg, count in ratings.all():
@@ -540,6 +540,7 @@ class ProductService:
                 .where(
                     BoosterService.booster_id.in_(booster_ids),
                     BoosterService.is_available.is_(True),
+                    BoosterService.moderation_hidden.is_(False),
                 )
                 .order_by(BoosterService.order_count.desc(), BoosterService.id)
             )
@@ -655,7 +656,7 @@ class ProductService:
         reviews = (
             await self._db.execute(
                 select(Review)
-                .where(Review.target_id == booster_id)
+                .where(Review.target_id == booster_id, Review.is_hidden.is_(False))
                 .order_by(Review.created_at.desc())
                 .limit(20)
             )

@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import Lightbox from '@/components/Lightbox.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useOrdersStore } from '@/stores/orders'
 import { useServiceFeeStore } from '@/stores/serviceFee'
@@ -19,6 +20,8 @@ const props = defineProps({
 })
 
 const router = useRouter()
+const authStore = useAuthStore()
+const canManageFunds = computed(() => ['SUPER_ADMIN', 'FINANCE'].includes(authStore.user?.admin_role || 'OPERATOR'))
 const chatStore = useChatStore()
 const serviceFeeStore = useServiceFeeStore()
 // 后台全局服务费费率（百分数）：编辑面板开关底下显示，留空费率时预览用
@@ -973,7 +976,7 @@ onMounted(async () => {
 
       <!-- 审核列表 tab：每个已交付的 claim 是一条待审核记录；已结算的归入「已通过」分组 -->
       <section v-if="detailTab === 'review'" class="surface-card p-6 sm:p-8">
-        <h2 class="text-lg font-semibold text-ink-1">审核列表</h2>
+        <h2 class="text-lg font-semibold text-ink-1">审核列表</h2><p v-if="!canManageFunds" class="mt-2 text-sm text-ink-2">财务审核与退款由财务或超级管理员处理。</p>
         <p class="mt-1 text-sm text-ink-3">待审核 {{ pendingReviewCount }} 人 · 已通过 {{ approvedCount }} 人</p>
 
         <div v-if="claimsLoading" class="mt-4 space-y-2" aria-busy="true">
@@ -1069,7 +1072,7 @@ onMounted(async () => {
             {{ actionKey === 'control-archive' ? '处理中…' : '归档' }}
           </button>
           <button
-            v-if="order.payment_status === 'PAID' && ['CANCELLED', 'DISPUTED'].includes(order.status)"
+            v-if="canManageFunds && order.payment_status === 'PAID' && ['CANCELLED', 'DISPUTED'].includes(order.status)"
             type="button"
             class="btn-secondary min-h-[44px] !px-4 !py-2"
             :disabled="actionKey === 'refund'"
@@ -1078,7 +1081,7 @@ onMounted(async () => {
             {{ actionKey === 'refund' ? '退款中…' : '退款' }}
           </button>
           <!-- 争议处理组：仅 DISPUTED 显示，action 严格取自后端 allowed_actions -->
-          <template v-if="order.status === 'DISPUTED'">
+          <template v-if="canManageFunds && order.status === 'DISPUTED'">
             <button
               type="button"
               class="btn-success min-h-[44px] !px-4 !py-2"
@@ -1105,7 +1108,7 @@ onMounted(async () => {
             </button>
           </template>
           <button
-            v-if="['PENDING', 'LOCKED', 'DELIVERED'].includes(order.status)"
+            v-if="canManageFunds && ['PENDING', 'LOCKED', 'DELIVERED'].includes(order.status)"
             type="button"
             class="btn-danger min-h-[44px] !px-4 !py-2"
             :disabled="actionKey === 'intervene-CANCELLED'"
@@ -1113,7 +1116,7 @@ onMounted(async () => {
           >
             {{ actionKey === 'intervene-CANCELLED' ? '处理中…' : '管理员直接取消' }}
           </button>
-          <button type="button" class="btn-danger min-h-[44px] !px-4 !py-2" :disabled="actionKey === 'delete'" @click="deleteThisOrder">
+          <button v-if="canManageFunds" type="button" class="btn-danger min-h-[44px] !px-4 !py-2" :disabled="actionKey === 'delete'" @click="deleteThisOrder">
             {{ actionKey === 'delete' ? '删除中…' : '删除订单' }}
           </button>
         </div>
@@ -1176,7 +1179,7 @@ onMounted(async () => {
           </div>
 
           <!-- 打款区：仅待审核时显示 -->
-          <div v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5 space-y-3">
+          <div v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5 space-y-3">
             <label class="flex cursor-pointer items-start gap-3 rounded-tile border border-line-1 p-4" :class="reviewModal.payout.mode === 'full' ? 'border-primary bg-primary-soft' : ''">
               <input v-model="reviewModal.payout.mode" type="radio" value="full" class="mt-1" />
               <div>
@@ -1226,7 +1229,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5">
+          <div v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5">
             <label class="label" for="admin-delivery-rejection-reason">驳回原因（至少 3 个字符）</label>
             <textarea
               id="admin-delivery-rejection-reason"
@@ -1243,7 +1246,7 @@ onMounted(async () => {
           <div class="mt-6 flex flex-wrap justify-end gap-3">
             <button type="button" class="btn-secondary !px-5 !py-2" @click="closeReviewModal">关闭</button>
             <button
-              v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending"
+              v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending"
               type="button"
               class="btn-danger !px-5 !py-2"
               :disabled="reviewModal.submitting || reviewModal.rejectReason.trim().length < 3"
@@ -1251,7 +1254,7 @@ onMounted(async () => {
             >
               {{ reviewModal.submitting ? '提交中…' : '驳回并要求重传' }}
             </button>
-            <button v-if="reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" type="button" class="btn-success !px-5 !py-2" :disabled="reviewModal.submitting" @click="submitPayout">
+            <button v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" type="button" class="btn-success !px-5 !py-2" :disabled="reviewModal.submitting" @click="submitPayout">
               {{ reviewModal.submitting ? '确认中…' : (reviewModal.payout.mode === 'full' ? '审核通过（全额到账）' : '确认部分到账') }}
             </button>
           </div>

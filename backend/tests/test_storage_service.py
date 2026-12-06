@@ -245,7 +245,7 @@ async def test_local_delete_local_always_hits_disk(upload_dir, db_session):
 # =============================================================================
 
 
-async def test_order_attachment_still_returns_relative_uploads_url(
+async def test_order_attachment_returns_signed_preview_and_stores_canonical_key(
     client: AsyncClient, admin_user: dict, upload_dir
 ):
     response = await client.post(
@@ -271,8 +271,13 @@ async def test_order_attachment_still_returns_relative_uploads_url(
     assert item["url"].startswith("/uploads/orders/")
     assert not item["url"].startswith("http")
     # 返回值与落盘位置一致：本地磁盘确实有该文件
-    stored = upload_dir / item["url"].removeprefix("/uploads/")
+    from urllib.parse import urlsplit
+    assert "signature=" in item["url"]
+    stored = upload_dir / urlsplit(item["url"]).path.removeprefix("/uploads/")
     assert stored.is_file()
+    from app.services.media_access import valid_local_signature
+    parsed = urlsplit(item["url"])
+    assert valid_local_signature(parsed.path.removeprefix("/uploads/"), parsed.query.encode())
 
 
 # =============================================================================

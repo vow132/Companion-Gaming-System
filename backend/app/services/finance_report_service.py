@@ -294,7 +294,10 @@ async def platform_summary(
     ).all():
         item = by_period.setdefault(key, {k: _ZERO for k, _l, _t in SUMMARY_COLUMNS} | {"adjust_in": _ZERO, "adjust_out": _ZERO})
         item.setdefault("platform_income", _ZERO)
-        item["platform_income"] += _dec(amount)
+        if source in ("AFTERSALE_SUBSIDY_RECOVERY", "INVITE_REWARD_RECOVERY", "INVITE_REWARD_RECOVERY_REVERSAL"):
+            item["coupon_reversal"] += _dec(amount)
+        else:
+            item["platform_income"] += _dec(amount)
 
     rows = []
     for key in sorted(by_period):

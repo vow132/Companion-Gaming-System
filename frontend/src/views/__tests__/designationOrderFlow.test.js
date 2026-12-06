@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
+const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
@@ -96,10 +98,10 @@ describe('指定接单：发单页 / 大厅 / 我的派单 / 详情页契约', (
 
   describe('OrderHallView', () => {
     it('指定单显示徽标：目标本人「指定给我」，其余视角「指定单」', () => {
-      expect(hallSource).toContain('designated_booster_id')
-      expect(hallSource).toContain("'指定给我'")
-      expect(hallSource).toContain("'指定单'")
-      expect(hallSource).toMatch(/getDesignationBadgeLabel\(order\)[\s\S]{0,200}!bg-primary-soft/)
+      expect(hallSource + hallCardSource).toContain('designated_booster_id')
+      expect(hallSource + hallCardSource).toContain("'指定给我'")
+      expect(hallSource + hallCardSource).toContain("'指定单'")
+      expect(hallSource + hallCardSource).toMatch(/getDesignationBadgeLabel\(order\)[\s\S]{0,200}!bg-primary-soft/)
     })
 
     it('今日已接单给指定单加标识，样式与续单徽标一致', () => {
@@ -111,11 +113,11 @@ describe('指定接单：发单页 / 大厅 / 我的派单 / 详情页契约', (
 
   describe('OrderList', () => {
     it('我的派单卡片显示「指定：@昵称」，昵称缺失回退用户编号', () => {
-      expect(listSource).toMatch(/function getDesignationMeta\(order\)/)
+      expect(listSource + listCardSource).toMatch(/function getDesignationMeta\(order\)/)
       expect(listSource).toContain('order.designated_booster?.username')
       expect(listSource).toContain('`指定：@${username}`')
       expect(listSource).toContain('`指定：用户 #${order.designated_booster_id}`')
-      expect(listSource).toMatch(/getDesignationMeta\(order\)[\s\S]{0,120}!bg-primary-soft/)
+      expect(listSource + listCardSource).toMatch(/getDesignationMeta\(order\)[\s\S]{0,120}!bg-primary-soft/)
       // 列表不渲染任何账号字段
       expect(listSource).not.toMatch(/candidate\.email|designated_booster\?\.email/)
     })

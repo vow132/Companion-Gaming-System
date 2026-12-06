@@ -8,6 +8,7 @@ import AfterSaleStatusModal from '@/components/AfterSaleStatusModal.vue'
 import BlacklistConfirmModal from '@/components/BlacklistConfirmModal.vue'
 import ChatFloatingWindow from '@/components/chat/ChatFloatingWindow.vue'
 import OrderDeliverModal from '@/components/OrderDeliverModal.vue'
+import OrderReviewsPanel from '@/components/order/OrderReviewsPanel.vue'
 import OrderTimeline from '@/components/OrderTimeline.vue'
 // 带签名 URL 解析与过期重试的图片组件（COS 私有读图片直连对象存储）
 import SignedImage from '@/components/SignedImage.vue'
@@ -177,6 +178,16 @@ const cancelRequestError = ref('')
 const cancelRequestForm = ref({ claim_id: null, reason: '', compensation_amount: '0' })
 const decisionSubmittingId = ref(null)
 const decisionError = ref('')
+const rejectingDesignation = ref(false)
+async function rejectDesignation() {
+  const reason = window.prompt('填写拒绝指定订单的原因')
+  if (!reason?.trim()) return
+  const block_publisher = window.confirm('是否同时屏蔽此老板的新指定单？')
+  rejectingDesignation.value = true
+  try { await api.post(`/orders/${order.value.id}/reject-designation`, { reason: reason.trim(), block_publisher }); await loadDetail(order.value.id) }
+  catch (e) { errorMessage.value = e.message || '拒单失败' }
+  finally { rejectingDesignation.value = false }
+}
 const rejectDraft = ref({ requestId: null, reason: '' })
 // 发起争议：正式弹窗替代 window.prompt（移动端 prompt 体验差且样式不统一）
 const showDisputeModal = ref(false)
@@ -212,6 +223,7 @@ const isBooster = computed(() => authStore.isBooster)
 const isOwner = computed(() => order.value?.user_id === currentUser.value?.id)
 const isAssignedBooster = computed(() => order.value?.booster_id === currentUser.value?.id)
 const isAdmin = computed(() => authStore.isAdmin)
+const canManageFunds = computed(() => !authStore.isAdmin || ['SUPER_ADMIN', 'FINANCE'].includes(authStore.user?.admin_role || 'OPERATOR'))
 
 // ── 指定接单 ──
 // 目标本人看到「指定给你」；发布人/管理员看到「指定给 @昵称」；其余可见者只看到「指定单」。
@@ -2063,7 +2075,7 @@ onBeforeUnmount(() => {
                   <span v-if="claim.settle_hours_snapshot != null">（{{ formatSettlementDelay(claim.settle_hours_snapshot) }}）</span>
                 </p>
               </div>
-              <div v-if="claim.status === 'DELIVERED' && !claim.approved_at" class="flex shrink-0 gap-2">
+              <div v-if="canManageFunds && claim.status === 'DELIVERED' && !claim.approved_at" class="flex shrink-0 gap-2">
                 <button type="button" class="btn-secondary !min-h-[36px] !px-3" @click="openRejectionModal(claim)">驳回重传</button>
                 <button type="button" class="btn-primary !min-h-[36px] !px-4" @click="openPayoutModal(claim)">通过审核</button>
               </div>
@@ -2157,6 +2169,8 @@ onBeforeUnmount(() => {
               <span class="mt-1 block font-normal text-ink-2">订单仍可查看，已接订单不受影响。</span>
             </p>
 
+            <button v-if="isBooster && order.status === 'PENDING' && Number(order.designated_booster_id) === Number(currentUser?.id) && Number(order.claimed_count || 0) === 0" type="button" class="btn-secondary w-full" :disabled="rejectingDesignation" @click="rejectDesignation">{{ rejectingDesignation ? '正在拒单…' : '拒绝此指定单' }}</button>
+            <p v-if="order.order_source === 'SERVICE' && order.status === 'PENDING'" class="message-info text-sm">等待指定达人确认接单，30分钟内未确认会自动退款。</p>
             <!-- 抢单等待状态仅影响展示，按钮禁用条件仍由剩余秒数和服务端共同决定。
                  pending（等待时间未计算）不能被当成「无需等待」。 -->
             <div
@@ -2231,7 +2245,7 @@ onBeforeUnmount(() => {
             </button>
 
             <button
-              v-if="isOwner && order.status === 'DELIVERED'"
+              v-if="canManageFunds && isOwner && order.status === 'DELIVERED'"
               class="od-ops__primary btn-success w-full py-3"
               :class="{ 'btn-confirm-success': confirmSuccess }"
               :disabled="actionLoading"
@@ -2368,61 +2382,7 @@ onBeforeUnmount(() => {
         </aside>
       </div>
 
-      <section v-if="order.status === 'COMPLETED' || reviewTargets.length" class="surface-card space-y-4 p-6 sm:p-8">
-        <h3 class="section-title !text-2xl">{{ isAssignedBooster ? '给老板留个评价' : '说说这次体验' }}</h3>
-
-        <div v-for="review in reviews" :key="review.id" class="stat-card">
-          <div class="flex items-center justify-between gap-3">
-            <span class="text-sm text-ink-2">{{ review.reviewer?.username }}</span>
-            <span class="text-warning">{{ '★'.repeat(review.rating) }}{{ '☆'.repeat(5 - review.rating) }}</span>
-          </div>
-          <p v-if="review.content" class="mt-2 text-sm text-ink-2">{{ review.content }}</p>
-          <button
-            v-if="review.reviewer_id === currentUser?.id"
-            type="button"
-            class="btn-ghost mt-2 !px-3 !py-1 !text-xs"
-            @click="startEditReview(review)"
-          >
-            修改
-          </button>
-        </div>
-
-        <div v-if="remainingReviewTargets.length || editingReview" class="stat-card space-y-3">
-          <p class="info-tile__label">
-            {{ editingReview ? '修改评价' : '写评价' }}
-          </p>
-          <label v-if="isOwner && !editingReview && remainingReviewTargets.length > 1" class="label">评价对象
-            <select class="input" :value="reviewForm.target_id || remainingReviewTargets[0]?.id" @change="reviewForm.target_id = Number($event.target.value)">
-              <option v-for="target in remainingReviewTargets" :key="target.id" :value="target.id">{{ target.name }}</option>
-            </select>
-          </label>
-          <div class="flex gap-1">
-            <button
-              v-for="star in 5"
-              :key="star"
-              type="button"
-              class="text-2xl transition-transform duration-150 hover:scale-110"
-              :class="star <= reviewForm.rating ? 'text-warning' : 'text-ink-3'"
-              @click="reviewForm.rating = star"
-            >
-              ★
-            </button>
-          </div>
-          <textarea
-            v-model="reviewForm.content"
-            class="input resize-none"
-            :placeholder="!isOwner ? '老板好配合吗？沟通顺畅吗？' : '打法怎么样？服务态度好不好？达到你的预期了吗？'"
-          ></textarea>
-          <div class="flex gap-2">
-            <button type="button" class="btn-primary !px-4 !py-2" @click="submitReview">
-              {{ editingReview ? '保存修改' : '说说这次体验' }}
-            </button>
-            <button v-if="editingReview" type="button" class="btn-ghost !px-4 !py-2" @click="resetReviewForm">
-              取消
-            </button>
-          </div>
-        </div>
-      </section>
+      <OrderReviewsPanel v-if="order.status === 'COMPLETED' || reviewTargets.length" v-model:form="reviewForm" :reviews="reviews" :targets="remainingReviewTargets" :user-id="currentUser?.id" :is-owner="isOwner" :is-booster="isAssignedBooster" :editing="editingReview" @edit="startEditReview" @submit="submitReview" @cancel="resetReviewForm" />
     </template>
 
     <!-- 拉取 403/404：该订单对本用户已不可见（被其他打手接走/下架/名额满）。

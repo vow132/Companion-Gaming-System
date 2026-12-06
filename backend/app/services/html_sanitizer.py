@@ -37,6 +37,15 @@ _UNSAFE_SELECTOR_RE = re.compile(
 )
 _SAFE_AT_RULE_RE = re.compile(r"^@(media|supports|container|layer)\b", re.IGNORECASE)
 _KEYFRAME_AT_RULE_RE = re.compile(r"^@(?:-webkit-)?keyframes\b", re.IGNORECASE)
+_SAFE_CSS_PROPERTIES = {
+    "color", "background-color", "font", "font-family", "font-size", "font-weight", "font-style",
+    "line-height", "letter-spacing", "text-align", "text-decoration", "text-transform", "white-space",
+    "overflow-wrap", "word-break", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+    "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "border", "border-color",
+    "border-width", "border-style", "border-radius", "width", "max-width", "min-width", "height", "max-height",
+    "display", "gap", "row-gap", "column-gap", "grid-template-columns", "flex", "flex-wrap", "align-items",
+    "justify-content", "box-sizing", "list-style-type", "vertical-align", "opacity",
+}
 
 
 def _safe_url(value: str) -> str | None:
@@ -119,7 +128,11 @@ def _sanitize_css_url(value: str) -> str | None:
 
 def _sanitize_css_value(value: str) -> str | None:
     value = value.strip()
-    if not value or _UNSAFE_CSS_RE.search(value) or any(char in value for char in "<>{"):
+    if not value or _UNSAFE_CSS_RE.search(value) or any(char in value for char in "<>{\\"):
+        return None
+    if re.search(r"(?:url|var|attr|image|image-set|element)\s*\(|!\s*important", value, re.IGNORECASE):
+        return None
+    if re.search(r"(?:^|[\s,(])-\d", value):
         return None
 
     output: list[str] = []
@@ -146,7 +159,7 @@ def _sanitize_declarations(value: str) -> str:
             continue
         property_name, property_value = declaration.split(":", 1)
         property_name = property_name.strip().lower()
-        if not (_ATTR_NAME_RE.fullmatch(property_name) or re.fullmatch(r"--[a-z0-9_-]+", property_name)):
+        if property_name not in _SAFE_CSS_PROPERTIES:
             continue
         safe_value = _sanitize_css_value(property_value)
         if safe_value is not None:
@@ -161,7 +174,7 @@ def _scope_selector(selector: str) -> str | None:
     selector = re.sub(r"(?<![a-z0-9_-]):root\b", ".announcement-content", selector, flags=re.IGNORECASE)
     if _UNSAFE_SELECTOR_RE.search(selector):
         return None
-    if any(char in selector for char in "{};") or "</" in selector:
+    if any(char in selector for char in "{};@\\+~") or "</" in selector:
         return None
     if selector.startswith("&"):
         selector = ".announcement-content" + selector[1:]
@@ -203,18 +216,10 @@ def _sanitize_stylesheet(css: str) -> str:
         if closing is None:
             break
         body = css[opening + 1 : closing]
-        if _SAFE_AT_RULE_RE.match(header):
+        if re.fullmatch(r"@media\s+(?:(?:screen|all)\s+and\s+)?\((?:min|max)-width:\s*\d+(?:px|em|rem)\)", header, re.IGNORECASE):
             nested = _sanitize_stylesheet(body)
             if nested:
                 output.append(f"{header} {{{nested}}}")
-        elif _KEYFRAME_AT_RULE_RE.match(header):
-            frames: list[str] = []
-            for frame_header, frame_body in _iter_css_rules(body):
-                declarations = _sanitize_declarations(frame_body)
-                if declarations and re.fullmatch(r"(?:from|to|[0-9.]+%)", frame_header.strip(), re.IGNORECASE):
-                    frames.append(f"{frame_header.strip()} {{{declarations}}}")
-            if frames:
-                output.append(f"{header} {{{''.join(frames)}}}")
         else:
             declarations = _sanitize_declarations(body)
             if declarations:

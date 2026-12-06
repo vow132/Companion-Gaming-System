@@ -4,14 +4,8 @@ import { describe, expect, it } from 'vitest'
 
 const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
 
-// 大厅卡片区域：从网格 section 开始，到卡片 article 结束（避开下方「今日已接单」列表）
-const cardZone = (() => {
-  const start = hallSource.indexOf("<article\n        v-for=\"{ order, price } in visibleCards\"")
-  expect(start, 'missing hall order card article').toBeGreaterThan(-1)
-  const end = hallSource.indexOf('</article>', start)
-  expect(end).toBeGreaterThan(start)
-  return hallSource.slice(start, end)
-})()
+// Cards are now their own component; inspect that template directly.
+const cardZone = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
 
 function slice(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker)
@@ -86,6 +80,6 @@ describe('hall order card layout', () => {
 
   it('shows the publisher nickname exactly once in the whole card', () => {
     expect(cardZone.match(/发单人 ·/g)).toHaveLength(1)
-    expect(hallSource.match(/发单人 ·/g)).toHaveLength(1)
+    expect(hallSource).toContain('<OrderHallCard')
   })
 })

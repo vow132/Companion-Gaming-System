@@ -9,7 +9,7 @@ const common = {
 export function safeAnnouncement(html) {
   return DOMPurify.sanitize(html || '', {
     ...common,
-    FORBID_TAGS: common.FORBID_TAGS.filter((tag) => tag !== 'style'),
+    FORBID_ATTR: [...common.FORBID_ATTR, 'style'],
     FORCE_BODY: true,
   })
 }

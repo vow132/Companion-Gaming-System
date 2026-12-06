@@ -467,6 +467,7 @@ class OrderClaim(Base):
     approved_deduction: Mapped[Decimal | None] = mapped_column(
         Numeric(precision=12, scale=2), nullable=True
     )
+    approved_service_fee_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     approved_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     settlement_mode_snapshot: Mapped[str | None] = mapped_column(String(20), nullable=True)
     settle_hours_snapshot: Mapped[int | None] = mapped_column(nullable=True)

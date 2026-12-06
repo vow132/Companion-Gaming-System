@@ -24,8 +24,8 @@ describe('admin deposit ledger (保证金流水)', () => {
 
   it('registers an admin-only 保证金流水 tab wired to the ledger component', () => {
     expect(adminSource).toMatch(/'depositLedger'/)
-    expect(adminModuleGroups(true).find(group => group.label === '达人').items)
-      .toContainEqual({ key: 'depositLedger', label: '保证金流水', adminOnly: true })
+    expect(adminModuleGroups(true).find(group => group.label === '达人').items.flatMap(item => item.children || [item]))
+      .toContainEqual(expect.objectContaining({ key: 'depositLedger', label: '保证金流水', roles: expect.arrayContaining(['SUPER_ADMIN', 'FINANCE']) }))
     expect(adminSource).toMatch(/AdminDepositLedger/)
     expect(adminSource).toMatch(/activeTab === 'depositLedger'/)
     expect(resolveAdminTab('depositLedger', adminModuleGroups(true))).toBe('depositLedger')

@@ -74,7 +74,7 @@ class AfterSaleSettlement:
 
     约定：``from_available + from_deposit == booster_actual``（打手实扣），
     ``from_platform`` 为平台承担的订单服务费，``actual`` 为老板实收的完整
-    退款 = 打手实扣 + 平台承担。新口径下不存在「少扣」的结案，所以没有
+    退款 = 打手实扣 + 平台承担 - 回收平台补贴。新口径下不存在「少扣」的结案，所以没有
     短款字段；打手应承担部分不足时会直接抛 400，售后保持 PENDING、
     资金零变动。
     """
@@ -82,6 +82,7 @@ class AfterSaleSettlement:
     from_available: Decimal
     from_deposit: Decimal
     from_platform: Decimal = _ZERO
+    subsidy_recovered: Decimal = _ZERO
 
     @property
     def booster_actual(self) -> Decimal:
@@ -92,8 +93,8 @@ class AfterSaleSettlement:
 
     @property
     def actual(self) -> Decimal:
-        """老板实际收到的完整售后金额 = 打手实扣 + 平台承担。"""
-        return (self.booster_actual + self.from_platform).quantize(
+        """老板实收本金；平台补贴的回收额不进入老板可用余额。"""
+        return (self.booster_actual + self.from_platform - self.subsidy_recovered).quantize(
             _CENT, rounding=ROUND_HALF_UP
         )
 
@@ -208,8 +209,9 @@ async def _attach_booster_payable_amount(
         platform_share, _rate = await _platform_fee_share(
             db, after_sale=after_sale, required=required
         )
+        subsidy = await _subsidy_refund_share(db, after_sale=after_sale, required=required)
         item["booster_payable_amount"] = (
-            required - platform_share
+            required + subsidy - platform_share
         ).quantize(_CENT, rounding=ROUND_HALF_UP)
 
 
@@ -448,19 +450,47 @@ async def after_sale_limits(db: AsyncSession, order: Order) -> dict[int, Decimal
     types = WalletTransactionType
     rows = (await db.execute(select(WalletTransaction.type, func.sum(WalletTransaction.amount))
         .where(WalletTransaction.order_id == order.id, WalletTransaction.type.in_(
-            (types.ESCROW_HOLD, types.ESCROW_RELEASE, types.COUPON_SUBSIDY)))
+            (types.ESCROW_HOLD, types.ESCROW_RELEASE, types.COUPON_SUBSIDY, types.AFTERSALE_REFUND)))
         .group_by(WalletTransaction.type))).all()
     totals = dict(rows)
     price = _to_decimal(order.price)
     if types.ESCROW_HOLD in totals or types.COUPON_SUBSIDY in totals:
-        principal = -totals.get(types.ESCROW_HOLD, _ZERO) - totals.get(types.ESCROW_RELEASE, _ZERO)
+        principal = (-totals.get(types.ESCROW_HOLD, _ZERO) - totals.get(types.ESCROW_RELEASE, _ZERO)
+                     - totals.get(types.AFTERSALE_REFUND, _ZERO))
     else:
         # Historical and platform-funded settlements have no publisher escrow.
         principal = price * len(eligible) - _to_decimal(order.coupon_discount)
-    cents = int(100 * max(_ZERO, min(principal, price * len(eligible))))
-    base, remainder = divmod(cents, len(eligible))
-    for index, uid in enumerate(eligible):
-        limits[uid] = _CENT * (base + int(index < remainder))
+    # Allocate the original retained principal by the amount actually settled
+    # for each slot. A partial administrative award must not lend another slot's
+    # principal to this booster. Prior refunds reduce only their own slot.
+    original_principal = principal + totals.get(types.AFTERSALE_REFUND, _ZERO)
+    rows = (await db.execute(select(WalletTransaction.booster_id, WalletTransaction.type,
+                                   func.sum(WalletTransaction.amount)).where(
+        WalletTransaction.order_id == order.id,
+        WalletTransaction.booster_id.in_(eligible),
+        WalletTransaction.type.in_((types.ORDER_INCOME, types.SERVICE_FEE_SETTLE, types.AFTERSALE_REFUND)),
+    ).group_by(WalletTransaction.booster_id, WalletTransaction.type))).all()
+    weights = {uid: _ZERO for uid in eligible}
+    refunded = {uid: _ZERO for uid in eligible}
+    for uid, kind, amount in rows:
+        if kind == types.AFTERSALE_REFUND:
+            refunded[uid] += _to_decimal(amount)
+        elif kind == types.ORDER_INCOME:
+            weights[uid] += _to_decimal(amount)
+        else:
+            weights[uid] -= _to_decimal(amount)
+    if not any(weights.values()):
+        weights = {uid: price for uid in eligible}  # historical/platform-funded rows
+    gross = sum(weights.values(), _ZERO)
+    cents = int(100 * max(_ZERO, min(original_principal, gross)))
+    fractions = {uid: Decimal(cents) * weights[uid] / gross if gross else _ZERO for uid in eligible}
+    allotted = {uid: int(value) for uid, value in fractions.items()}
+    remainder = cents - sum(allotted.values())
+    for uid in sorted(eligible, key=lambda uid: (-(fractions[uid] - allotted[uid]), eligible.index(uid)))[:remainder]:
+        allotted[uid] += 1
+    for uid in eligible:
+        limits[uid] = max(_ZERO, _CENT * allotted[uid] - refunded[uid])
+
     return limits
 
 
@@ -881,60 +911,53 @@ def _append_platform_share_note(
     after_sale.decision_reason = combined[:500]
 
 
+async def _refund_components(
+    db: AsyncSession, *, after_sale: OrderAfterSale, required: Decimal
+) -> tuple[Decimal, Decimal, Decimal | None]:
+    """Return actual fee refund and coupon recovery for a buyer's cash refund.
+
+    Full cash refunds unwind all settled funds, including the platform-funded
+    coupon portion. The platform only refunds fees present in its real ledger.
+    """
+    order = await db.get(Order, after_sale.order_id)
+    if order is None or required <= _ZERO:
+        return _ZERO, _ZERO, None
+    cap = (await after_sale_limits(db, order)).get(after_sale.booster_id, _ZERO)
+    if cap <= _ZERO:
+        return _ZERO, _ZERO, None
+    income = _to_decimal(await db.scalar(select(func.sum(WalletTransaction.amount)).where(
+        WalletTransaction.order_id == after_sale.order_id,
+        WalletTransaction.booster_id == after_sale.booster_id,
+        WalletTransaction.type == WalletTransactionType.ORDER_INCOME,
+    )))
+    fee = max(_ZERO, -_to_decimal(await db.scalar(select(func.sum(WalletTransaction.amount)).where(
+        WalletTransaction.order_id == after_sale.order_id,
+        WalletTransaction.booster_id == after_sale.booster_id,
+        WalletTransaction.type == WalletTransactionType.SERVICE_FEE_SETTLE,
+    ))))
+    gross = income + fee
+    # No coupon means any unawarded principal has already been returned.
+    refund_gross = required
+    if order.coupon_id and _to_decimal(order.coupon_discount) > _ZERO:
+        refund_gross = (gross * min(required / cap, Decimal("1"))).quantize(_CENT, rounding=ROUND_HALF_UP)
+    recovered = max(_ZERO, refund_gross - required)
+    share = min(fee, refund_gross * fee / gross if gross > _ZERO else _ZERO).quantize(_CENT, rounding=ROUND_HALF_UP)
+    rate = (fee * Decimal("100") / gross).quantize(_CENT, rounding=ROUND_HALF_UP) if fee and gross else None
+    return share, recovered, rate
+
+
 async def _platform_fee_share(
     db: AsyncSession, *, after_sale: OrderAfterSale, required: Decimal
 ) -> tuple[Decimal, Decimal | None]:
-    """计算本次售后中平台应承担的订单服务费及费率。
+    fee, _subsidy, rate = await _refund_components(db, after_sale=after_sale, required=required)
+    return fee, rate
 
-    以该订单+打手实际入账的 ``ORDER_INCOME`` 为基准：
-    ``fee_withheld = max(order.price - ORDER_INCOME, 0)``，再按售后金额
-    占订单价格的比例分摊并收敛到已收取的服务费：
-    ``platform_share = min(required * fee_withheld / price, fee_withheld, required)``。
 
-    没有 ``ORDER_INCOME``（取消单/未结算/管理员平台单未结算）时返回
-    ``(0, None)``，保持「全额从打手扣」的既有行为。
-
-    Returns:
-        (平台承担额, 服务费费率百分数)；无承担额时费率为 None。
-    """
-    order = await db.get(Order, after_sale.order_id)
-    if order is None:
-        return _ZERO, None
-    price = _to_decimal(order.price).quantize(_CENT, rounding=ROUND_HALF_UP)
-    if price <= _ZERO:
-        return _ZERO, None
-
-    income_result = await db.execute(
-        select(WalletTransaction.amount)
-        .where(
-            WalletTransaction.order_id == after_sale.order_id,
-            WalletTransaction.booster_id == after_sale.booster_id,
-            WalletTransaction.type == WalletTransactionType.ORDER_INCOME,
-        )
-        .limit(1)
-    )
-    income = income_result.scalar_one_or_none()
-    if income is None:
-        return _ZERO, None
-
-    fee_withheld = max(price - _to_decimal(income), _ZERO).quantize(
-        _CENT, rounding=ROUND_HALF_UP
-    )
-    if fee_withheld <= _ZERO:
-        return _ZERO, None
-
-    platform_share = (required * fee_withheld / price).quantize(
-        _CENT, rounding=ROUND_HALF_UP
-    )
-    platform_share = min(platform_share, fee_withheld, required).quantize(
-        _CENT, rounding=ROUND_HALF_UP
-    )
-    if platform_share <= _ZERO:
-        return _ZERO, None
-    rate = (fee_withheld / price * Decimal("100")).quantize(
-        _CENT, rounding=ROUND_HALF_UP
-    )
-    return platform_share, rate
+async def _subsidy_refund_share(
+    db: AsyncSession, *, after_sale: OrderAfterSale, required: Decimal
+) -> Decimal:
+    _fee, subsidy, _rate = await _refund_components(db, after_sale=after_sale, required=required)
+    return subsidy
 
 
 async def settle_approved_funds(
@@ -994,7 +1017,8 @@ async def settle_approved_funds(
     platform_share, platform_rate = await _platform_fee_share(
         db, after_sale=after_sale, required=required
     )
-    booster_required = (required - platform_share).quantize(
+    subsidy_recovered = await _subsidy_refund_share(db, after_sale=after_sale, required=required)
+    booster_required = (required + subsidy_recovered - platform_share).quantize(
         _CENT, rounding=ROUND_HALF_UP
     )
 
@@ -1100,8 +1124,15 @@ async def settle_approved_funds(
         from_available=from_available,
         from_deposit=from_deposit,
         from_platform=platform_share,
+        subsidy_recovered=subsidy_recovered,
     )
     actual = settlement.actual
+    if subsidy_recovered > _ZERO:
+        from app.models.platform_income import PlatformIncome
+        db.add(PlatformIncome(order_id=order.id, booster_id=after_sale.booster_id,
+                              source="AFTERSALE_SUBSIDY_RECOVERY", amount=subsidy_recovered))
+        existing_note = after_sale.decision_reason or ""
+        after_sale.decision_reason = f"{existing_note}；收回平台优惠补贴 ¥{subsidy_recovered}".strip("；")[:500]
     if from_deposit > _ZERO:
         _append_deposit_offset_note(
             after_sale, from_available=from_available, from_deposit=from_deposit
@@ -1134,6 +1165,10 @@ async def settle_approved_funds(
         remark=refund_remark,
     )
     await db.flush()
+    from app.services import marketing_service
+    if subsidy_recovered > _ZERO:
+        await marketing_service.settle_recovered_rebate(db, order, subsidy_recovered)
+    await marketing_service.revoke_refunded_invite_reward(db, order)
     logger.info(
         "After-sale %s settled: booster %s available -%s deposit -%s (platform %s), "
         "requester %s +%s (required %s, booster_required %s)",
@@ -1278,7 +1313,8 @@ async def pending_refund_reserve(db: AsyncSession, booster_id: int) -> Decimal:
         cap = (await after_sale_limits(db, order)).get(booster_id, _ZERO)
         amount = min(_to_decimal(case.amount), cap)
         share, _ = await _platform_fee_share(db, after_sale=case, required=amount)
-        total += max(_ZERO, amount - share)
+        subsidy = await _subsidy_refund_share(db, after_sale=case, required=amount)
+        total += max(_ZERO, amount + subsidy - share)
     return total
 
 

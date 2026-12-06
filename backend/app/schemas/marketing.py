@@ -111,3 +111,29 @@ class MarketingOverview(BaseModel):
     subsidy_total: Decimal = Field(description="净补贴 = 补贴 - 收回")
     invited_users: int
     invite_rewards: int
+
+
+class MarketingSettingPayload(BaseModel):
+    invite_min_paid: Decimal = Field(default=Decimal("20"), gt=0, le=1000000)
+    block_shared_device: bool = True
+    block_shared_ip: bool = False
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+
+class InviteRewardResponse(BaseModel):
+    id: int
+    inviter_id: int
+    invitee_id: int
+    order_id: int | None
+    coupons_issued: int
+    risk_reason: str | None
+    revoked_at: datetime | None
+    recovery_due: Decimal
+    recovery_collected: Decimal
+
+    model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("revoked_at")
+    def _dt(self, value: datetime | None) -> str | None:
+        return serialize_datetime_utc(value)

@@ -26,13 +26,13 @@ async def _set_fee_rate(db_session: AsyncSession, rate: str) -> None:
 
 async def test_withdrawal_fee_snapshot_and_net_payout(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
     db_session: AsyncSession,
 ):
-    """5% 费率：申请 40 → 手续费 2、实际到账 38，冻结仍是申请金额 40。"""
+    """打手5%费率：申请40→手续费2、到账38；打款后验证打手保证金人工调账。"""
     await _set_fee_rate(db_session, "5.00")
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "100.00")
 
     resp = await client.post(
@@ -43,7 +43,7 @@ async def test_withdrawal_fee_snapshot_and_net_payout(
             "account_name": "张三",
             "account_no": "13800000000",
         },
-        headers=auth_header(registered_user),
+        headers=auth_header(booster_user),
     )
     assert resp.status_code == 201, resp.text
     data = resp.json()
@@ -51,12 +51,12 @@ async def test_withdrawal_fee_snapshot_and_net_payout(
     assert Decimal(str(data["fee_amount"])) == Decimal("2.00")
     assert Decimal(str(data["net_amount"])) == Decimal("38.00")
 
-    wallet = (await client.get("/wallet", headers=auth_header(registered_user))).json()
+    wallet = (await client.get("/wallet", headers=auth_header(booster_user))).json()
     assert Decimal(str(wallet["available_balance"])) == Decimal("60.00")
     assert Decimal(str(wallet["frozen_balance"])) == Decimal("40.00")
 
     quota = (
-        await client.get("/withdrawals/quota", headers=auth_header(registered_user))
+        await client.get("/withdrawals/quota", headers=auth_header(booster_user))
     ).json()
     assert Decimal(str(quota["withdrawal_fee_rate"])) == Decimal("5.00")
 

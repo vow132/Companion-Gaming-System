@@ -94,13 +94,13 @@ class ReviewService:
         """Get reviews received by a user, with average rating."""
         result = await self._db.execute(
             select(Review)
-            .where(Review.target_id == user_id)
+            .where(Review.target_id == user_id, Review.is_hidden.is_(False))
             .order_by(Review.created_at.desc())
         )
         reviews = list(result.scalars().all())
 
         avg_result = await self._db.execute(
-            select(func.avg(Review.rating)).where(Review.target_id == user_id)
+            select(func.avg(Review.rating)).where(Review.target_id == user_id, Review.is_hidden.is_(False))
         )
         avg = avg_result.scalar()
         average_rating = round(float(avg), 1) if avg is not None else None

@@ -7,7 +7,7 @@
   「平台服务费 SERVICE_FEE_SETTLE」，发布人 frozen 归零；
 - 服务费写入 platform_income，后台可见；
 - 多名额订单每个名额各结一次，互不重复；
-- 部分到账时 fee = price - payout；
+- 管理员显式部分打款时，差额退回发布人本金，不记平台服务费；
 - 管理员发布（平台单）无托管、不产生平台收入；
 - 取消/退款路径仍然全额解冻，不受影响。
 """
@@ -260,13 +260,13 @@ async def test_two_claim_order_settles_fee_per_claim(
     assert resp.json()["status"] == "COMPLETED"
 
 
-async def test_partial_payout_fee_is_price_minus_payout(
+async def test_partial_payout_returns_difference_to_publisher(
     client: AsyncClient,
     admin_user: dict,
     make_captcha,
     db_session: AsyncSession,
 ):
-    """管理员按 60 部分到账：fee == price - payout == 40。"""
+    """管理员裁定净打款60：剩余本金40退回发布人，不计服务费。"""
     await _set_global_fee(client, admin_user, "8")
     publisher = await _register(
         client, make_captcha, "fee3.pub@example.com", "FeePublisher3"
@@ -283,19 +283,26 @@ async def test_partial_payout_fee_is_price_minus_payout(
     await _review(client, admin_user, order_id, claim_id, amount="60.00")
 
     publisher_wallet = await _wallet(client, publisher)
-    assert Decimal(str(publisher_wallet["available_balance"])) == Decimal("900.00")
+    assert Decimal(str(publisher_wallet["available_balance"])) == Decimal("940.00")
     assert Decimal(str(publisher_wallet["frozen_balance"])) == Decimal("0.00")
 
     booster_wallet = await _wallet(client, booster)
     assert Decimal(str(booster_wallet["available_balance"])) == Decimal("60.00")
 
     incomes = await _income_rows(db_session, order_id)
-    assert len(incomes) == 1
-    assert Decimal(str(incomes[0].amount)) == Decimal("40.00")
+    assert incomes == []
 
     fee_txs = await _fee_transactions(db_session, order_id)
-    assert len(fee_txs) == 1
-    assert Decimal(str(fee_txs[0].amount)) == Decimal("-40.00")
+    assert fee_txs == []
+    await db_session.rollback()
+    ledger = (await db_session.execute(select(WalletTransaction.type, WalletTransaction.amount).where(
+        WalletTransaction.order_id == order_id,
+        WalletTransaction.type.in_((WalletTransactionType.ORDER_PAYMENT, WalletTransactionType.ESCROW_RELEASE)),
+    ))).all()
+    assert dict(ledger) == {
+        WalletTransactionType.ORDER_PAYMENT: Decimal("-60.00"),
+        WalletTransactionType.ESCROW_RELEASE: Decimal("40.00"),
+    }
 
 
 async def test_admin_published_order_has_no_platform_income(

@@ -250,7 +250,7 @@ async def test_singleton_lock_runs_job_once():
         return "done"
 
     first = asyncio.create_task(run_exclusive("unit-test-lock", slow_job))
-    await started.wait()
+    await asyncio.wait_for(started.wait(), timeout=5)
     ran, result = await run_exclusive("unit-test-lock", slow_job)
     assert (ran, result) == (False, None)
     release.set()

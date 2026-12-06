@@ -32,6 +32,16 @@ class UploadsStorageMiddleware:
             await self.app(scope, receive, send)
             return
 
+        original_send = send
+        async def safe_send(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers = [(k, v) for k, v in headers if k.lower() != b"x-content-type-options"]
+                headers.append((b"x-content-type-options", b"nosniff"))
+                message = {**message, "headers": headers}
+            await original_send(message)
+        send = safe_send
+
         key = path[len(_UPLOADS_PREFIX):]
         if not is_public_key(key):
             if valid_local_signature(key, scope.get("query_string", b"")):

@@ -1,6 +1,8 @@
 <script setup>
+import { publisherPaidAmount } from '@/utils/publisherPaidAmount'
 import { rawKeyFor } from '@/utils/signedImage'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import PublishedOrderCard from '@/components/order/PublishedOrderCard.vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useChatStore } from '@/stores/chat'
@@ -22,6 +24,7 @@ const siteStore = useSiteStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 // 发单门禁：没有权限时隐藏所有跳转 /orders/create 的入口，改为申请/联系管理员引导。
 const canPublish = computed(() => authStore.canPublish)
+const canManageFunds = computed(() => !authStore.isAdmin || ['SUPER_ADMIN', 'FINANCE'].includes(authStore.user?.admin_role || 'OPERATOR'))
 const publishApplyEnabled = computed(() => siteStore.settings.publish_permission_apply_enabled !== false)
 
 // 双栏：我的接单（claims/mine）/ 我的派单（自己发布的订单）
@@ -59,7 +62,7 @@ const initialQueryTab = route.query.tab === 'claims' || route.query.tab === 'pub
 // rememberedAtMount 要留一份：下面管理员的「默认切派单」逻辑必须知道
 // 「这次是用户自己记得的选择」，不能把它当成从来没选过而强行改掉。
 const rememberedAtMount = initialQueryTab ? null : readRememberedTab()
-const activeTab = ref(initialQueryTab || rememberedAtMount || 'claims')
+const activeTab = ref(authStore.isBooster ? initialQueryTab || rememberedAtMount || 'claims' : 'published')
 let userTouchedTab = false
 const searchGame = ref(String(route.query.game || ''))
 const searchBossContact = ref(String(route.query.boss || ''))
@@ -374,7 +377,7 @@ function syncQuery(page = ordersStore.pagination.page) {
 let restoringFromQuery = false
 
 watch(() => route.query, (query) => {
-  const qTab = query.tab === 'claims' ? 'claims' : query.tab === 'published' ? 'published' : null
+  const qTab = query.tab === 'claims' && authStore.isBooster ? 'claims' : query.tab === 'published' ? 'published' : null
   const qGame = String(query.game || '')
   const qBoss = String(query.boss || '')
   const qStatus = String(query.status || '')
@@ -439,6 +442,22 @@ function handleClaimSearch() {
   syncQuery(1)
 }
 
+const confirmingOrderId = ref(null)
+async function quickConfirm(order) {
+  if (!window.confirm(`确认订单 #${order.id} 已按约完成并结算？`)) return
+  confirmingOrderId.value = order.id
+  try {
+    const result = await ordersStore.confirmOrder(order.id)
+    if (!result.success) throw new Error(result.error || '确认失败')
+    await fetchOrders()
+  } catch (e) { ordersStore.error = e.message }
+  finally { confirmingOrderId.value = null }
+}
+function buyAgain(order) {
+  if (order.product_id) router.push({ name: 'boss-product', params: { id: order.product_id } })
+  else if (order.service_id) router.push({ name: 'service-detail', params: { id: order.service_id } })
+  else repeatOrder(order.id)
+}
 function goToOrder(orderId) {
   router.push({ name: 'order-detail', params: { id: orderId } })
 }
@@ -551,11 +570,11 @@ onMounted(async () => {
   // 且订单卡片仅用它做聊天未读徽章，20 条足够覆盖首屏订单）。
   await Promise.all([
     activeTab.value === 'published' ? fetchOrders() : Promise.resolve(),
-    !authStore.isAdmin && activeTab.value === 'claims' ? fetchClaims(Math.max(1, Number(route.query.page) || 1)) : Promise.resolve(),
+    authStore.isBooster && activeTab.value === 'claims' ? fetchClaims(Math.max(1, Number(route.query.page) || 1)) : Promise.resolve(),
     chatStore.fetchConversations({ pageSize: 20 }),
     chatStore.fetchUnreadSummary(),
     // 售后兜底：打手进行中售后 → claims 卡片「联系平台协助」（按 order_id 匹配）
-    !authStore.isAdmin && activeTab.value === 'claims'
+    authStore.isBooster && activeTab.value === 'claims'
       ? afterSalesStore.fetchMyAfterSales({ role: 'booster', status: 'pending' })
       : Promise.resolve(),
   ])
@@ -564,6 +583,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.clearTimeout(searchTimeout)
 })
+provide('PublishedOrderCard-context', { canManageFunds, goToOrder, getMetaLine, buildSummary, getAttachment, getPublisherStatusMeta, getDesignationMeta, getOrderUnreadCount, formatShortDate, getBoosterMetaText, publisherPaidAmount, formatPrice, confirmingOrderId, quickConfirm, buyAgain, canPublish, rebuildOrder, repeatOrder })
 </script>
 
 <template>
@@ -572,12 +592,12 @@ onUnmounted(() => {
     <section class="surface-card p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="tab-bar !mb-0">
-          <button type="button" :class="activeTab === 'claims' ? 'tab-pill-active' : 'tab-pill'" @click="switchTab('claims')">
+          <button v-if="authStore.isBooster" type="button" :class="activeTab === 'claims' ? 'tab-pill-active' : 'tab-pill'" @click="switchTab('claims')">
             我的接单
             <span v-if="activeTab === 'claims' && claimsPagination.total" class="ml-1 tabular-nums">({{ claimsPagination.total }})</span>
           </button>
           <button type="button" :class="activeTab === 'published' ? 'tab-pill-active' : 'tab-pill'" @click="switchTab('published')">
-            我的派单
+            我下的单
             <span v-if="activeTab === 'published' && pagination.total" class="ml-1 tabular-nums">({{ pagination.total }})</span>
           </button>
         </div>
@@ -784,73 +804,7 @@ onUnmounted(() => {
       </section>
 
       <section v-else-if="publishedOrders.length" class="grid gap-4 xl:grid-cols-2" :aria-busy="loading">
-        <article
-          v-for="order in publishedOrders"
-          :key="order.id"
-          class="catalog-card cyber-corner cursor-pointer"
-          @click="goToOrder(order.id)"
-        >
-          <h2 class="truncate text-[15px] font-semibold text-ink-1">{{ order.title || order.game_name }}</h2>
-          <p v-if="getMetaLine(order)" class="mt-1.5 truncate text-[13px] tabular-nums text-ink-2">{{ getMetaLine(order) }}</p>
-          <p v-if="buildSummary(order)" class="mt-1.5 truncate text-sm text-ink-2">{{ buildSummary(order) }}</p>
-          <div v-if="getAttachment(order)" class="mt-3 overflow-hidden rounded-tile"><img :src="getAttachment(order)" alt="订单附件" loading="lazy" class="max-h-40 w-full rounded object-cover" /></div>
-
-          <div class="mt-4 border-t border-line-1 pt-3.5">
-            <div class="flex flex-wrap items-end justify-between gap-3">
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span :class="getPublisherStatusMeta(order).badgeClass">{{ getPublisherStatusMeta(order).label }}</span>
-                  <span v-if="getDesignationMeta(order)" class="tag !bg-primary-soft !text-primary">{{ getDesignationMeta(order) }}</span>
-                  <!-- 售后处理中（只读标记）：申请/查看入口已迁到订单详情页操作卡，
-                       列表只留状态可发现性，避免老板在列表里看不出哪单被发起了售后 -->
-                  <span v-if="order.after_sale_pending" class="tag !bg-warning-soft !text-warning">售后处理中</span>
-                  <span v-if="Number(order.pending_review_count)" class="tag !bg-warning-soft !text-warning">
-                    {{ order.pending_review_count }} 人待确认
-                  </span>
-                  <span v-if="getOrderUnreadCount(order.id)" class="tag !bg-warning-soft !text-warning">
-                    消息 {{ getOrderUnreadCount(order.id) }}
-                  </span>
-                </div>
-                <p class="mt-2 truncate text-[13px] text-ink-3">{{ order.game_name }} · {{ formatShortDate(order.created_at) }} · #{{ order.id }}<template v-if="order.boss_contact"> · 老板ID {{ order.boss_contact }}</template><template v-if="getBoosterMetaText(order)"> · {{ getBoosterMetaText(order) }}</template></p>
-              </div>
-              <div class="flex shrink-0 gap-2">
-                <div class="info-tile info-tile--compact">
-                  <p class="info-tile__label">价格</p>
-                  <p class="info-tile__value text-sm font-semibold tabular-nums text-price">{{ formatOrderPrice(order) }}</p>
-                </div>
-                <div class="info-tile info-tile--compact">
-                  <p class="info-tile__label">接单情况</p>
-                  <p class="info-tile__value text-sm tabular-nums">{{ Number(order.claimed_count ?? 0) }} / {{ Number(order.max_claims ?? 1) }} 人</p>
-                </div>
-              </div>
-            </div>
-            <!-- 重建/续单：老板要求所有订单都可操作（打手一次性交全部单、进行中单
-                 争议无回应时先派再谈），不再限状态；都带原单进创建页预填。
-                 售后申请入口已迁到订单详情页右侧「操作」卡（2026-10-18），
-                 列表只保留上方徽标行的「售后处理中」只读标记。 -->
-            <div class="mt-3 flex flex-wrap justify-end gap-2">
-              <button
-                v-if="canPublish"
-                type="button"
-                class="btn-secondary !px-4 !py-2"
-                @click.stop="rebuildOrder(order.id)"
-              >
-                重建订单
-              </button>
-              <button
-                v-if="canPublish"
-                type="button"
-                class="btn-secondary !px-4 !py-2"
-                @click.stop="repeatOrder(order.id)"
-              >
-                续单
-              </button>
-              <button class="btn-secondary !px-4 !py-2" @click.stop="goToOrder(order.id)">
-                {{ Number(order.pending_review_count) ? '去审核' : '详情' }}
-              </button>
-            </div>
-          </div>
-        </article>
+        <PublishedOrderCard v-for="order in publishedOrders" :key="order.id" :order="order" />
       </section>
 
       <section v-else-if="!loading" class="empty-state">

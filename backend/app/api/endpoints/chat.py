@@ -10,7 +10,10 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DatabaseSession
-from app.api.rate_limit import enforce_user_limit
+from app.api.rate_limit import enforce_key_limit, enforce_user_limit
+from app.core.client_ip import client_ip_from_request
+from app.services.order_access import conversation_claim_access
+from contextlib import suppress
 from app.core.security import token_session_version, verify_token
 from app.db import session as db_session_module
 from app.models.chat import Conversation, ConversationParticipant, Message
@@ -254,7 +257,7 @@ async def _broadcast_new_message(
 
 async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
     """通过 JWT 获取 WebSocket 当前用户与设备会话 ID。"""
-    if token is None:
+    if not isinstance(token, str) or not token or len(token) > 4096:
         return None
 
     payload = verify_token(token, token_type="access")
@@ -300,9 +303,10 @@ async def _check_conversation_access(user_id: int, conversation_id: int) -> bool
     """校验用户是否为会话参与者。"""
     async with db_session_module.async_session_factory() as session:
         result = await session.execute(
-            select(ConversationParticipant.id).where(
+            select(ConversationParticipant.id).join(Conversation).where(
                 ConversationParticipant.conversation_id == conversation_id,
                 ConversationParticipant.user_id == user_id,
+                conversation_claim_access(user_id),
             )
         )
         return result.scalar_one_or_none() is not None
@@ -312,14 +316,10 @@ _TYPING_MIN_INTERVAL_SECONDS = 2.0
 _TYPING_ACCESS_CACHE_SECONDS = 60.0
 
 
-@router.websocket("/ws")
-async def chat_websocket(websocket: WebSocket) -> None:
-    """聊天 WebSocket 端点，只处理推送和 typing 转发。
+_pending_handshakes: dict[str, int] = {}
 
-    认证方式：连接建立后客户端必须在 5 秒内发送一条 ``auth`` 事件，
-    携带 JWT access token。服务器验证通过后才开始接受后续消息。
-    这避免了把 token 放在 query string 里被日志和代理记录。
-    """
+
+async def _authenticate_websocket(websocket):
     await websocket.accept()
 
     # ── Phase 1: authenticate via first message ──
@@ -363,6 +363,50 @@ async def chat_websocket(websocket: WebSocket) -> None:
         )
         return
 
+    return auth_result
+
+
+async def _watch_socket_session(websocket, user_id, sid, token_version):
+    while True:
+        await asyncio.sleep(30)
+        async with db_session_module.async_session_factory() as db:
+            user = await db.get(User, user_id)
+            valid = await get_valid_session(db, sid, user_id)
+            if user is None or not user.is_active or valid is None or user.token_version != token_version:
+                with suppress(Exception):
+                    await websocket.close(code=4001, reason="session invalidated")
+                return
+
+
+@router.websocket("/ws")
+async def chat_websocket(websocket: WebSocket) -> None:
+    """聊天 WebSocket 端点，只处理推送和 typing 转发。
+
+    认证方式：连接建立后客户端必须在 5 秒内发送一条 ``auth`` 事件，
+    携带 JWT access token。服务器验证通过后才开始接受后续消息。
+    这避免了把 token 放在 query string 里被日志和代理记录。
+    """
+    ip = client_ip_from_request(websocket)
+    try:
+        await enforce_key_limit(f"chat_ws:ip:{ip}", 30, 60, code="chat_rate_limited")
+    except HTTPException:
+        await websocket.close(code=1008, reason="连接过于频繁")
+        return
+    # Count only unauthenticated handshakes, with both per-IP and process caps.
+    if _pending_handshakes.get(ip, 0) >= 8 or sum(_pending_handshakes.values()) >= 128:
+        await websocket.close(code=1008, reason="连接过于频繁")
+        return
+    _pending_handshakes[ip] = _pending_handshakes.get(ip, 0) + 1
+    try:
+        auth_result = await _authenticate_websocket(websocket)
+    finally:
+        remaining = _pending_handshakes.get(ip, 1) - 1
+        if remaining:
+            _pending_handshakes[ip] = remaining
+        else:
+            _pending_handshakes.pop(ip, None)
+    if auth_result is None:
+        return
     current_user, session_id = auth_result
 
     connection_manager = get_connection_manager()
@@ -371,6 +415,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
     from app.core.metrics import WS_CONNECTIONS
 
     WS_CONNECTIONS.inc()
+    watchdog = asyncio.create_task(_watch_socket_session(websocket, current_user.id, session_id, getattr(current_user, "token_version", 0)))
     connected_at = time.monotonic()
     allowed_conversations: dict[int, float] = {}
     last_typing_at = float("-inf")
@@ -486,6 +531,9 @@ async def chat_websocket(websocket: WebSocket) -> None:
         close_code = exc.code
         disconnect_kind = "disconnect_during_send"
     finally:
+        watchdog.cancel()
+        with suppress(asyncio.CancelledError):
+            await watchdog
         WS_CONNECTIONS.dec()
         await connection_manager.disconnect(current_user.id, websocket)
         # 生命周期日志不含 token、消息内容或私人聊天数据；方便将来区分
@@ -703,6 +751,7 @@ async def search_messages(
     q: Annotated[str, Query(min_length=1, max_length=200, description="搜索关键词")],
     limit: Annotated[int, Query(ge=1, le=100, description="返回数量")] = 20,
 ) -> list[ChatMessageResponse]:
+    await enforce_user_limit(current_user.id, "chat_search", 20, 60, code="chat_rate_limited")
     chat_service = get_chat_service(db)
     messages = await chat_service.search_messages(
         conversation_id=conversation_id,
@@ -726,6 +775,7 @@ async def send_message(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> ChatMessageResponse:
+    await enforce_user_limit(current_user.id, "chat_send", 60, 60, code="chat_rate_limited")
     chat_service = get_chat_service(db)
     message = await chat_service.send_message(
         conversation_id=conversation_id,
@@ -753,6 +803,7 @@ async def upload_image(
     db: DatabaseSession,
     file: UploadFile = File(...),
 ) -> ChatMessageResponse:
+    await enforce_user_limit(current_user.id, "chat_upload", 10, 60, code="chat_rate_limited")
     chat_service = get_chat_service(db)
     message = await chat_service.send_image_message(
         conversation_id=conversation_id,
@@ -861,6 +912,7 @@ async def invite_admin(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> InviteAdminResponse:
+    await enforce_user_limit(current_user.id, "chat_invite_admin", 5, 300, code="chat_rate_limited")
     chat_service = get_chat_service(db)
     connection_manager = get_connection_manager()
     admin = await chat_service.invite_admin(

@@ -9,6 +9,7 @@ import AnnouncementModal from '@/components/AnnouncementModal.vue'
 import AppUpdateBanner from '@/components/AppUpdateBanner.vue'
 import ChatUnreadBadge from '@/components/chat/ChatUnreadBadge.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
+import AdminReauthDialog from '@/components/admin/AdminReauthDialog.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementsStore } from '@/stores/announcements'
 import { useAppUpdateStore } from '@/stores/appUpdate'
@@ -86,6 +87,7 @@ function isCurrentNotifRequest(generation, requestToken, authContext) {
 
 async function pollOrderNotifications({ baseline = false, generation = authGeneration, force = false } = {}) {
   const authContext = authStore.getSessionContext()
+  if (!authStore.isBooster) return
   if (notifPolling) {
     // 重连/回前台撞上在飞轮询时不能直接丢：置位后由 finally 补跑一次。
     if (force) notifReconcileQueued = true
@@ -175,6 +177,7 @@ function stopNotifPolling() {
 
 async function startNotifPolling(generation = authGeneration) {
   stopNotifPolling()
+  if (!authStore.isBooster) return
   await pollOrderNotifications({ baseline: true, generation })
   if (!authStore.isAuthenticated || generation !== authGeneration) return
   notifPollTimer = window.setInterval(() => {
@@ -237,7 +240,7 @@ const siteLogo = computed(() => siteStore.settings.site_logo_url || '')
 // 页脚最底部自定义 HTML（备案号）：仅管理员可编辑，后端保存时已拦截脚本类内容
 const siteFooterHtml = computed(() => (siteStore.settings.footer_html || '').trim())
 watch([siteName, () => siteStore.settings.favicon_url], ([name, favicon]) => {
-  document.title = name
+  document.title = `${route.meta.title || name} - ${name}`
   const link = document.querySelector('link[rel="icon"]')
   if (link && favicon) link.href = favicon
 }, { immediate: true })
@@ -546,6 +549,7 @@ onBeforeUnmount(() => {
 <template>
   <!-- main-with-tabbar 挂在包住 main+footer 的外层：移动端固定 Tab 栏不再盖住页脚内容 -->
   <div class="min-h-screen" :class="{ 'main-with-tabbar': showTabBar }">
+    <AdminReauthDialog />
     <nav v-if="!bossLayout" class="app-header">
       <!-- 桌面顶栏 -->
       <div class="shell-container hidden min-h-16 items-center justify-between gap-4 py-3 md:flex">

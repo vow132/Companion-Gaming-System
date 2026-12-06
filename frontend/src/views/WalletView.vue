@@ -3,6 +3,7 @@ import api from '@/utils/api'
 import { checkoutDraft, setCheckoutTrade } from '@/utils/checkoutDraft'
 import { rawKeyFor } from '@/utils/signedImage'
 import SignedImage from '@/components/SignedImage.vue'
+import DeliveredClaimsPanel from '@/components/wallet/DeliveredClaimsPanel.vue'
 import BoosterIncomePanel from '@/components/wallet/BoosterIncomePanel.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -37,6 +38,46 @@ const ordersStore = useOrdersStore()
 const afterSalesStore = useAfterSalesStore()
 const chatStore = useChatStore()
 const withdrawalSettings = useWithdrawalSettingsStore()
+const inviteRecoveryDue = ref(0)
+const inviteRecoveryBusy = ref(false)
+const inviteRecoveryError = ref('')
+const inviteRecoveryPayment = computed(() => {
+  if (walletStore.walletError || walletStore.walletLoading) return 0
+  const balance = Number(walletStore.wallet?.available_balance)
+  if (!Number.isFinite(balance) || balance <= 0) return 0
+  return Math.min(Math.round(inviteRecoveryDue.value * 100), Math.round(balance * 100)) / 100
+})
+
+async function fetchInviteRecovery() {
+  if (authStore.isAdmin) return
+  const context = authStore.getSessionContext()
+  try {
+    const { data } = await api.get('/marketing/invite/recovery')
+    if (!authStore.isCurrentSession(context)) return
+    const due = Number(data?.recovery_due)
+    if (Number.isFinite(due) && due >= 0) inviteRecoveryDue.value = due
+  } catch {
+    // This optional explanation must not block balance and transaction loading.
+  }
+}
+
+async function repayInviteRecovery() {
+  if (inviteRecoveryBusy.value || inviteRecoveryPayment.value <= 0) return
+  const context = authStore.getSessionContext()
+  inviteRecoveryBusy.value = true
+  inviteRecoveryError.value = ''
+  try {
+    const { data } = await api.post('/marketing/invite/recovery', { amount: inviteRecoveryPayment.value })
+    if (!authStore.isCurrentSession(context)) return
+    const due = Number(data?.recovery_due)
+    if (Number.isFinite(due) && due >= 0) inviteRecoveryDue.value = due
+    await Promise.all([walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 }), walletStore.fetchQuota(), fetchInviteRecovery()])
+  } catch (error) {
+    if (authStore.isCurrentSession(context)) inviteRecoveryError.value = error.message || '偿还失败，请刷新余额后重试'
+  } finally {
+    inviteRecoveryBusy.value = false
+  }
+}
 
 // 钱包头部「提现」快捷入口：新用户常常不知道页面下方还有申请提现区，
 // 点按钮直接平滑滚过去，并短暂高亮目标卡片，避免只跳转、找不到落点。
@@ -65,7 +106,7 @@ const reviewLoading = computed(() => ordersStore.myClaimsLoading)
 const reviewPagination = computed(() => ordersStore.myClaimsPagination)
 
 async function fetchReviewClaims(page = 1) {
-  if (authStore.isAdmin) return
+  if (!authStore.isBooster) return
   // 待审核/待结算共用 DELIVERED 列表；服务端分页，翻页展示全部而不是只看到前 20 条
   await ordersStore.fetchMyClaims('DELIVERED', page, 20)
 }
@@ -248,7 +289,7 @@ async function submitDepositTransfer() {
 
 async function fetchDepositData() {
   // 保证金只对打手开放，管理员接口返回 403
-  if (authStore.isAdmin) return
+  if (!authStore.isBooster) return
   await walletStore.fetchDepositOverview()
 }
 
@@ -378,7 +419,7 @@ const afterSaleWithdrawBlocked = computed(() =>
 
 async function fetchAfterSaleGuard() {
   // 管理员无打手提现场景，/after-sales/mine 对管理员无意义，跳过
-  if (authStore.isAdmin) return
+  if (!authStore.isBooster) return
   await afterSalesStore.fetchMyAfterSales({ role: 'booster', status: 'pending' })
 }
 
@@ -592,6 +633,7 @@ async function refreshAll() {
 
 onMounted(() => {
   walletMounted = true
+  fetchInviteRecovery()
   document.addEventListener('visibilitychange', resumePaymentCheck)
   // 从接单失败弹窗「去充值」跳转过来：直接打开充值弹层，并清掉 URL 参数避免重进再弹
   if (route.query.recharge === '1' && !authStore.isAdmin) {
@@ -666,57 +708,17 @@ onUnmounted(() => {
       </p>
     </section>
 
-    <!-- 审核中订单：已交付汇报、等待订单发布人审核打款的接单记录 -->
-    <section v-if="!authStore.isAdmin && !authStore.isBoss" class="surface-card p-4 sm:p-6 lg:p-8">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 class="text-lg font-semibold text-ink-1">交付结算中的订单</h2>
-        <div class="flex flex-wrap justify-end gap-2 text-xs font-semibold tabular-nums">
-          <span v-if="pendingReviewClaims.length" class="tag !bg-warning-soft !text-warning">{{ pendingReviewClaims.length }} 单待审核</span>
-          <span v-if="pendingSettlementClaims.length" class="tag !bg-info-soft !text-info">{{ pendingSettlementClaims.length }} 单待自动结算</span>
-        </div>
-      </div>
-      <p class="mt-1 text-sm text-ink-3">已提交结束汇报的记录会在这里显示；审核通过后按结算时间自动入账。</p>
-
-      <div v-if="reviewLoading" class="mt-4 space-y-2" aria-busy="true">
-        <div v-for="n in 2" :key="`review-skeleton-${n}`" class="skeleton h-14 !rounded-tile"></div>
-      </div>
-      <div v-else-if="!reviewClaims.length" class="empty-state mt-4">
-        <div class="empty-state__icon" aria-hidden="true">📭</div>
-        <h4 class="empty-state__title">暂无交付结算中的订单</h4>
-        <p class="empty-state__copy">完成订单并提交汇报后，会在这里查看审核和自动结算进度。</p>
-      </div>
-      <ul v-else class="mt-4 space-y-2">
-        <li v-for="claim in reviewClaims" :key="claim.id" class="claims-item">
-          <router-link :to="{ name: 'order-detail', params: { id: claim.order?.id || claim.order_id } }" class="flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <p class="truncate text-sm font-semibold text-ink-1">{{ claim.order?.title || claim.order?.game_name || '代练订单' }}</p>
-              <p class="mt-1 text-xs text-ink-3">
-                订单 #{{ claim.order?.id || claim.order_id }} · 接单记录 #{{ claim.id }} · {{ claim.order?.game_name || '' }}<template v-if="claim.delivered_at"> · 交付于 {{ formatDateTime(claim.delivered_at) }}</template>
-              </p>
-            </div>
-            <div class="shrink-0 text-right">
-              <p class="text-sm font-semibold tabular-nums text-price">{{ claim.order ? formatOrderPrice(claim.order) : formatPrice(0) }}</p>
-              <p :class="['mt-0.5 text-xs', getClaimSettlementMeta(claim, now).tagClass]">{{ getClaimSettlementMeta(claim, now).label }}</p>
-              <p v-if="getClaimSettlementMeta(claim, now).isPendingSettlement && claim.settlement_due_at" class="mt-1 text-xs text-ink-3">
-                预计 {{ formatDateTime(claim.settlement_due_at) }} 自动结算
-              </p>
-              <p v-if="getClaimSettlementMeta(claim, now).countdown" class="mt-1 text-xs text-ink-3">
-                {{ formatDateTime(claim.settlement_due_at) }} 自动入账
-              </p>
-            </div>
-          </router-link>
-        </li>
-      </ul>
-      <div v-if="!reviewLoading && reviewPagination.pages > 1" class="mt-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <p class="text-sm text-ink-2">
-          {{ reviewPagination.page }} / {{ reviewPagination.pages }} · {{ formatCount(reviewPagination.total) }} 单
-        </p>
-        <div class="flex items-center gap-2">
-          <button class="btn-secondary !px-4 !py-2" :disabled="reviewPagination.page <= 1" @click="handleReviewPage(reviewPagination.page - 1)">上一页</button>
-          <button class="btn-secondary !px-4 !py-2" :disabled="reviewPagination.page >= reviewPagination.pages" @click="handleReviewPage(reviewPagination.page + 1)">下一页</button>
-        </div>
-      </div>
+    <section v-if="inviteRecoveryDue > 0" class="message-warning space-y-3" role="status">
+      <p>邀请返利待退还 {{ formatPrice(inviteRecoveryDue) }}。好友首单已退款，对应已使用返利需追回；钱包会保留这部分金额。</p>
+      <button type="button" class="btn-secondary" :disabled="inviteRecoveryBusy || inviteRecoveryPayment <= 0 || walletStore.walletLoading" @click="repayInviteRecovery">
+        {{ inviteRecoveryBusy ? '处理中…' : `用余额偿还${inviteRecoveryPayment > 0 ? ` ${formatPrice(inviteRecoveryPayment)}` : ''}` }}
+      </button>
+      <p v-if="inviteRecoveryPayment <= 0" class="text-sm">暂无可用于偿还的余额，充值后可继续偿还。</p>
+      <p v-if="inviteRecoveryError" class="text-sm text-danger" role="alert">{{ inviteRecoveryError }}</p>
     </section>
+
+    <!-- 审核中订单：已交付汇报、等待订单发布人审核打款的接单记录 -->
+    <DeliveredClaimsPanel v-if="authStore.isBooster" :claims="reviewClaims" :loading="reviewLoading" :pagination="reviewPagination" :now="now" @page="handleReviewPage" />
 
     <div class="wallet-grid">
     <!-- 保证金：可用余额转入保证金，按门槛匹配阶梯权益 -->
@@ -1196,13 +1198,3 @@ onUnmounted(() => {
     </teleport>
   </div>
 </template>
-
-<style scoped>
-/* 审核中订单列表项（与运营台同款卡片样式） */
-.claims-item {
-  border-radius: 14px;
-  border: 1px solid var(--line-1);
-  background: var(--surface-2);
-  padding: 12px;
-}
-</style>

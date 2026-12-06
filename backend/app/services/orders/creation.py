@@ -248,7 +248,7 @@ class OrderCreationMixin:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="该用户已被停用",
                 )
-            if not designated_booster.can_accept:
+            if not designated_booster.can_accept or designated_booster.work_status == "RESTING":
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="该用户当前不可接单",
@@ -391,7 +391,7 @@ class OrderCreationMixin:
         current_user: User,
     ) -> Order:
         """
-        Create a locked order directly from a service card.
+        Create a designated order awaiting the service owner's acceptance.
 
         老板端（2026-11-29）：老板和打手都能从服务卡下单。非管理员下单时
         价格由服务端按服务卡单价计算（不信任客户端传入的 price），并从
@@ -404,21 +404,20 @@ class OrderCreationMixin:
                 detail="不能下单自己的服务",
             )
 
-        if not service.is_available:
+        if not service.is_available or getattr(service, "moderation_hidden", False):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="该服务已下架",
             )
 
-        # Lock booster row and check quota to prevent concurrent overselling.
-        # Quota caps only apply to reviewed BOOSTER accounts, matching the
-        # accept_order/assign_order rule: any registered USER may be assigned.
+        # Check present availability before charging the buyer. No quota is
+        # consumed until the booster confirms through accept_order.
         booster_result = await self._db.execute(
             select(User).where(User.id == service.booster_id).with_for_update()
             .execution_options(populate_existing=True)
         )
         booster = booster_result.scalar_one_or_none()
-        if booster is None or not booster.is_active or booster.role != UserRole.BOOSTER:
+        if booster is None or not booster.is_active or booster.role != UserRole.BOOSTER or getattr(booster, "profile_hidden", False):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="该服务的代练已不可用",
@@ -469,9 +468,7 @@ class OrderCreationMixin:
                 if service.price_unit == "ORDER"
                 else (payload.estimated_hours or Decimal("1"))
             )
-            # 服务卡单直接锁定给打手、打手无法拒绝：时长必须是 ≥1 小时、
-            # 0.5 小时为步长（与前端输入框一致），否则老板填 0.01 小时就能
-            # 用 1% 的价格把打手锁进订单。
+            # Minimum billable duration matches the service-card input contract.
             if service.price_unit != "ORDER" and (
                 estimated_hours < SERVICE_ORDER_MIN_HOURS
                 or (estimated_hours / SERVICE_ORDER_HOUR_STEP)
@@ -509,14 +506,16 @@ class OrderCreationMixin:
         order = Order(
             user_id=current_user.id,
             requires_escrow=not is_admin_buyer,
-            booster_id=service.booster_id,
+            designated_booster_id=service.booster_id,
             game_id=service.game_id,
             service_id=service.id,
             game_name=service.game.name,
             current_rank=current_rank,
             target_rank=target_rank,
             price=price,
-            status=OrderStatus.LOCKED,
+            status=OrderStatus.PENDING,
+            claim_status=ClaimStatus.OPEN,
+            deadline=datetime.now(timezone.utc) + timedelta(minutes=30),
             # 服务卡订单没有标题输入框，按「游戏 + 服务类型」自动生成：
             # 标题自 2026-10-19 起必填，不生成会留下永远没有标题的订单。
             title=apply_title_replacements(generated_title, title_rules),
@@ -535,8 +534,8 @@ class OrderCreationMixin:
             service_fee_rate=await self._resolve_order_service_fee(None, None),
             service_fee_source=await self._resolve_order_service_fee_source(None, None),
             max_claims=1,
-            claimed_count=1,
-            locked_at=datetime.now(timezone.utc),
+            claimed_count=0,
+            compensation_amount=await self._resolve_compensation(None),
             order_source="SERVICE",
         )
 
@@ -548,19 +547,12 @@ class OrderCreationMixin:
                 buyer_wallet, amount=_to_decimal(price), order_id=order.id
             )
 
-        # Claim-level delivery requires every assigned booster to own a
-        # claim row; service-card orders are single-claim by construction.
-        self._db.add(
-            OrderClaim(
-                order_id=order.id,
-                booster_id=service.booster_id,
-                status=ClaimLifecycleStatus.CLAIMED,
-            )
-        )
+        # A claim (and its quota/deposit obligations) is created only when the
+        # booster explicitly accepts through the normal accept_order gates.
         await self._db.refresh(order)
 
         logger.info(
-            "Created locked service order %s from service %s for user %s",
+            "Created pending service order %s from service %s for user %s",
             order.id,
             service.id,
             current_user.id,
