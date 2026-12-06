@@ -70,11 +70,14 @@ async def check_role_journey(
             paid_order = await paid_response.json()
             # payment_status tracks payout to the booster. Before acceptance,
             # the buyer's payment is held in escrow and has its own ledger value.
-            assert Decimal(str(paid_order["publisher_paid_amount"])) == Decimal("10.00")
             checkout_headers = await paid_response.request.all_headers()
-            wallet_response = await client.get(api + "/wallet", headers={
+            buyer_headers = {
                 "Authorization": checkout_headers["authorization"],
-            })
+            }
+            order_response = await client.get(f"{api}/orders/{paid_order['id']}", headers=buyer_headers)
+            order_response.raise_for_status()
+            assert Decimal(str(order_response.json()["publisher_paid_amount"])) == Decimal("10.00")
+            wallet_response = await client.get(api + "/wallet", headers=buyer_headers)
             wallet_response.raise_for_status()
             buyer_wallet = wallet_response.json()
             assert Decimal(str(buyer_wallet["available_balance"])) == Decimal("50.00")
