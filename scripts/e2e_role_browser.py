@@ -1,6 +1,7 @@
 """Exercise a paid order and withdrawal with separate browsers on the disposable QA stack."""
 
 import re
+from decimal import Decimal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -67,7 +68,17 @@ async def check_role_journey(
             paid_response = await paid.value
             assert paid_response.ok, f"Checkout returned {paid_response.status}"
             paid_order = await paid_response.json()
-            assert paid_order["payment_status"] == "PAID", paid_order.get("payment_status")
+            # payment_status tracks payout to the booster. Before acceptance,
+            # the buyer's payment is held in escrow and has its own ledger value.
+            assert Decimal(str(paid_order["publisher_paid_amount"])) == Decimal("10.00")
+            checkout_headers = await paid_response.request.all_headers()
+            wallet_response = await client.get(api + "/wallet", headers={
+                "Authorization": checkout_headers["authorization"],
+            })
+            wallet_response.raise_for_status()
+            buyer_wallet = wallet_response.json()
+            assert Decimal(str(buyer_wallet["available_balance"])) == Decimal("50.00")
+            assert Decimal(str(buyer_wallet["frozen_balance"])) == Decimal("10.00")
             assert paid_order["status"] == "PENDING", paid_order.get("status")
             await boss.wait_for_url(lambda url: re.fullmatch(r"/orders/\d+", urlsplit(url).path) is not None)
             assert urlsplit(boss.url).path == f"/orders/{paid_order['id']}"
