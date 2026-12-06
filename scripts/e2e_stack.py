@@ -52,6 +52,10 @@ async def main():
         login = await c.post(API + "/auth/login", json={"email": ENV["DEFAULT_ADMIN_EMAIL"], "password": ENV["DEFAULT_ADMIN_PASSWORD"]})
         results.append(ok(login.status_code == 200, f"admin login ({login.status_code})"))
         admin_h = {"Authorization": "Bearer " + login.json()["access_token"]}
+        verified = await c.post(API + "/admin/security/reauth", headers=admin_h,
+                                json={"password": ENV["DEFAULT_ADMIN_PASSWORD"]})
+        results.append(ok(verified.status_code == 200, "admin verifies password for sensitive actions"))
+        verified.raise_for_status()
 
         async def register(email, name):
             cap = (await c.get(API + "/auth/captcha")).json()
@@ -122,6 +126,7 @@ async def main():
                 c, BASE, admin_h, (ENV["DEFAULT_ADMIN_EMAIL"], ENV["DEFAULT_ADMIN_PASSWORD"]),
                 (boss["user"]["id"], "boss@e2e-test.com", "E2ePass123"),
                 (boosters[1][0], "b1@e2e-test.com", "E2ePass123"),
+                admin_password=ENV["DEFAULT_ADMIN_PASSWORD"],
             )
             results.append(ok(True, "three-role browser checkout, delivery, review and payout batch"))
 
@@ -142,7 +147,10 @@ async def main():
             await ws.close()
         for p in pumps:
             p.cancel()
-    m = compose("exec", "-T", "frontend", "wget", "-qO-", "http://backend:8000/metrics")
+    m = compose("exec", "-T", "backend", "python", "-c",
+                "import os,urllib.request; request=urllib.request.Request('http://127.0.0.1:8000/metrics', "
+                "headers={'Authorization':'Bearer '+os.environ['METRICS_TOKEN']}); "
+                "print(urllib.request.urlopen(request,timeout=10).read().decode())")
     results.append(ok('route="/api/v1/orders/create"' in m and "new_order_broadcast_pushed_total" in m, "/metrics aggregates across workers (internal network)"))
     print(f"\n{sum(results)}/{len(results)} checks passed")
     return 0 if all(results) else 1

@@ -7,10 +7,19 @@ from uuid import uuid4
 from playwright.async_api import async_playwright, expect
 
 
-async def check_role_journey(client, base, admin_headers, admin_account, boss_account, booster_account):
+async def check_role_journey(
+    client, base, admin_headers, admin_account, boss_account, booster_account, *, admin_password=None,
+):
     if urlsplit(base).hostname not in {"localhost", "127.0.0.1"}:
         raise ValueError("Role fixtures require a loopback test stack")
     api = base + "/api/v1"
+    # Use the caller's existing device session: another login would rotate its
+    # sid and invalidate both its WebSockets and sensitive-action authorization.
+    verified = await client.post(
+        api + "/admin/security/reauth", headers=admin_headers,
+        json={"password": admin_password if admin_password is not None else admin_account[1]},
+    )
+    verified.raise_for_status()
     title = f"云端验收体验局 {uuid4().hex[:8]}"
     product = await client.post(
         api + "/admin/products", headers=admin_headers,
@@ -49,13 +58,30 @@ async def check_role_journey(client, base, admin_headers, admin_account, boss_ac
             admin = await login(*admin_account, 1440)
 
             await boss.goto(f"{base}/checkout/{product.json()['id']}")
-            await boss.get_by_placeholder(re.compile("游戏 ID")).fill("合成验收账号")
-            await boss.get_by_role("button", name="确认支付", exact=True).click()
+            await boss.locator("#checkout-contact").fill("合成验收账号")
+            async with boss.expect_response(
+                lambda r: r.request.method == "POST"
+                and urlsplit(r.url).path == f"/api/v1/products/{product.json()['id']}/order"
+            ) as paid:
+                await boss.get_by_role("button", name="确认支付", exact=True).click()
+            paid_response = await paid.value
+            assert paid_response.ok, f"Checkout returned {paid_response.status}"
+            paid_order = await paid_response.json()
+            assert paid_order["payment_status"] == "PAID", paid_order.get("payment_status")
+            assert paid_order["status"] == "PENDING", paid_order.get("status")
             await boss.wait_for_url(lambda url: re.fullmatch(r"/orders/\d+", urlsplit(url).path) is not None)
+            assert urlsplit(boss.url).path == f"/orders/{paid_order['id']}"
             order_url = base + urlsplit(boss.url).path
             print("PASS browser: boss checkout", flush=True)
 
             await booster.goto(base + "/booster-desk")
+            # The catalog is now paginated; find the newly created service by
+            # its server-side search instead of assuming it is on the first page.
+            catalog_search = booster.get_by_role("search").filter(
+                has=booster.get_by_role("searchbox", name="搜索可接服务", exact=True)
+            )
+            await catalog_search.get_by_role("searchbox", name="搜索可接服务", exact=True).fill(title)
+            await catalog_search.get_by_role("button", name="搜索", exact=True).click()
             await booster.get_by_text(title, exact=True).click()
             await booster.get_by_role("button", name="保存可接服务").click()
             await expect(booster.get_by_text("可接服务已更新")).to_be_visible()
@@ -65,18 +91,36 @@ async def check_role_journey(client, base, admin_headers, admin_account, boss_ac
             await booster.goto(order_url)
             await booster.get_by_role("button", name="接手订单", exact=True).first.click()
             dialog = booster.get_by_role("dialog", name="接手订单")
-            await dialog.locator("button.btn-primary").click()
+            async with booster.expect_response(
+                lambda r: r.request.method == "PUT" and r.url.endswith(f"/orders/{paid_order['id']}/accept")
+            ) as accepted:
+                await dialog.get_by_role("button", name="接手订单", exact=True).click()
+            accepted_response = await accepted.value
+            assert accepted_response.ok, f"Accept returned {accepted_response.status}"
+            await expect(dialog).to_be_hidden()
             await booster.get_by_role("button", name="提交结单", exact=True).first.click()
             dialog = booster.get_by_role("dialog", name="提交结单")
             await dialog.locator("textarea").fill("合成测试服务已完成")
-            await dialog.get_by_role("button", name="提交结单", exact=True).click()
+            async with booster.expect_response(
+                lambda r: r.request.method == "PUT" and r.url.endswith(f"/orders/{paid_order['id']}/deliver")
+            ) as delivered:
+                await dialog.get_by_role("button", name="提交结单", exact=True).click()
+            delivered_response = await delivered.value
+            assert delivered_response.ok, f"Delivery returned {delivered_response.status}"
             await expect(dialog).to_be_hidden()
 
             print("PASS browser: booster delivery", flush=True)
             await boss.goto(order_url)
             await boss.get_by_role("button", name="通过审核", exact=True).first.click()
             dialog = boss.get_by_role("dialog", name="通过审核")
-            await dialog.get_by_role("button", name="确认通过审核", exact=True).click()
+            async with boss.expect_response(
+                lambda r: r.request.method == "PUT"
+                and re.fullmatch(rf"/api/v1/orders/{paid_order['id']}/claims/\d+/review", urlsplit(r.url).path)
+                is not None
+            ) as reviewed:
+                await dialog.get_by_role("button", name="确认通过审核", exact=True).click()
+            reviewed_response = await reviewed.value
+            assert reviewed_response.ok, f"Review returned {reviewed_response.status}"
             await expect(dialog).to_be_hidden()
 
             print("PASS browser: boss review", flush=True)
@@ -98,7 +142,9 @@ async def check_role_journey(client, base, admin_headers, admin_account, boss_ac
             )
             batch.raise_for_status()
             await admin.set_viewport_size({"width": 390, "height": 844})
-            await admin.get_by_role("combobox", name="切换模块").select_option("payout-batches")
+            # Payout batches live under the withdrawal module's secondary tabs.
+            await admin.get_by_role("combobox", name=re.compile("切换模块")).select_option("withdrawals")
+            await admin.get_by_role("button", name="打款批次", exact=True).click()
             await expect(admin).to_have_url(re.compile(r"[?&]tab=payout-batches(?:&|$)"))
             await admin.reload()
             batch_id = batch.json()["id"]

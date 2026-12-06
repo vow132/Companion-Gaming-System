@@ -5,6 +5,20 @@
 
 FROM python:3.13-slim-trixie AS python-base
 
+# The Python image can predate Debian's OpenSSL security release. Installing
+# unrelated packages does not upgrade an already satisfied libssl dependency.
+# Request all three packages explicitly from the image's signed Debian sources,
+# and fail the build if a stale mirror cannot supply the patched ABI-compatible
+# version. Both builder and production inherit the updated TLS libraries.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssl libssl3t64 openssl-provider-legacy \
+    && for package in openssl libssl3t64 openssl-provider-legacy; do \
+        version="$(dpkg-query -W -f='${Version}' "$package")" || exit 1; \
+        dpkg --compare-versions "$version" ge '3.5.10-1~deb13u1' || exit 1; \
+    done \
+    && python -c 'import ssl; assert ssl.OPENSSL_VERSION_INFO >= (3, 5, 10), ssl.OPENSSL_VERSION' \
+    && rm -rf /var/lib/apt/lists/*
+
 # Keep the installer used by both stages on the same verified PyPI wheel.
 RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
     | python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes --upgrade -r /dev/stdin
