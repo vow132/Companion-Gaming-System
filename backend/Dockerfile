@@ -16,7 +16,7 @@ RUN apt-get update \
         version="$(dpkg-query -W -f='${Version}' "$package")" || exit 1; \
         dpkg --compare-versions "$version" ge '3.5.10-1~deb13u1' || exit 1; \
     done \
-    && python -c 'import ssl; assert ssl.OPENSSL_VERSION_INFO >= (3, 5, 10), ssl.OPENSSL_VERSION' \
+    && python -c 'import ssl; assert ssl.OPENSSL_VERSION_INFO >= (3, 5, 0, 10, 0), ssl.OPENSSL_VERSION' \
     && rm -rf /var/lib/apt/lists/*
 
 # Keep the installer used by both stages on the same verified PyPI wheel.
