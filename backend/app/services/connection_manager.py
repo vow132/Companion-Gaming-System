@@ -10,6 +10,8 @@ import logging
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fastapi import WebSocket
 from sqlalchemy import select
@@ -17,8 +19,9 @@ from sqlalchemy import select
 from app.core import redis_client
 from app.core.config import settings
 from app.db import session as db_session_module
-from app.models.chat import ConversationParticipant
-from app.models.chat import Conversation
+from app.models.chat import Conversation, ConversationParticipant
+from app.models.user import User
+from app.models.user_session import UserSession
 from app.services.order_access import conversation_claim_access
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,21 @@ _PRESENCE_HEARTBEAT_SECONDS = 15
 # 也不会把发起请求的事务拖在原地等一个卡死的套接字。
 _SEND_TIMEOUT_SECONDS = 5.0
 _REMOTE_QUEUE_LIMIT = 32
+_AUTH_GUARD_LIMIT = 20_000
+_SUBSCRIPTION_WAIT_SECONDS = 5.0
+_SUBSCRIPTION_HEARTBEAT_SECONDS = 5.0
+_SUBSCRIPTION_PONG_TIMEOUT_SECONDS = 5.0
+_AUTH_VALIDATION_INTERVAL_SECONDS = 30.0
+_AUTH_VALIDATION_BATCH_SIZE = 500
+_AUTH_VALIDATION_TIMEOUT_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class SocketAuthSnapshot:
+    user_id: int
+    sid: str
+    token_version: int
+    role: str
 
 # One expiring Redis member per socket. Use Redis time so peers do not need
 # synchronized clocks. A lost lease must pass admission again.
@@ -80,6 +98,30 @@ class ConnectionManager:
         self._writers: dict[WebSocket, asyncio.Task] = {}
         self._dropping: set[WebSocket] = set()
         self._close_tasks: set[asyncio.Task] = set()
+        self._subscription_ready = asyncio.Event()
+        self._auth_generation = 0
+        self._auth_epochs: dict[int, int] = {}
+        self._forced_auth_epochs: dict[int, int] = {}
+        self._socket_auth: dict[WebSocket, SocketAuthSnapshot] = {}
+
+    def _invalidate_auth(self, user_id: int) -> None:
+        # Generations never expire back to zero: a stalled pre-revocation
+        # handshake must remain invalid even after time passes or memory pruning.
+        if user_id not in self._auth_epochs and len(self._auth_epochs) >= _AUTH_GUARD_LIMIT:
+            self._auth_generation += 1
+            self._auth_epochs.clear()
+            self._forced_auth_epochs.clear()
+        self._auth_epochs[user_id] = self._auth_epochs.get(user_id, 0) + 1
+
+    def auth_epoch(self, user_id: int) -> tuple[int, int]:
+        return self._auth_generation, self._auth_epochs.get(user_id, 0)
+
+    async def _fail_closed_bus(self):
+        """A worker without its revocation bus cannot keep authenticated sockets."""
+        self._subscription_ready.clear()
+        self._auth_generation += 1
+        users = list(self.connections)
+        await asyncio.gather(*(self._local_close_user(uid, 1013, "session registry unavailable") for uid in users))
 
     # ── 跨进程（Redis）支持 ───────────────────────────────────────────
 
@@ -93,15 +135,115 @@ class ConnectionManager:
         return redis_client.key("ws", "workers")
 
     async def start(self) -> None:
-        """配置了 Redis 时启动订阅与在线心跳；未配置时什么都不做。"""
-        if redis_client.get_redis() is None or self._tasks:
+        """启动每 worker 批量安全核验；Redis 模式另启动订阅与在线心跳。"""
+        if self._tasks:
             return
-        self._tasks = [
-            asyncio.create_task(self._subscribe_loop()),
-            asyncio.create_task(self._presence_loop()),
-        ]
+        self._tasks = [asyncio.create_task(self._auth_validation_loop())]
+        if redis_client.get_redis() is not None:
+            self._tasks.extend([
+                asyncio.create_task(self._subscribe_loop()),
+                asyncio.create_task(self._presence_loop()),
+            ])
+
+    async def _auth_validation_loop(self) -> None:
+        """A lost publish cannot leave a healthy peer authorized indefinitely."""
+        while True:
+            await asyncio.sleep(_AUTH_VALIDATION_INTERVAL_SECONDS)
+            try:
+                await self._validate_socket_auth()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("WebSocket batch session validation failed", exc_info=True)
+                await self._fail_closed_validation()
+
+    async def _fail_closed_validation(self) -> None:
+        self._auth_generation += 1
+        users = list(self.connections)
+        await asyncio.gather(*(self._local_close_user(uid, 1013, "session validation unavailable") for uid in users))
+
+    async def _invalid_socket_auth(self, snapshot) -> list[tuple[WebSocket, SocketAuthSnapshot]]:
+        # One bounded query per distinct-SID batch for the worker, never one
+        # periodic User + UserSession pair for each socket or heartbeat.
+        sids = list({auth.sid for _, auth in snapshot})
+        rows = {}
+        async with db_session_module.async_session_factory() as db:
+            for offset in range(0, len(sids), _AUTH_VALIDATION_BATCH_SIZE):
+                result = await db.execute(select(
+                    UserSession.sid, UserSession.user_id, UserSession.expires_at, UserSession.revoked_at,
+                    User.is_active, User.token_version, User.role,
+                ).join(User, User.id == UserSession.user_id).where(
+                    UserSession.sid.in_(sids[offset:offset + _AUTH_VALIDATION_BATCH_SIZE]),
+                ))
+                rows.update({row.sid: row for row in result})
+        now = datetime.now(UTC).replace(tzinfo=None)
+        invalid = []
+        for ws, auth in snapshot:
+            row = rows.get(auth.sid)
+            if (row is None or row.user_id != auth.user_id or not row.is_active or row.revoked_at is not None
+                or row.expires_at.replace(tzinfo=None) <= now or row.token_version != auth.token_version
+                or getattr(row.role, "value", row.role) != auth.role):
+                invalid.append((ws, auth))
+        return invalid
+
+    async def _validate_socket_auth(
+        self, *, user_id: int | None = None, sid: str | None = None,
+        code: int = 4001, reason: str = "session invalidated", fence: bool = False,
+    ) -> int:
+        async with self._lock:
+            # Also fence a database check in flight when no socket exists yet.
+            if fence and user_id is not None:
+                self._invalidate_auth(user_id)
+            snapshot = [(ws, auth) for ws, auth in self._socket_auth.items()
+                        if (user_id is None or auth.user_id == user_id) and (sid is None or auth.sid == sid)]
+        if not snapshot:
+            return 0
+        # Only SQL/read validation has this deadline. A slow revoked client's
+        # close must never turn a successful check into a worker-wide outage.
+        invalid = await asyncio.wait_for(self._invalid_socket_auth(snapshot), _AUTH_VALIDATION_TIMEOUT_SECONDS)
+        detached = []
+        gone_users = []
+        async with self._lock:
+            targets: dict[int, set[WebSocket]] = {}
+            for ws, auth in invalid:
+                if self._socket_auth.get(ws) == auth:
+                    targets.setdefault(auth.user_id, set()).add(ws)
+            for uid, sockets in targets.items():
+                if not fence:
+                    self._invalidate_auth(uid)
+                remaining = [item for item in self.connections.get(uid, ()) if item[1] not in sockets]
+                if remaining:
+                    self.connections[uid] = remaining
+                else:
+                    self.connections.pop(uid, None)
+                    gone_users.append(uid)
+                detached.extend(sockets)
+            leases = self._detach_socket_resources(detached)
+        await self._finish_detached(detached, leases, gone_users, code, reason, background=True)
+        return len(detached)
+
+    async def _local_invalidate_auth(
+        self, user_id: int, code: int, reason: str, sid: str | None = None, *, fence: bool = True,
+    ) -> int:
+        try:
+            return await self._validate_socket_auth(user_id=user_id, sid=sid, code=code, reason=reason, fence=fence)
+        except Exception:
+            logger.warning("WebSocket revocation validation failed", exc_info=True)
+            await self._fail_closed_validation()
+            return 0
+
+    async def wait_revocation_bus(self) -> bool:
+        if redis_client.get_redis() is None:
+            return True
+        await self.start()
+        try:
+            await asyncio.wait_for(self._subscription_ready.wait(), _SUBSCRIPTION_WAIT_SECONDS)
+            return True
+        except TimeoutError:
+            return False
 
     async def stop(self) -> None:
+        self._subscription_ready.clear()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -110,7 +252,7 @@ class ConnectionManager:
         self._tasks = []
         for user_id in list(self.connections):
             await self.disconnect(user_id)
-        if self._close_tasks:
+        while self._close_tasks:
             await asyncio.gather(*self._close_tasks, return_exceptions=True)
         client = redis_client.get_redis()
         if client is not None:
@@ -133,12 +275,18 @@ class ConnectionManager:
                 json.dumps({**message, "origin": self._worker_id}, ensure_ascii=False, default=str),
             )
             return True
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("WebSocket fanout publish failed", exc_info=True)
+            await self._fail_closed_bus()
+            if self._pubsub_client is not None:
+                with contextlib.suppress(Exception):
+                    await self._pubsub_client.aclose()
             return False
 
     async def _subscribe_loop(self) -> None:
         from redis.asyncio import Redis
+        from redis.asyncio.retry import Retry
+        from redis.backoff import NoBackoff
 
         backoff = 1.0
         while True:
@@ -147,15 +295,38 @@ class ConnectionManager:
                 if self._pubsub_client is not None:
                     with contextlib.suppress(Exception):
                         await self._pubsub_client.aclose()
-                # 订阅连接要长时间阻塞读，不能复用带 socket_timeout 的共享客户端；
-                # health_check_interval 让半开连接（NAT/防火墙超时）被及时发现。
+                # 独立订阅连接用显式 PING/PONG 验活；不允许驱动透明重连
+                # 掩盖可能漏过撤销广播的间隙。恢复订阅前先摘除本 worker 连接。
                 self._pubsub_client = Redis.from_url(
-                    settings.REDIS_URL, decode_responses=True, health_check_interval=30
+                    settings.REDIS_URL, decode_responses=True, health_check_interval=0,
+                    socket_connect_timeout=3, socket_timeout=5, retry=Retry(NoBackoff(), 0),
+                    client_name=f"ws-revocations-{self._worker_id}",
                 )
-                pubsub = self._pubsub_client.pubsub(ignore_subscribe_messages=True)
+                self._subscription_ready.clear()
+                pubsub = self._pubsub_client.pubsub(ignore_subscribe_messages=False)
                 await pubsub.subscribe(self._channel())
                 backoff = 1.0
-                async for message in pubsub.listen():
+                next_ping = time.monotonic()
+                pending_ping = None
+                pong_deadline = 0.0
+                while True:
+                    now = time.monotonic()
+                    if pending_ping is not None and now >= pong_deadline:
+                        raise ConnectionError("WebSocket revocation subscriber heartbeat expired")
+                    if pending_ping is None and now >= next_ping:
+                        pending_ping = uuid.uuid4().hex
+                        pong_deadline = now + _SUBSCRIPTION_PONG_TIMEOUT_SECONDS
+                        await pubsub.ping(pending_ping)
+                    message = await pubsub.get_message(timeout=1.0)
+                    if message is None:
+                        continue
+                    if message.get("type") == "subscribe":
+                        self._subscription_ready.set()
+                        continue
+                    if message.get("type") == "pong" and message.get("data") == pending_ping:
+                        pending_ping = None
+                        next_ping = time.monotonic() + _SUBSCRIPTION_HEARTBEAT_SECONDS
+                        continue
                     if message.get("type") != "message":
                         continue
                     try:
@@ -167,8 +338,9 @@ class ConnectionManager:
                     await self._apply_remote(payload)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("WebSocket fanout subscriber error; retrying", exc_info=True)
+                await self._fail_closed_bus()
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30.0)
 
@@ -184,6 +356,17 @@ class ConnectionManager:
                 await self._local_close_user(
                     int(payload["user_id"]), int(payload["code"]), str(payload["reason"]), background=True
                 )
+            elif op in {"invalidate_user", "invalidate_session"}:
+                uid = int(payload["user_id"])
+                # Fence admission immediately, but keep the subscription reader
+                # free to process PONG/revocations while SQL is in flight.
+                self._invalidate_auth(uid)
+                task = asyncio.create_task(self._local_invalidate_auth(
+                    uid, int(payload["code"]), str(payload["reason"]),
+                    str(payload["sid"]) if op == "invalidate_session" else None, fence=False,
+                ))
+                self._close_tasks.add(task)
+                task.add_done_callback(self._close_tasks.discard)
             elif op == "invalidate":
                 _apply_cache_invalidation(str(payload.get("name") or ""))
             elif op == "close_session":
@@ -193,7 +376,7 @@ class ConnectionManager:
                     int(payload["code"]),
                     str(payload["reason"]), background=True,
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.warning("Failed to apply remote WebSocket op %s", op, exc_info=True)
 
     def _enqueue_remote(self, uid: int, ws: WebSocket, data: dict) -> None:
@@ -223,9 +406,17 @@ class ConnectionManager:
 
     async def _drop_socket(self, uid: int, ws: WebSocket, code: int, reason: str) -> None:
         try:
-            await self.disconnect(uid, ws)
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(ws.close(code=code, reason=reason), _SEND_TIMEOUT_SECONDS)
+            async with self._lock:
+                sockets = self.connections.get(uid, ())
+                if not any(item[1] is ws for item in sockets):
+                    return
+                remaining = [item for item in sockets if item[1] is not ws]
+                if remaining:
+                    self.connections[uid] = remaining
+                else:
+                    self.connections.pop(uid, None)
+                leases = self._detach_socket_resources([ws])
+            await self._finish_detached([ws], leases, [] if remaining else [uid], code, reason, background=False)
         finally:
             self._dropping.discard(ws)
 
@@ -239,11 +430,12 @@ class ConnectionManager:
                 await self._refresh_presence()
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning("WebSocket presence heartbeat failed", exc_info=True)
-                expired = [(uid, ws) for ws, (uid, _, deadline) in self._leases.items()
-                           if time.monotonic() >= deadline]
-                await asyncio.gather(*(self._drop_socket(uid, ws, 1013, "lease expired") for uid, ws in expired))
+                await self._fail_closed_bus()
+                if self._pubsub_client is not None:
+                    with contextlib.suppress(Exception):
+                        await self._pubsub_client.aclose()
             await asyncio.sleep(_PRESENCE_HEARTBEAT_SECONDS)
 
     async def _refresh_presence(self) -> None:
@@ -298,7 +490,8 @@ class ConnectionManager:
             await client.srem(self._presence_key(), str(user_id))
 
     async def connect(
-        self, user_id: int, websocket: WebSocket, sid: str = ""
+        self, user_id: int, websocket: WebSocket, sid: str = "", *, auth_epoch: tuple[int, int] | None = None,
+        token_version: int | None = None, role: str | None = None,
     ) -> bool:
         """注册一条用户连接。
 
@@ -310,6 +503,12 @@ class ConnectionManager:
         """
         limit = max(1, int(settings.WS_MAX_CONNECTIONS_PER_USER))
         client = redis_client.get_redis()
+        if client is not None and auth_epoch is not None:
+            try:
+                await asyncio.wait_for(self._subscription_ready.wait(), _SUBSCRIPTION_WAIT_SECONDS)
+            except TimeoutError:
+                await websocket.close(code=1013, reason="session registry unavailable")
+                return False
         if client is not None:
             member = uuid.uuid4().hex
             deadline = time.monotonic() + _PRESENCE_TTL_SECONDS
@@ -318,6 +517,7 @@ class ConnectionManager:
                                              member, limit, _PRESENCE_TTL_SECONDS, "claim")
             except Exception:
                 logger.warning("Cannot register distributed socket lease", exc_info=True)
+                await self._fail_closed_bus()
                 await websocket.close(code=1013, reason="connection registry unavailable")
                 return False
             if not admitted:
@@ -325,14 +525,48 @@ class ConnectionManager:
                 return False
             self._leases[websocket] = (user_id, member, deadline)
         evicted: list[WebSocket] = []
-        async with self._lock:
-            sockets = self.connections.setdefault(user_id, [])
-            first = not sockets
-            sockets.append((sid, websocket))
-            # 单用户连接数上限：超出时关闭最早的连接，防止脚本/异常客户端
-            # 无限开连接把进程内存和扇出成本拖垮。
-            while client is None and len(sockets) > limit:
-                evicted.append(sockets.pop(0)[1])
+        invalid = True
+        refusal_code, refusal_reason = 4001, "session invalidated"
+        auth = (SocketAuthSnapshot(user_id, sid, token_version, getattr(role, "value", role))
+                if token_version is not None and role is not None else None)
+        for _ in range(3):
+            async with self._lock:
+                current_epoch = self.auth_epoch(user_id)
+                failed_generation = auth_epoch is not None and (
+                    auth_epoch[0] != current_epoch[0]
+                    or auth_epoch[1] < self._forced_auth_epochs.get(user_id, 0)
+                    or (client is not None and not self._subscription_ready.is_set())
+                )
+                refresh_identity = auth_epoch is not None and auth_epoch != current_epoch
+                if failed_generation or (refresh_identity and auth is None):
+                    break
+                if not refresh_identity:
+                    sockets = self.connections.setdefault(user_id, [])
+                    first = not sockets
+                    sockets.append((sid, websocket))
+                    if auth is not None:
+                        self._socket_auth[websocket] = auth
+                    # 单用户连接数上限：超出时关闭最早的连接。
+                    while client is None and len(sockets) > limit:
+                        evicted.append(sockets.pop(0)[1])
+                    invalid = False
+                    break
+            # A delayed business event also fences valid new handshakes. Re-read
+            # their own identity instead of rejecting them with an old version.
+            try:
+                stale = await asyncio.wait_for(self._invalid_socket_auth([(websocket, auth)]),
+                                               _AUTH_VALIDATION_TIMEOUT_SECONDS)
+            except Exception:
+                logger.warning("WebSocket admission revalidation failed", exc_info=True)
+                refusal_code, refusal_reason = 1013, "authentication unavailable"
+                break
+            if stale:
+                break
+            auth_epoch = current_epoch
+        if invalid:
+            await self._release_sockets([websocket])
+            await websocket.close(code=refusal_code, reason=refusal_reason)
+            return False
         for old in evicted:
             await self._release_sockets([old])
             with contextlib.suppress(Exception):
@@ -342,9 +576,13 @@ class ConnectionManager:
         return True
 
     async def _release_sockets(self, sockets: list[WebSocket]) -> None:
+        await self._release_leases(self._detach_socket_resources(sockets))
+
+    def _detach_socket_resources(self, sockets: list[WebSocket]) -> list[tuple[int, str, float]]:
         # Detach before awaiting Redis, so a removed socket cannot resume delivery.
         leases = []
         for ws in sockets:
+            self._socket_auth.pop(ws, None)
             writer = self._writers.pop(ws, None)
             if writer and writer is not asyncio.current_task():
                 writer.cancel()
@@ -352,14 +590,19 @@ class ConnectionManager:
             lease = self._leases.pop(ws, None)
             if lease:
                 leases.append(lease)
+        return leases
+
+    async def _release_leases(self, leases: list[tuple[int, str, float]]) -> None:
         if leases:
             client = redis_client.get_redis()
             if client is not None:
                 with contextlib.suppress(Exception):
-                    async with client.pipeline(transaction=False) as pipe:
-                        for uid, member, _ in leases:
-                            pipe.zrem(redis_client.key("ws", "slots", uid), member)
-                        await pipe.execute()
+                    async def release():
+                        async with client.pipeline(transaction=False) as pipe:
+                            for uid, member, _ in leases:
+                                pipe.zrem(redis_client.key("ws", "slots", uid), member)
+                            await pipe.execute()
+                    await asyncio.wait_for(release(), _SEND_TIMEOUT_SECONDS)
 
     async def disconnect(self, user_id: int, websocket: WebSocket | None = None) -> None:
         """移除一条连接；websocket 为 None 时移除该用户全部连接。"""
@@ -400,11 +643,32 @@ class ConnectionManager:
         code: int = 4001,
         reason: str = "session invalidated",
     ) -> int:
-        """关闭该用户在**所有** worker 上的连接；返回本进程关闭的连接数。"""
-        await self._publish(
-            {"op": "close_user", "user_id": user_id, "code": code, "reason": reason}
+        """强制关闭所有 worker 连接；数据库业务撤销请用 invalidate_user_connections。"""
+        _, closed = await asyncio.gather(
+            self._publish({"op": "close_user", "user_id": user_id, "code": code, "reason": reason}),
+            self._local_close_user(user_id, code, reason),
         )
-        return await self._local_close_user(user_id, code, reason)
+        return closed
+
+    async def invalidate_user_connections(
+        self, user_id: int, code: int = 4001, reason: str = "session invalidated",
+    ) -> int:
+        """按已提交的数据库身份撤销；延迟事件保留后来验证有效的登录。"""
+        _, closed = await asyncio.gather(
+            self._publish({"op": "invalidate_user", "user_id": user_id, "code": code, "reason": reason}),
+            self._local_invalidate_auth(user_id, code, reason),
+        )
+        return closed
+
+    async def invalidate_session(
+        self, user_id: int, sid: str, code: int = 4002, reason: str = "device limit",
+    ) -> int:
+        """核验指定 SID 的已提交撤销状态，不关闭后来建立的有效身份。"""
+        _, closed = await asyncio.gather(
+            self._publish({"op": "invalidate_session", "user_id": user_id, "sid": sid, "code": code, "reason": reason}),
+            self._local_invalidate_auth(user_id, code, reason, sid),
+        )
+        return closed
 
     async def _local_close_user(
         self,
@@ -427,12 +691,34 @@ class ConnectionManager:
         令牌，按令牌匹配会误关操作者本人。
         """
         async with self._lock:
+            self._invalidate_auth(user_id)
+            self._forced_auth_epochs[user_id] = self.auth_epoch(user_id)[1]
             sockets = [ws for _sid, ws in self.connections.pop(user_id, ())]
+            leases = self._detach_socket_resources(sockets)
         if not sockets:
             return 0
-        await self._release_sockets(sockets)
-        await self._presence_remove(user_id)
-        return await self._close_detached(sockets, code, reason, background)
+        return await self._finish_detached(sockets, leases, [user_id], code, reason, background)
+
+    async def _finish_detached(self, sockets, leases, gone_users, code, reason, background):
+        if not sockets:
+            return 0
+
+        async def cleanup():
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(asyncio.gather(
+                    self._release_leases(leases), *(self._presence_remove(uid) for uid in gone_users),
+                ), _SEND_TIMEOUT_SECONDS)
+
+        async def finish():
+            _, closed = await asyncio.gather(cleanup(), self._close_detached(sockets, code, reason, False))
+            return closed
+
+        if background:
+            task = asyncio.create_task(finish())
+            self._close_tasks.add(task)
+            task.add_done_callback(self._close_tasks.discard)
+            return len(sockets)
+        return await finish()
 
     async def _close_detached(self, sockets, code, reason, background):
         async def close(ws):
@@ -458,10 +744,11 @@ class ConnectionManager:
         reason: str = "device limit",
     ) -> int:
         """只关闭某台设备的连接（同时在线设备超限 / 登出 / 改密码被踢）。"""
-        await self._publish(
-            {"op": "close_session", "user_id": user_id, "sid": sid, "code": code, "reason": reason}
+        _, closed = await asyncio.gather(
+            self._publish({"op": "close_session", "user_id": user_id, "sid": sid, "code": code, "reason": reason}),
+            self._local_close_session(user_id, sid, code, reason),
         )
-        return await self._local_close_session(user_id, sid, code, reason)
+        return closed
 
     async def _local_close_session(
         self,
@@ -473,6 +760,8 @@ class ConnectionManager:
     ) -> int:
         gone = False
         async with self._lock:
+            self._invalidate_auth(user_id)
+            self._forced_auth_epochs[user_id] = self.auth_epoch(user_id)[1]
             sockets = self.connections.get(user_id) or []
             targets = [ws for item_sid, ws in sockets if item_sid == sid]
             if targets:
@@ -482,12 +771,10 @@ class ConnectionManager:
                 else:
                     self.connections.pop(user_id, None)
                     gone = True
+            leases = self._detach_socket_resources(targets)
         if not targets:
             return 0
-        await self._release_sockets(targets)
-        if gone:
-            await self._presence_remove(user_id)
-        return await self._close_detached(targets, code, reason, background)
+        return await self._finish_detached(targets, leases, [user_id] if gone else [], code, reason, background)
 
     async def send_to_user(self, user_id: int, data: dict) -> None:
         """向用户的全部在线连接（所有 worker）并发发送。"""
@@ -532,7 +819,7 @@ class ConnectionManager:
             if keys:
                 members = await client.sunion(keys)
                 local |= {int(m) for m in members}
-        except Exception:  # noqa: BLE001 - 退回本进程在线集合
+        except Exception:
             logger.warning("Redis online-user lookup failed", exc_info=True)
         return local
 

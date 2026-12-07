@@ -351,7 +351,7 @@ async def test_revoked_sids_are_closed_with_device_limit_code(monkeypatch):
     calls: list[tuple[int, str, int]] = []
 
     class _RecordingManager:
-        async def close_session(self, user_id, sid, code=4002, reason="device limit"):
+        async def invalidate_session(self, user_id, sid, code=4002, reason="device limit"):
             calls.append((user_id, sid, code))
 
     monkeypatch.setattr(
@@ -369,7 +369,7 @@ async def test_password_changed_sids_are_closed_with_4001(monkeypatch):
     calls: list[tuple[int, str, int]] = []
 
     class _RecordingManager:
-        async def close_session(self, user_id, sid, code=4001, reason="session invalidated"):
+        async def invalidate_session(self, user_id, sid, code=4001, reason="session invalidated"):
             calls.append((user_id, sid, code))
 
     monkeypatch.setattr(

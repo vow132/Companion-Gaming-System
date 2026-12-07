@@ -36,6 +36,15 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin/backup", tags=["admin-backup"])
 
+
+def _download_cookie_secure(request: Request) -> bool:
+    from app.core.config import settings
+    # HTTPS stays secure in development too; a forwarded HTTPS hint can only
+    # strengthen the flag. HTTP LAN previews are allowed in explicit DEBUG mode.
+    if request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https":
+        return True
+    return not settings.DEBUG and request.url.hostname not in ("localhost", "127.0.0.1", "::1", "test")
+
 # 备份只能落 COS：即使当前上传模式是 LOCAL，也不会退回本地磁盘。
 _COS_SETUP_HINT = "请先配置独立的私有备份 COS 桶和 BACKUP_COS 凭据"
 
@@ -301,7 +310,7 @@ async def create_backup_download_link(
     path = f"{settings.API_V1_PREFIX}/admin/backup/download"
     response.set_cookie("backup_download", token, max_age=_DOWNLOAD_LINK_TTL_SECONDS,
                         httponly=True,
-                        secure=request.url.scheme == "https" or request.url.hostname not in ("localhost", "127.0.0.1", "::1", "test"),
+                        secure=_download_cookie_secure(request),
                         samesite="strict", path=path)
     response.headers["Cache-Control"] = "no-store"
     return BackupDownloadLinkResponse(

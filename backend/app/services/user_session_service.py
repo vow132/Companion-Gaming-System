@@ -318,7 +318,7 @@ async def invalidate_role_sessions(db, user: User) -> None:
 
     user.token_version += 1
     await revoke_all(db, user.id, "role_changed")
-    await run_after_commit(lambda: get_connection_manager().close_user_connections(user.id))
+    await run_after_commit(lambda: get_connection_manager().invalidate_user_connections(user.id))
 
 
 async def revoke_all(db, user_id: int, reason: str = "session_invalidated") -> list[str]:

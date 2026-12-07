@@ -356,7 +356,7 @@ async def reset_admin_user_password(
     await user_session_service.revoke_all(db, user_id, "admin_reset")
     await db.flush()
     await run_after_commit(
-        lambda: get_connection_manager().close_user_connections(user_id)
+        lambda: get_connection_manager().invalidate_user_connections(user_id)
     )
     return AdminUserMessageResponse(message="密码已重置，该用户已退出登录")
 
@@ -393,7 +393,7 @@ async def set_admin_user_status(
 
         await user_session_service.revoke_all(db, user_id, "disabled")
         await run_after_commit(
-            lambda: get_connection_manager().close_user_connections(
+            lambda: get_connection_manager().invalidate_user_connections(
                 user_id, reason="account disabled"
             )
         )

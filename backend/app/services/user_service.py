@@ -555,6 +555,11 @@ class UserService:
             )
 
         user.is_active = False
+        from app.core.post_commit import run_after_commit
+        from app.services import user_session_service
+        from app.services.connection_manager import get_connection_manager
+        await user_session_service.revoke_all(self._db, user.id, "disabled")
+        await run_after_commit(lambda: get_connection_manager().invalidate_user_connections(user.id, reason="account disabled"))
 
         await self._db.flush()
         await self._db.refresh(user)
@@ -651,6 +656,7 @@ class UserService:
         user.reviewed_by_admin_id = admin.id
         user.reviewed_at = datetime.now(timezone.utc)
         user.review_note = review_note
+        old_role = user.role
 
         if approve:
             user.role = UserRole.BOOSTER
@@ -660,6 +666,13 @@ class UserService:
             user.role = UserRole.USER
             user.booster_quota = 0
             user.booster_application_status = BoosterApplicationStatus.REJECTED
+
+        if user.role != old_role:
+            # Existing HTTP tokens still read the newly approved role from the
+            # database; reconnect sockets so they discard the old role snapshot.
+            from app.core.post_commit import run_after_commit
+            from app.services.connection_manager import get_connection_manager
+            await run_after_commit(lambda: get_connection_manager().invalidate_user_connections(user.id, reason="role changed"))
 
         await self._db.flush()
         await self._db.refresh(user)

@@ -127,7 +127,7 @@ async def _close_revoked_sessions(
     manager = get_connection_manager()
     for sid in sids:
         await run_after_commit(
-            lambda s=sid: manager.close_session(user_id, s, code, reason)
+            lambda s=sid: manager.invalidate_session(user_id, s, code, reason)
         )
 
 
@@ -593,18 +593,17 @@ async def change_password(
         new_password=password_data.new_password,
     )
 
-    # 只吊销其他设备的会话；当前设备保留，不掉线。
-    revoked_sids = await user_session_service.revoke_others(
+    # 只吊销其他设备的会话；当前 SID 保留并签发新版本令牌。
+    await user_session_service.revoke_others(
         db, user.id, keep_sid=current_sid, reason="password_changed"
     )
     # 改密码不是「设备超限」：用 4001 + password changed 关闭其他设备，
     # 客户端收到后按账号级会话失效处理（不要显示「账号在其他设备登录」）。
-    await _close_revoked_sessions(
-        user.id,
-        revoked_sids,
-        code=user_session_service.WS_CLOSE_SESSION_INVALIDATED,
-        reason="password changed",
-    )
+    # The current SID survives, but its existing sockets authenticated with the
+    # old token version must reconnect using the newly issued access token too.
+    await run_after_commit(lambda: get_connection_manager().invalidate_user_connections(
+        user.id, code=user_session_service.WS_CLOSE_SESSION_INVALIDATED, reason="password changed",
+    ))
 
     # 当前设备的会话不变，新 refresh 与它同时到期
     session = await user_session_service.get_valid_session(db, current_sid, user.id)
@@ -646,7 +645,7 @@ async def logout(
         await user_session_service.revoke_session(db, current_sid, "logout")
         manager = get_connection_manager()
         await run_after_commit(
-            lambda: manager.close_session(
+            lambda: manager.invalidate_session(
                 current_user.id, current_sid, 4001, "logout"
             )
         )

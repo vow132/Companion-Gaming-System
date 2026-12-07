@@ -2,7 +2,11 @@
 
 import asyncio
 import logging
+import math
 import time
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect, status
@@ -12,8 +16,6 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.rate_limit import enforce_key_limit, enforce_user_limit
 from app.core.client_ip import client_ip_from_request
-from app.services.order_access import conversation_claim_access
-from contextlib import suppress
 from app.core.security import token_session_version, verify_token
 from app.db import session as db_session_module
 from app.models.chat import Conversation, ConversationParticipant, Message
@@ -34,6 +36,7 @@ from app.schemas.chat import (
 from app.schemas.user import MessageResponse
 from app.services.chat_service import get_chat_service, sign_chat_message_payloads
 from app.services.connection_manager import get_connection_manager
+from app.services.order_access import conversation_claim_access
 from app.services.user_session_service import get_valid_session
 
 router = APIRouter(prefix="/chat", tags=["聊天"])
@@ -45,6 +48,7 @@ logger = logging.getLogger(__name__)
 # 连接寿命中位数正好 60 秒）。放到 10 分钟后，手机短时冻结再回来连接仍然活着；
 # 真正的死连接由客户端 45s 无 pong 主动换连 + 服务端发送 5s 超时即摘除两道保险清理。
 WS_IDLE_TIMEOUT_SECONDS = 600
+WS_AUTH_DATABASE_TIMEOUT_SECONDS = 5.0
 
 # 建联端点宽限流：只防脚本洪水。真正的「新建 ORDER 会话」严格限流在
 # ChatService 的既有会话查询之后执行，历史会话读取/续聊不消耗额度。
@@ -255,7 +259,25 @@ async def _broadcast_new_message(
     )
 
 
-async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
+@dataclass(frozen=True)
+class WebSocketIdentity:
+    user: User
+    sid: str
+    session_expires_at: datetime
+    token_expires_at: float
+    auth_epoch: tuple[int, int] | None = None
+    _deadline: float = field(init=False, repr=False)
+
+    def __post_init__(self):
+        expiry = self.session_expires_at
+        session_end = (expiry if expiry.tzinfo else expiry.replace(tzinfo=UTC)).timestamp()
+        object.__setattr__(self, "_deadline", time.monotonic() + max(0.0, min(session_end, self.token_expires_at) - time.time()))
+
+    def deadline(self) -> float:
+        return self._deadline
+
+
+async def _get_websocket_user(token: str | None) -> WebSocketIdentity | None:
     """通过 JWT 获取 WebSocket 当前用户与设备会话 ID。"""
     if not isinstance(token, str) or not token or len(token) > 4096:
         return None
@@ -274,8 +296,17 @@ async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
         return None
 
     sid = payload.get("sid")
-    if not sid:
+    if not isinstance(sid, str) or not sid or len(sid) > 64:
         return None
+    try:
+        token_expires_at = float(payload["exp"])
+        if not math.isfinite(token_expires_at):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    # A revocation arriving while the database check is in flight must also
+    # prevent admission; it cannot be lost merely because no socket existed yet.
+    auth_epoch = get_connection_manager().auth_epoch(user_id)
 
     async with db_session_module.async_session_factory() as session:
         result = await session.execute(
@@ -296,7 +327,8 @@ async def _get_websocket_user(token: str | None) -> tuple[User, str] | None:
         or token_session_version(payload) != user.token_version
     ):
         return None
-    return user, sid
+    identity = WebSocketIdentity(user, sid, device_session.expires_at, token_expires_at, auth_epoch)
+    return identity if identity.deadline() > time.monotonic() else None
 
 
 async def _check_conversation_access(user_id: int, conversation_id: int) -> bool:
@@ -334,7 +366,7 @@ async def _authenticate_websocket(websocket):
         # "Unexpected ASGI message 'websocket.close' after sending 'websocket.close'"
         # 在线上日志里刷成 ERROR/堆栈，干扰真正的故障排查。
         return
-    except (asyncio.TimeoutError, ValueError):
+    except (TimeoutError, ValueError):
         # 仍在连接上（只是没按时发/格式错）：正常回一个策略性关闭帧
         await websocket.close(
             code=status.WS_1008_POLICY_VIOLATION,
@@ -351,7 +383,14 @@ async def _authenticate_websocket(websocket):
 
     auth_data = auth_payload.get("data")
     token = auth_data.get("token") if isinstance(auth_data, dict) else None
-    auth_result = await _get_websocket_user(token)
+    if not await get_connection_manager().wait_revocation_bus():
+        await websocket.close(code=1013, reason="session registry unavailable")
+        return
+    try:
+        auth_result = await asyncio.wait_for(_get_websocket_user(token), WS_AUTH_DATABASE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        await websocket.close(code=1013, reason="authentication unavailable")
+        return
 
     if auth_result is None:
         await websocket.send_json(
@@ -366,16 +405,10 @@ async def _authenticate_websocket(websocket):
     return auth_result
 
 
-async def _watch_socket_session(websocket, user_id, sid, token_version):
-    while True:
-        await asyncio.sleep(30)
-        async with db_session_module.async_session_factory() as db:
-            user = await db.get(User, user_id)
-            valid = await get_valid_session(db, sid, user_id)
-            if user is None or not user.is_active or valid is None or user.token_version != token_version:
-                with suppress(Exception):
-                    await websocket.close(code=4001, reason="session invalidated")
-                return
+async def _expire_socket(websocket, user_id: int, deadline: float, manager):
+    """One monotonic timer; heartbeat traffic never extends validated expiry."""
+    await asyncio.sleep(max(0.0, deadline - time.monotonic()))
+    await manager._drop_socket(user_id, websocket, 4001, "session expired")
 
 
 @router.websocket("/ws")
@@ -407,15 +440,21 @@ async def chat_websocket(websocket: WebSocket) -> None:
             _pending_handshakes.pop(ip, None)
     if auth_result is None:
         return
-    current_user, session_id = auth_result
+    current_user, session_id = auth_result.user, auth_result.sid
 
     connection_manager = get_connection_manager()
-    if not await connection_manager.connect(current_user.id, websocket, session_id):
+    await connection_manager.start()
+    if not await connection_manager.connect(current_user.id, websocket, session_id, auth_epoch=auth_result.auth_epoch,
+                                            token_version=current_user.token_version, role=current_user.role):
+        return
+    deadline = auth_result.deadline()
+    if deadline <= time.monotonic():
+        await connection_manager._drop_socket(current_user.id, websocket, 4001, "session expired")
         return
     from app.core.metrics import WS_CONNECTIONS
 
     WS_CONNECTIONS.inc()
-    watchdog = asyncio.create_task(_watch_socket_session(websocket, current_user.id, session_id, getattr(current_user, "token_version", 0)))
+    watchdog = asyncio.create_task(_expire_socket(websocket, current_user.id, deadline, connection_manager))
     connected_at = time.monotonic()
     allowed_conversations: dict[int, float] = {}
     last_typing_at = float("-inf")
@@ -430,7 +469,7 @@ async def chat_websocket(websocket: WebSocket) -> None:
                     websocket.receive_json(),
                     timeout=WS_IDLE_TIMEOUT_SECONDS,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 disconnect_kind = "receive_timeout"
                 close_code = status.WS_1000_NORMAL_CLOSURE
                 try:

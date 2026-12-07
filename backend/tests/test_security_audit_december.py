@@ -220,18 +220,21 @@ async def test_unauthenticated_socket_capacity_is_checked_before_accept(monkeypa
     socket.close.assert_awaited_once_with(code=1008, reason="连接过于频繁")
 
 
-async def test_socket_watchdog_closes_expired_session_despite_heartbeat(db_session, registered_user, monkeypatch):
-    from datetime import datetime, timedelta, timezone
+async def test_socket_expiry_is_local_and_requires_no_periodic_database(monkeypatch):
+    import time
     from fastapi import WebSocket
     from app.api.endpoints import chat
-    user = await db_session.get(User, registered_user["user"]["id"])
-    device, _ = await user_session_service.start_session(db_session, user, device_id="expired-socket")
-    device.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
-    await db_session.commit()
+    from app.core import redis_client
+    monkeypatch.setattr(redis_client, "get_redis", lambda: None)
+    def forbidden_database():
+        raise AssertionError("Expiry must not query the database")
+    monkeypatch.setattr(chat.db_session_module, "async_session_factory", forbidden_database)
     socket = AsyncMock(spec=WebSocket)
-    monkeypatch.setattr(chat.asyncio, "sleep", AsyncMock())
-    await chat._watch_socket_session(socket, user.id, device.sid, user.token_version)
-    socket.close.assert_awaited_once_with(code=4001, reason="session invalidated")
+    manager = ConnectionManager()
+    await manager.connect(7, socket, "expired-socket")
+    await chat._expire_socket(socket, 7, time.monotonic() + 0.01, manager)
+    socket.close.assert_awaited_once_with(code=4001, reason="session expired")
+    assert 7 not in manager.connections
 
 
 async def test_legacy_tracker_avatar_is_filtered_without_changing_database(client, db_session, booster_user):

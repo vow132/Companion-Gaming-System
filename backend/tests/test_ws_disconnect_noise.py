@@ -1,6 +1,7 @@
 """WebSocket 断线与准入回归。直接驱动端点并检查发给客户端的帧。"""
 
-import asyncio
+import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -24,7 +25,7 @@ async def test_disconnect_before_auth_never_sends_close(socket):
     socket.send_json.assert_not_awaited()
 
 
-@pytest.mark.parametrize("error", [asyncio.TimeoutError(), ValueError("invalid JSON")])
+@pytest.mark.parametrize("error", [TimeoutError(), ValueError("invalid JSON")])
 async def test_auth_timeout_or_invalid_json_closes_once(socket, error):
     socket.receive_json.side_effect = error
     await chat.chat_websocket(socket)
@@ -37,7 +38,13 @@ def manager(monkeypatch):
     manager = AsyncMock(spec=ConnectionManager)
     manager.connect.return_value = True
     monkeypatch.setattr(chat, "get_connection_manager", lambda: manager)
-    monkeypatch.setattr(chat, "_get_websocket_user", AsyncMock(return_value=(SimpleNamespace(id=7), "session")))
+    identity = chat.WebSocketIdentity(
+        SimpleNamespace(id=7, token_version=0, role="USER"),
+        "session",
+        datetime.now(UTC) + timedelta(hours=1),
+        time.time() + 3600,
+    )
+    monkeypatch.setattr(chat, "_get_websocket_user", AsyncMock(return_value=identity))
     return manager
 
 
@@ -48,7 +55,7 @@ async def test_capacity_refusal_does_not_acknowledge_authentication(socket, mana
     socket.receive_json.return_value = AUTH
     manager.connect.return_value = False
     await chat.chat_websocket(socket)
-    manager.connect.assert_awaited_once_with(7, socket, "session")
+    manager.connect.assert_awaited_once_with(7, socket, "session", auth_epoch=None, token_version=0, role="USER")
     socket.send_json.assert_not_awaited()
     socket.close.assert_not_awaited()
     manager.disconnect.assert_not_awaited()
@@ -64,7 +71,7 @@ async def test_disconnect_during_auth_ack_deregisters_once(socket, manager):
 
 
 async def test_disconnect_during_idle_close_deregisters_once(socket, manager):
-    socket.receive_json.side_effect = [AUTH, asyncio.TimeoutError()]
+    socket.receive_json.side_effect = [AUTH, TimeoutError()]
     socket.close.side_effect = WebSocketDisconnect(1005)
     await chat.chat_websocket(socket)
     assert socket.send_json.await_args.args[0]["event"] == "auth_ok"
