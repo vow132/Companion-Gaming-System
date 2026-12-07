@@ -264,6 +264,10 @@ const depositTierText = computed(() => {
 })
 
 async function submitDepositTransfer() {
+  if (!authStore.isBooster) {
+    depositError.value = '老板账号仅可退回历史保证金，不能新增缴纳'
+    return
+  }
   depositMessage.value = { type: '', text: '' }
   const amount = Number(depositForm.value.amount)
   if (!depositForm.value.amount || !Number.isFinite(amount) || amount <= 0) {
@@ -686,6 +690,7 @@ onUnmounted(() => {
             >
               提现
             </button>
+            <router-link v-if="authStore.isBoss && balanceReady && Number(walletStore.wallet?.deposit_balance) > 0" :to="{ name: 'deposit' }" class="btn-secondary min-h-[44px] !px-6">退回历史保证金</router-link>
           </div>
           <!-- 后台没配置在线充值时给出去路：老板要先有余额才能下单 -->
           <p v-if="!rechargeConfig.enabled && !authStore.isAdmin" class="text-sm text-ink-2">
@@ -724,7 +729,7 @@ onUnmounted(() => {
     <!-- 保证金：可用余额转入保证金，按门槛匹配阶梯权益 -->
     <BoosterIncomePanel v-if="authStore.isBooster" />
 
-    <section v-if="!authStore.isAdmin && showDepositCard" class="surface-card border-primary/30 p-4 sm:p-6 lg:p-8">
+    <section v-if="authStore.isBooster && showDepositCard" class="surface-card border-primary/30 p-4 sm:p-6 lg:p-8">
       <div class="flex items-center justify-between gap-4">
         <div>
           <h2 class="text-2xl font-semibold text-ink-1">保证金权益</h2>
@@ -759,7 +764,7 @@ onUnmounted(() => {
       </div>
 
       <div class="mt-6 grid max-w-3xl gap-6 sm:grid-cols-2">
-        <form v-if="depositOverview?.enabled" class="grid content-start gap-3" @submit.prevent="submitDepositTransfer">
+        <form v-if="authStore.isBooster && depositOverview?.enabled && !depositOverview?.return_only" class="grid content-start gap-3" @submit.prevent="submitDepositTransfer">
           <div>
             <label class="label" for="deposit-amount">转入保证金（元）</label>
             <input

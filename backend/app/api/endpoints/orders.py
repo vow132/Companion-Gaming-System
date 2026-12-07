@@ -1995,6 +1995,9 @@ async def refund_order(
 
 @router.put("/{order_id}/claim-control", response_model=OrderResponse, summary="订单抢单控制")
 async def claim_control(order_id: int, payload: ClaimControlRequest, current_user: CurrentUser, db: DatabaseSession) -> OrderResponse:
+    from app.services.admin_security import admin_role
+    if current_user.role == UserRole.ADMIN and admin_role(current_user) == "OPERATOR" and payload.action not in ("pause", "resume"):
+        raise HTTPException(403, "运营仅可暂停或恢复接单，关闭和归档请由财务或超级管理员处理")
     order = await get_order_service(db).claim_control(order_id, payload.action, current_user)
     await broadcast_order_state_changed(
         order_id=order.id,

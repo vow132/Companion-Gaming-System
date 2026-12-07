@@ -250,7 +250,7 @@ const routes = [
     path: '/deposit',
     name: 'deposit',
     component: () => import('@/views/DepositView.vue'),
-    meta: { title: '我的保证金', requiresAuth: true, boosterOnly: true, strictBooster: true },
+    meta: { title: '保证金', requiresAuth: true, boosterOnly: true, strictBooster: true, bossShell: '历史保证金退回' },
   },
   {
     path: '/admin',
@@ -347,13 +347,24 @@ router.beforeEach(async (to, from, next) => {
     return
   }
 
+  let historicalDepositReturn = false
+  if (to.name === 'deposit' && authStore.user?.role === 'USER') {
+    const { useWalletStore } = await import('@/stores/wallet')
+    const result = await useWalletStore().fetchDepositOverview()
+    historicalDepositReturn = result.success && Number(result.data?.deposit_balance) > 0 && result.data?.return_only === true
+    if (!historicalDepositReturn) {
+      next({ name: 'wallet' })
+      return
+    }
+  }
+
   // 打手页面（大厅等）：老板访问时引导去申请入驻；身份未就绪时先拉一次 /auth/me
   if (to.meta.boosterOnly) {
     if (!authStore.user && !userRefreshedForNavigation) {
       await authStore.fetchCurrentUser()
       userRefreshedForNavigation = true
     }
-    if (!authStore.isBooster && !authStore.isAdmin) {
+    if (!authStore.isBooster && !authStore.isAdmin && !historicalDepositReturn) {
       next({ name: 'boss-apply', query: { from: to.fullPath } })
       return
     }

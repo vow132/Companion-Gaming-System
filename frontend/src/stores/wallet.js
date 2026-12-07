@@ -158,6 +158,8 @@ function normalizeDepositOverview(data) {
   const source = data || {}
   return {
     enabled: Boolean(source.enabled),
+    return_only: source.return_only === true,
+    can_deposit: source.can_deposit !== false && source.return_only !== true,
     deposit_balance: toNumber(source.deposit_balance, 0),
     available_balance: toNumber(source.available_balance, 0),
     current_threshold: source.current_threshold != null ? toNumber(source.current_threshold, 0) : null,

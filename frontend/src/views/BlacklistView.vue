@@ -10,9 +10,8 @@ const PAGE_SIZE = 20
 const authStore = useAuthStore()
 const blacklistStore = useBlacklistStore()
 
-// 黑名单是发单人（或管理员）的能力：普通打手即使直达页面也不请求接口，
-// 后端同样会 403 兜底。
-const canPublish = computed(() => authStore.canPublish)
+// 发单用户和打手均可管理黑名单；打手可解除对老板的屏蔽。
+const canManageBlacklist = computed(() => authStore.canPublish || authStore.isBooster)
 
 const page = ref(1)
 const listLoading = ref(false)
@@ -95,7 +94,7 @@ async function confirmAddLookup() {
 async function unblock(item) {
   if (!item?.blocked_user_id || blacklistStore.submitting) return
   const username = item.username || `用户 #${item.blocked_user_id}`
-  if (!window.confirm(`确定解除对 ${username} 的拉黑吗？解除后对方立即恢复接你的单。`)) {
+  if (!window.confirm(`确定解除对 ${username} 的拉黑吗？${authStore.isBooster ? '解除后该老板可再次向你发指定单。' : '解除后对方可恢复接你的新订单。'}`)) {
     return
   }
   removeError.value = ''
@@ -116,7 +115,7 @@ function changePage(target) {
 }
 
 onMounted(() => {
-  if (canPublish.value) fetchPage(1)
+  if (canManageBlacklist.value) fetchPage(1)
 })
 </script>
 
@@ -127,17 +126,17 @@ onMounted(() => {
         <div class="min-w-0">
           <h1 class="section-title">黑名单</h1>
           <p class="mt-2 max-w-3xl text-sm leading-6 text-ink-2">
-            被拉黑用户仍然可以看到你的订单，只是不能接单；已接订单、聊天和售后不受影响。
-            <span class="block text-xs text-ink-3">{{ BLACKLIST_BLOCK_NOTICE }}</span>
+            {{ authStore.isBooster ? '屏蔽后，该老板不能向你发新的指定单。解除屏蔽后可恢复；已有订单按订单与售后规则处理。' : '被拉黑用户不能接你的新订单。已有订单按订单与售后规则处理。' }}
+            <span v-if="!authStore.isBooster" class="block text-xs text-ink-3">{{ BLACKLIST_BLOCK_NOTICE }}</span>
           </p>
         </div>
-        <router-link :to="{ name: 'orders', query: { tab: 'published' } }" class="btn-secondary shrink-0 !px-4 !py-2">
-          返回我的派单
+        <router-link :to="{ name: 'orders', query: { tab: authStore.isBooster ? 'claims' : 'published' } }" class="btn-secondary shrink-0 !px-4 !py-2">
+          {{ authStore.isBooster ? '返回我的接单' : '返回我的订单' }}
         </router-link>
       </div>
     </section>
 
-    <p v-if="!canPublish" class="message-warning">黑名单仅发单用户可用。如你需要发单权限，请联系管理员开通。</p>
+    <p v-if="!canManageBlacklist" class="message-warning">黑名单可供发单用户和打手管理。如需发单权限，可联系管理员开通。</p>
 
     <template v-else>
       <section class="surface-card p-6 sm:p-8">
@@ -290,7 +289,7 @@ onMounted(() => {
         <section v-else-if="!listError" class="empty-state py-10">
           <div class="empty-state__icon" aria-hidden="true">🚫</div>
           <h3 class="empty-state__title">黑名单为空</h3>
-          <p class="empty-state__copy">你还没有拉黑任何人。拉黑后对方仍能看到你的订单，但不能接单。</p>
+          <p class="empty-state__copy">{{ authStore.isBooster ? '还没有屏蔽老板。你可以在此管理和解除屏蔽。' : '你还没有拉黑任何人。拉黑后对方不能接你的新订单。' }}</p>
         </section>
 
         <p v-if="listError" class="message-error mt-3 text-sm">

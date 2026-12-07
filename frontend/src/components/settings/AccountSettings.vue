@@ -16,7 +16,7 @@ const user = computed(() => authStore.user)
 const roleMeta = computed(() => getUserRoleMeta(user.value?.role || 'USER'))
 const avatarText = computed(() => user.value?.username?.slice(0, 1)?.toUpperCase() || 'U')
 // 保证金余额：管理员接口返回 403，仅普通用户拉取，失败静默（不阻断个人中心）
-const depositBalance = computed(() => walletStore.depositOverview?.deposit_balance ?? 0)
+const depositBalance = computed(() => authStore.isBooster ? walletStore.depositOverview?.deposit_balance ?? 0 : walletStore.wallet?.deposit_balance ?? 0)
 const depositTierLabel = computed(() => {
   const threshold = walletStore.depositOverview?.current_threshold
   return threshold == null ? '暂未形成档位' : `≥ ${formatPrice(threshold)} 档`
@@ -148,7 +148,7 @@ onMounted(async () => {
           <nav class="profile-shortcuts" aria-label="快捷入口">
             <router-link v-if="user && user.role !== 'ADMIN'" to="/my-order-analytics" class="btn-secondary !px-4">我的发单数据</router-link>
             <!-- 黑名单仅发单用户（管理员也算）可用，后端同样按权限 403 兜底 -->
-            <router-link v-if="authStore.canPublish" to="/blacklist" class="btn-secondary !px-4">黑名单</router-link>
+            <router-link v-if="authStore.canPublish || authStore.isBooster" to="/blacklist" class="btn-secondary !px-4">黑名单</router-link>
             <router-link v-if="user?.role === 'ADMIN'" to="/admin" class="btn-secondary !px-4">管理后台</router-link>
             <router-link to="/settings" class="btn-secondary !px-4">设置</router-link>
             <button type="button" class="btn-ghost !px-4" @click="handleLogout">退出登录</button>
@@ -165,13 +165,13 @@ onMounted(async () => {
               <button v-if="walletStore.walletError && !walletStore.walletLoading" type="button" class="underline" @click="walletStore.fetchWallet()">重试</button>
             </p>
           </article>
-          <router-link v-if="authStore.isBooster" :to="{ name: 'deposit' }" class="stat-card group block border-primary/40 bg-primary-soft transition-colors duration-base hover:border-primary" aria-label="查看保证金权益">
+          <router-link v-if="authStore.isBooster || (user?.role === 'USER' && Number(depositBalance) > 0)" :to="{ name: 'deposit' }" class="stat-card group block border-primary/40 bg-primary-soft transition-colors duration-base hover:border-primary" :aria-label="authStore.isBooster ? '查看保证金权益' : '退回历史保证金'">
             <div class="flex items-center justify-between gap-2">
-              <p class="text-sm font-medium text-primary">保证金权益</p>
+              <p class="text-sm font-medium text-primary">{{ authStore.isBooster ? '保证金权益' : '退回历史保证金' }}</p>
               <span class="text-primary transition-transform duration-base group-hover:translate-x-0.5" aria-hidden="true">→</span>
             </div>
             <p class="mt-2 text-lg font-semibold tabular-nums text-ink-1">{{ formatPrice(depositBalance) }}</p>
-            <p class="mt-1 text-xs text-ink-2">{{ depositTierLabel }} · 点击查看权益</p>
+            <p class="mt-1 text-xs text-ink-2">{{ authStore.isBooster ? `${depositTierLabel} · 点击查看权益` : '仅可转回可用余额，不能新增缴纳' }}</p>
           </router-link>
           <article class="stat-card"><p class="text-sm text-ink-2">账号</p><p class="mt-2 text-lg font-semibold text-ink-1">{{ user?.is_active ? '正常' : '停用' }}</p></article>
         </div>

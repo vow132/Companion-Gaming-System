@@ -12,7 +12,7 @@ from app.models.user import UserRole
 REAUTH_SECONDS = 600
 _reauth: dict[str, float] = {}
 _OPERATOR_PREFIXES = (
-    "/orders", "/games", "/products", "/announcements", "/moderation",
+    "/orders", "/games", "/products", "/product-categories", "/boosters", "/announcements", "/moderation",
     "/publish-permission", "/dashboard", "/order-analytics", "/marketing", "/after-sales",
 )
 _FINANCE_PREFIXES = (
@@ -35,6 +35,8 @@ def permitted(user, path: str, method: str = "GET") -> bool:
         return False
     if admin_role(user) == "SUPER_ADMIN":
         return True
+    if admin_role(user) not in ("OPERATOR", "FINANCE"):
+        return False
     suffix = path.split("/admin", 1)[-1]
     if suffix.startswith("/security/reauth") or suffix == "/todos":
         return True
@@ -76,6 +78,8 @@ async def authorize_admin_business(user, path: str, method: str, sid: str) -> No
     if method not in ("POST", "PUT", "PATCH", "DELETE"):
         return
     if re.match(r"^/orders/[0-9]+(?:/|$)", suffix):
+        if suffix.endswith("/claim-control") and method == "PUT" and admin_role(user) == "OPERATOR":
+            return  # The endpoint checks the individual action before changing intake or funds.
         if re.fullmatch(r"/orders/[0-9]+/attachments(?:/[0-9]+)?", suffix) and method in ("POST", "DELETE"):
             if admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
                 raise HTTPException(403, "当前管理员岗位没有此操作权限")

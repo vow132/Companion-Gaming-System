@@ -10,7 +10,6 @@ from app.schemas.deposit import (
     DepositTransferRequest,
 )
 from app.services import deposit_service
-from app.services.wallet_service import get_wallet_service
 
 router = APIRouter(prefix="/wallet/deposit", tags=["保证金"])
 
@@ -34,20 +33,20 @@ async def get_my_deposit(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> DepositOverviewResponse:
-    _reject_admin(current_user)
-
-    wallet_service = get_wallet_service(db)
-    wallet = await wallet_service.get_or_create_wallet(current_user.id)
-    tiers = await deposit_service.list_tiers(db)
+    wallet = await deposit_service.get_return_wallet(db, current_user)
+    return_only = current_user.role != UserRole.BOOSTER
+    tiers = [] if return_only else await deposit_service.list_tiers(db)
     balance = wallet.deposit_balance
     tier = deposit_service.resolve_tier(tiers, balance)
     block_reason = await deposit_service.return_block_reason(db, current_user.id)
     cooldown_days = await deposit_service.get_return_cooldown_days(db)
     enabled = await deposit_service.is_deposit_enabled(db)
-    daily_status = await deposit_service.daily_accept_status(db, current_user.id)
+    daily_status = None if return_only else await deposit_service.daily_accept_status(db, current_user.id)
 
     return DepositOverviewResponse(
         enabled=enabled,
+        return_only=return_only,
+        can_deposit=enabled and not return_only,
         deposit_balance=balance,
         available_balance=wallet.available_balance,
         current_threshold=tier.threshold if tier else None,
@@ -55,9 +54,9 @@ async def get_my_deposit(
         exempt_compensation=tier.exempt_compensation if tier else False,
         # None = 当前档不承诺加速，按订单到账时效（不再硬编码 72 兜底）
         settle_hours=tier.settle_hours if tier else None,
-        daily_accept_limit=daily_status.limit,
-        daily_accepted_count=daily_status.accepted,
-        daily_limit_reset_at=daily_status.next_refresh_at,
+        daily_accept_limit=daily_status.limit if daily_status else None,
+        daily_accepted_count=daily_status.accepted if daily_status else 0,
+        daily_limit_reset_at=daily_status.next_refresh_at if daily_status else None,
         # 总开关关闭时不再提供转入（由 service 拒绝），但保留转回入口避免锁死资金
         can_return=block_reason is None and balance > 0,
         return_block_reason=block_reason,
@@ -93,6 +92,5 @@ async def transfer_out_deposit(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> dict:
-    _reject_admin(current_user)
     await deposit_service.transfer_out(db, current_user, payload.amount)
     return {"message": "保证金已转回余额", "success": True}

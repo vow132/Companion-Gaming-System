@@ -165,19 +165,19 @@ describe('黑名单页 / Profile 入口 / 路由', () => {
     expect(blacklistViewSource).toMatch(/备注（选填，仅你自己可见）/)
   })
 
-  it('has loading/empty/error/pagination states and only loads for publishers', () => {
+  it('has loading/empty/error/pagination states and loads for publishers and boosters', () => {
     expect(blacklistViewSource).toMatch(/v-if="listLoading && !items\.length"/)
     expect(blacklistViewSource).toMatch(/v-else-if="items\.length"/)
     expect(blacklistViewSource).toMatch(/黑名单为空/)
     expect(blacklistViewSource).toMatch(/listError/)
     expect(blacklistViewSource).toMatch(/pagination\.pages > 1/)
-    expect(blacklistViewSource).toMatch(/if \(canPublish\.value\) fetchPage\(1\)/)
-    expect(blacklistViewSource).toMatch(/v-if="!canPublish" class="message-warning"/)
+    expect(blacklistViewSource).toMatch(/if \(canManageBlacklist\.value\) fetchPage\(1\)/)
+    expect(blacklistViewSource).toMatch(/v-if="!canManageBlacklist" class="message-warning"/)
   })
 
-  it('shows the Profile shortcut only for canPublish users', () => {
+  it('shows the Profile shortcut for publishers and boosters', () => {
     compileView(profileSource, 'ProfileView.vue')
-    expect(profileSource).toMatch(/v-if="authStore\.canPublish"[\s\S]{0,120}to="\/blacklist"[\s\S]{0,40}黑名单/)
+    expect(profileSource).toMatch(/v-if="authStore\.canPublish \|\| authStore\.isBooster"[\s\S]{0,120}to="\/blacklist"[\s\S]{0,40}黑名单/)
   })
 
   it('registers /blacklist as an auth-required route', () => {

@@ -8,18 +8,31 @@ from sqlalchemy.orm import Session
 
 from app.models.admin_audit import AdminAuditLog
 
-_SENSITIVE = ("password", "secret", "token", "private_key", "credential", "game_account", "qrcode", "account_no", "account_name", "boss_contact", "smtp_username", "api_key")
+_SENSITIVE = ("password", "secret", "token", "private_key", "credential", "game_account", "qrcode", "account_no", "account_name", "boss_contact", "smtp_username", "api_key", "authorization", "cookie", "jti")
 
 
-def _value(key, value):
+def _value(key, value, depth=0):
     if any(word in key.lower() for word in _SENSITIVE):
         return "[REDACTED]" if value is not None else None
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, (datetime, date, Decimal)):
         return str(value)
-    if isinstance(value, (dict, list)):
-        return "[STRUCTURED DATA]"
+    if isinstance(value, dict):
+        if depth >= 4:
+            return "[TRUNCATED]"
+        result = {str(child_key)[:100]: _value(str(child_key), child, depth + 1)
+                  for child_key, child in list(value.items())[:20]}
+        if len(value) > 20:
+            result["_truncated"] = True
+        return result
+    if isinstance(value, (list, tuple)):
+        if depth >= 4:
+            return "[TRUNCATED]"
+        result = [_value(key, item, depth + 1) for item in value[:20]]
+        if len(value) > 20:
+            result.append("[TRUNCATED]")
+        return result
     if isinstance(value, str):
         return value[:500]
     return value if isinstance(value, (int, float, bool, type(None))) else str(value)[:500]
@@ -44,6 +57,9 @@ def capture_admin_changes(session, flush_context, instances):
         state = inspect(obj)
         fields = {}
         for attr in state.mapper.column_attrs:
+            if obj in session.deleted:
+                fields[attr.key] = {"before": _value(attr.key, state.dict.get(attr.key)), "after": None}
+                continue
             history = state.attrs[attr.key].history
             if not history.has_changes():
                 continue

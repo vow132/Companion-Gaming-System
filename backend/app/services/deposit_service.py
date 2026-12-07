@@ -30,7 +30,7 @@ from app.models.deposit import (
     DepositTier,
 )
 from app.models.order import ClaimLifecycleStatus, Order, OrderClaim
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.wallet import Wallet
 from app.services.wallet_service import get_wallet_service
 
@@ -740,6 +740,8 @@ async def transfer_in(db: AsyncSession, user: User, amount: Decimal) -> None:
     重算结算时效。先锁报名记录、再锁钱包，和结算调度器的锁顺序一致，
     避免充值与自动结算并发时互相等待。
     """
+    if user.role != UserRole.BOOSTER:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "保证金仅对打手开放")
     if not await is_deposit_enabled(db):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -781,7 +783,11 @@ async def transfer_out(db: AsyncSession, user: User, amount: Decimal) -> None:
     """
     amount = Decimal(str(amount)).quantize(_CENT, rounding=ROUND_HALF_UP)
 
-    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    user = await db.scalar(select(User).where(User.id == user.id).with_for_update()
+                           .execution_options(populate_existing=True))
+    if user is None or not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "账户不可用")
+    wallet = await get_return_wallet(db, user)
     reason = await return_block_reason(db, user.id)
     if reason is not None:
         raise HTTPException(
@@ -790,10 +796,24 @@ async def transfer_out(db: AsyncSession, user: User, amount: Decimal) -> None:
         )
 
     wallet_service = get_wallet_service(db)
-    wallet = await wallet_service.get_or_create_wallet(user.id)
     # Both balances can fund a refund. Moving money between them preserves
     # the full reserve; an actual withdrawal enforces it under the wallet lock.
     await wallet_service.transfer_from_deposit(wallet, amount=amount)
+
+
+async def get_return_wallet(db: AsyncSession, user: User) -> Wallet:
+    """Legacy deposit owners can recover funds after losing the booster role.
+
+    Never create a wallet for a customer merely trying the booster-only URL.
+    Deposit return keeps the same claim cooldown and refund reserve rules.
+    """
+    if user.role == UserRole.BOOSTER:
+        return await get_wallet_service(db).get_or_create_wallet(user.id)
+    if user.role == UserRole.USER:
+        wallet = await db.scalar(select(Wallet).where(Wallet.user_id == user.id, Wallet.deposit_balance > 0))
+        if wallet is not None:
+            return wallet
+    raise HTTPException(status.HTTP_403_FORBIDDEN, "保证金仅对打手及持有历史保证金的用户开放")
 
 
 __all__ = [

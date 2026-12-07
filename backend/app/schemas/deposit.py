@@ -71,6 +71,8 @@ class DepositOverviewResponse(BaseModel):
     """我的保证金概览：余额、当前档位与全部阶梯权益。"""
 
     enabled: bool = Field(description="保证金模式是否已开启（后台总开关）")
+    return_only: bool = Field(default=False, description="仅处理历史保证金，不提供打手权益或转入")
+    can_deposit: bool = Field(default=False, description="当前账号是否可以缴纳保证金")
     deposit_balance: Decimal = Field(description="当前保证金余额（元）")
     available_balance: Decimal = Field(description="可用余额（元）")
 

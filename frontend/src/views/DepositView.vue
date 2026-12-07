@@ -6,13 +6,18 @@
  * enabled=false 时隐藏缴纳入口，但 deposit_balance>0 仍可转回。
  */
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 
 import { useWalletStore } from '@/stores/wallet'
 import { formatDateTime, formatPrice } from '@/utils/display'
 
 const walletStore = useWalletStore()
+const authStore = useAuthStore()
+const router = useRouter()
 
 const overview = computed(() => walletStore.depositOverview)
+const returnOnly = computed(() => authStore.user?.role === 'USER' || overview.value?.return_only === true)
 const loading = computed(() => walletStore.depositOverviewLoading)
 const loadError = ref('')
 
@@ -88,6 +93,10 @@ function validateAmount(raw, max, noun) {
 
 async function submitIn() {
   inMessage.value = { type: '', text: '' }
+  if (!authStore.isBooster || returnOnly.value) {
+    inMessage.value = { type: 'error', text: '此账号只能退回历史保证金，不能新增缴纳' }
+    return
+  }
   const error = validateAmount(inForm.value.amount, overview.value?.available_balance, '转入')
   if (error) {
     inMessage.value = { type: 'error', text: error }
@@ -120,12 +129,19 @@ async function submitOut() {
   }
 
   submittingOut.value = true
-  const result = await walletStore.transferFromDeposit(Number(outForm.value.amount))
+  const amount = Number(outForm.value.amount)
+  const oldBalance = Number(overview.value?.deposit_balance)
+  const result = await walletStore.transferFromDeposit(amount)
   submittingOut.value = false
 
   if (result.success) {
     outMessage.value = { type: 'success', text: result.data?.message || '已转回余额' }
     outForm.value.amount = ''
+    if (returnOnly.value && Number(result.data?.deposit_balance ?? oldBalance - amount) <= 0) {
+      await Promise.all([walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 })])
+      await router.replace({ name: 'wallet' })
+      return
+    }
     await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 })])
   } else {
     outMessage.value = { type: 'error', text: result.error || '转回失败' }
@@ -144,8 +160,9 @@ onMounted(async () => {
   <div class="page-shell space-y-6">
     <section class="hero-panel p-6 sm:p-8">
       <p class="eyebrow">资金中心</p>
-      <h1 class="section-title">我的保证金</h1>
-      <p class="mt-2 text-sm text-ink-2">保证金余额越充足，接单权益越高：优先接单（免等待）、接单不预冻结炸单赔付金、更快的结账时效。</p>
+      <h1 class="section-title">{{ returnOnly ? '退回历史保证金' : '我的保证金' }}</h1>
+      <p v-if="returnOnly" class="mt-2 text-sm text-ink-2">老板账号不适用打手保证金权益。可将以前存入的保证金退回可用余额，不能新增缴纳。</p>
+      <p v-else class="mt-2 text-sm text-ink-2">保证金余额越充足，接单权益越高：优先接单（免等待）、接单不预冻结炸单赔付金、更快的结账时效。</p>
 
       <div v-if="overview" class="mt-6 grid gap-3 sm:gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <article class="stat-card">
@@ -156,7 +173,7 @@ onMounted(async () => {
           <p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-2">可用余额</p>
           <p class="mt-2.5 text-2xl font-semibold tabular-nums text-ink-1">{{ formatPrice(overview.available_balance) }}</p>
         </article>
-        <article class="stat-card border-primary/40 bg-primary-soft xl:col-span-2">
+        <article v-if="!returnOnly" class="stat-card border-primary/40 bg-primary-soft xl:col-span-2">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <p class="text-xs font-medium uppercase tracking-[0.12em] text-primary">当前保证金权益</p>
             <span class="tag !bg-primary !text-white">{{ currentTierLabel }}</span>
@@ -197,7 +214,7 @@ onMounted(async () => {
     <template v-else-if="overview">
       <div class="grid gap-6 xl:grid-cols-2">
         <!-- 缴纳保证金：enabled=false 时整块隐藏，仅提示 -->
-        <section class="surface-card p-6 sm:p-8">
+        <section v-if="!returnOnly" class="surface-card p-6 sm:p-8">
           <h2 class="text-2xl font-semibold text-ink-1">缴纳保证金</h2>
           <p class="mt-2 text-sm text-ink-2">从可用余额转入保证金，用于提升接单权益；余额不足时请先到钱包充值。</p>
 
@@ -230,9 +247,10 @@ onMounted(async () => {
         <section class="surface-card p-6 sm:p-8">
           <h2 class="text-2xl font-semibold text-ink-1">转回余额</h2>
           <!-- 冷却天数取自后台配置（默认 7 天），直接写进文案，打手不用点下去才知道要等多久 -->
-          <p class="mt-2 text-sm text-ink-2">
+          <p v-if="!returnOnly" class="mt-2 text-sm text-ink-2">
             把保证金转回可用余额。若存在未完成订单，最后一单完结后冷却 {{ cooldownDays }} 天即可转回余额。
           </p>
+          <p v-else class="mt-2 text-sm text-ink-2">按当前余额退回；若暂不可退回，下方会显示原因。</p>
 
           <div v-if="outMessage.text" class="mt-4" :class="messageClass(outMessage.type)">{{ outMessage.text }}</div>
           <div v-if="!canReturn && overview.return_block_reason" class="message-warning mt-4">
@@ -257,14 +275,15 @@ onMounted(async () => {
               class="btn-primary w-full py-3 sm:w-auto sm:!px-10"
               :disabled="!canReturn || submittingOut || walletStore.depositSubmitting || Number(overview.deposit_balance) <= 0"
             >
-              {{ submittingOut ? '提交中...' : '转回余额' }}
+              {{ submittingOut ? '提交中...' : returnOnly ? '退回可用余额' : '转回余额' }}
             </button>
+            <button v-if="returnOnly && canReturn && Number(overview.deposit_balance) > 0" type="button" class="btn-secondary ml-2" @click="outForm.amount = String(overview.deposit_balance)">填入全部余额</button>
           </form>
         </section>
       </div>
 
       <!-- 权益阶梯表：当前档位高亮 -->
-      <section class="surface-card p-6 sm:p-8">
+      <section v-if="!returnOnly" class="surface-card p-6 sm:p-8">
         <h2 class="text-2xl font-semibold text-ink-1">权益阶梯</h2>
         <p class="mt-2 text-sm text-ink-2">保证金门槛越高，接单等待越短、结账越快。</p>
 
