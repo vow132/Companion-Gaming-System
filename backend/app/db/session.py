@@ -3,7 +3,10 @@ Database session management module.
 Provides async engine and session factory for MySQL database operations.
 """
 
-from collections.abc import AsyncGenerator
+import asyncio
+import logging
+from collections.abc import AsyncGenerator, Callable, Coroutine
+from typing import Any
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -15,6 +18,58 @@ from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from app.core.config import settings
 from app.core.post_commit import drain_registry, start_registry, stop_registry
+
+logger = logging.getLogger(__name__)
+_ROLLBACK_ASSETS = "rollback_asset_callbacks"
+
+
+def register_rollback_asset(
+    session: AsyncSession, factory: Callable[[], Coroutine[Any, Any, None]]
+) -> None:
+    """Keep newly saved assets recoverable until this transaction commits."""
+    session.info.setdefault(_ROLLBACK_ASSETS, []).append(factory)
+
+
+async def commit_and_run_hooks(session: AsyncSession) -> None:
+    await session.commit()
+    # Clear synchronously after a confirmed commit, before any hook can fail.
+    session.info.pop(_ROLLBACK_ASSETS, None)
+    await drain_registry()
+
+
+async def wait_for_asset_io(operation: Coroutine[Any, Any, Any]) -> Any:
+    """Finish resource I/O even when its HTTP waiter is cancelled repeatedly."""
+    task = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
+async def _rollback_and_cleanup(session: AsyncSession) -> None:
+    try:
+        await session.rollback()
+    except Exception:
+        logger.warning("request rollback failed before asset cleanup", exc_info=True)
+    callbacks = session.info.pop(_ROLLBACK_ASSETS, [])
+    for factory in callbacks:
+        try:
+            await factory()
+        except Exception:
+            logger.warning("rollback asset cleanup failed", exc_info=True)
+
+
+async def rollback_and_cleanup(session: AsyncSession) -> None:
+    await wait_for_asset_io(_rollback_and_cleanup(session))
 
 # Create async engine with connection pooling optimized for MySQL
 engine: AsyncEngine = create_async_engine(
@@ -84,12 +139,11 @@ async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
         token = start_registry()
         try:
             yield session
-            await session.commit()
             # 事务已提交：此刻执行登记在案的推送/广播，行锁与连接已释放，
             # 慢客户端再也拖不住业务事务。钩子异常在 drain 内部吞掉记日志。
-            await drain_registry()
-        except Exception:
-            await session.rollback()
+            await commit_and_run_hooks(session)
+        except BaseException:
+            await rollback_and_cleanup(session)
             raise
         finally:
             stop_registry(token)

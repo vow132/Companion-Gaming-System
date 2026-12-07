@@ -9,7 +9,7 @@ from app.core.config import settings
 
 
 _IMAGE_NAME = r"[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|gif|webp)"
-_PUBLIC = re.compile(rf"(?:(?:products|site|games)/{_IMAGE_NAME}|avatars/[0-9]+/{_IMAGE_NAME}|sounds/[A-Za-z0-9_-]+\.(?:mp3|wav))")
+_PUBLIC = re.compile(rf"(?:(?:products|site|games)/{_IMAGE_NAME}|avatars/[0-9]+/{_IMAGE_NAME}|sounds/[A-Za-z0-9_-]+\.(?:mp3|wav)|voices/[0-9]+/[A-Za-z0-9_-]+\.(?:mp3|wav))")
 _PRIVATE = re.compile(
     rf"(?:(?:orders|deliveries)/(?:[0-9]+/)?{_IMAGE_NAME}|chat/{_IMAGE_NAME}|"
     rf"(?:withdrawals|aftersales)/[0-9]+/{_IMAGE_NAME}|booster-proof-[0-9]+-{_IMAGE_NAME})"

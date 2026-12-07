@@ -3,6 +3,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import ServiceCardManager from '@/components/booster/ServiceCardManager.vue'
+import VoiceProfileEditor from '@/components/booster/VoiceProfileEditor.vue'
 import api from '@/utils/api'
 import BossShell from '@/components/boss/BossShell.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
@@ -91,13 +92,14 @@ async function loadCatalog(page = 1) {
 }
 watch(categoryId, () => loadCatalog())
 async function uploadAvatar(event) {
-  const image = event.target.files?.[0]
-  if (!image) return
-  if (image.size > 10 * 1024 * 1024) { error.value = '头像请小于10MB'; return }
+  const input = event.target
+  const image = input.files?.[0]
+  if (!image || avatarBusy.value) return
+  if (image.size > 10 * 1024 * 1024) { error.value = '头像请小于10MB'; input.value = ''; return }
   avatarBusy.value = true
   try { const data = new FormData(); data.append('image', image); await api.post('/users/me/avatar', data); await authStore.fetchCurrentUser(); flash('头像已更新') }
   catch (e) { error.value = errorText(e, '头像上传失败') }
-  finally { avatarBusy.value = false }
+  finally { avatarBusy.value = false; input.value = '' }
 }
 
 onMounted(async () => {
@@ -163,6 +165,8 @@ onMounted(async () => {
         </label>
         <button type="button" class="bx-btn bx-btn-primary" :disabled="saving" @click="saveProfile()">保存资料</button>
       </section>
+
+      <VoiceProfileEditor />
 
       <section class="panel mt-3">
         <div class="flex items-center justify-between">

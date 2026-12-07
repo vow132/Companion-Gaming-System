@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import api from '@/utils/api'
+import BoosterPublicDetails from '@/components/booster/BoosterPublicDetails.vue'
 import BossShell from '@/components/boss/BossShell.vue'
 import BottomSheet from '@/components/boss/BottomSheet.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
@@ -180,6 +181,7 @@ onMounted(async () => {
         <p v-if="resting" class="relative mt-4 text-sm" style="color: var(--bx-busy)">该达人正在休息，暂不接新单</p>
       </section>
 
+      <BoosterPublicDetails :profile="booster" />
       <dl v-if="reputation" class="mt-4 grid grid-cols-2 gap-4 rounded-2xl border bx-hairline p-5 md:grid-cols-4"><div><dt class="text-xs bx-muted">信誉分</dt><dd class="mt-1 text-lg bx-num">{{ reputation.credit_score }}</dd></div><div><dt class="text-xs bx-muted">完成率</dt><dd class="mt-1 text-lg bx-num">{{ reputation.completion_rate }}%</dd></div><div><dt class="text-xs bx-muted">平均响应</dt><dd class="mt-1 text-lg bx-num">{{ reputation.avg_response_minutes > 0 ? `${reputation.avg_response_minutes} 分钟` : '—' }}</dd></div><div><dt class="text-xs bx-muted">争议次数</dt><dd class="mt-1 text-lg bx-num">{{ reputation.total_disputed }}</dd></div></dl>
       <p v-else-if="reputationError" role="status" class="mt-4 text-sm bx-muted">信誉数据暂时无法读取 <button type="button" class="underline" @click="loadReputation">重试</button></p>
       <!-- 平台商品 -->

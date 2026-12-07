@@ -22,24 +22,26 @@ function reset() {
   editor.value?.reset()
 }
 function edit(service) {
+  if (coverBusy.value) return
   editingId.value = service.id
-  Object.assign(form, { ...service, tags: (service.tags || []).join('，') })
+  Object.assign(form, { ...service, description: service.description || '', tags: (service.tags || []).join('，') })
 }
 async function load(page = 1) {
   const result = await store.fetchMyServices({ page, pageSize: 12 })
   if (!result.success) error.value = result.error
 }
 async function uploadCover(event) {
-  const image = event.target.files?.[0]
-  if (!image) return
-  if (image.size > 10 * 1024 * 1024) { error.value = '封面请小于10MB'; return }
+  const input = event.target
+  const image = input.files?.[0]
+  if (!image || coverBusy.value) return
+  if (image.size > 10 * 1024 * 1024) { error.value = '封面请小于10MB'; input.value = ''; return }
   coverBusy.value = true
   error.value = ''
   try {
     const data = new FormData(); data.append('image', image)
     form.cover_url = (await api.post('/services/upload-cover', data)).data.url
   } catch (e) { error.value = errorText(e, '封面上传失败') }
-  finally { coverBusy.value = false }
+  finally { coverBusy.value = false; input.value = '' }
 }
 async function save() {
   error.value = ''
@@ -67,7 +69,7 @@ onMounted(async () => { await Promise.all([gamesStore.fetchGames(), load()]) })
     <ul class="mt-4 space-y-3">
       <li v-for="service in store.myServices" :key="service.id" class="rounded-xl border bx-hairline p-4">
         <div class="flex items-center gap-3"><img v-if="service.cover_url" :src="service.cover_url" alt="" class="h-14 w-14 rounded-lg object-cover" /><div class="min-w-0 flex-1"><p class="truncate font-medium">{{ service.title }}</p><p class="text-sm bx-muted">¥{{ formatMoney(service.price_per_hour) }}/{{ service.price_unit === 'ORDER' ? '单' : '小时' }} · {{ service.is_available ? '已上架' : '已下架' }}</p></div></div>
-        <div class="mt-3 flex gap-2"><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" @click="edit(service)">编辑</button><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" :disabled="store.submitting" @click="toggle(service)">{{ service.is_available ? '下架' : '上架' }}</button></div>
+        <div class="mt-3 flex gap-2"><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" :disabled="coverBusy" @click="edit(service)">编辑</button><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" :disabled="store.submitting" @click="toggle(service)">{{ service.is_available ? '下架' : '上架' }}</button></div>
       </li>
     </ul>
     <div v-if="store.myPagination.pages > 1" class="mt-3 flex items-center justify-between"><button type="button" class="bx-btn bx-btn-ghost" :disabled="store.myPagination.page <= 1" @click="load(store.myPagination.page - 1)">上一页</button><span class="text-sm">{{ store.myPagination.page }} / {{ store.myPagination.pages }}</span><button type="button" class="bx-btn bx-btn-ghost" :disabled="store.myPagination.page >= store.myPagination.pages" @click="load(store.myPagination.page + 1)">下一页</button></div>
@@ -79,8 +81,8 @@ onMounted(async () => { await Promise.all([gamesStore.fetchGames(), load()]) })
       <label class="block"><span class="bx-field-label">服务说明</span><textarea v-model="form.description" class="bx-input min-h-24" maxlength="2000" /></label>
       <div class="grid grid-cols-2 gap-3"><div><label for="service-card-unit" class="bx-field-label">计价方式</label><select id="service-card-unit" v-model="form.price_unit" class="bx-input"><option value="ORDER">按单</option><option value="HOUR">按小时</option></select></div><label><span class="bx-field-label">单价（元）</span><input v-model="form.price_per_hour" type="number" step="0.01" min="0.01" max="100000" class="bx-input" required /></label></div>
       <label class="block"><span class="bx-field-label">封面</span><input type="file" accept="image/png,image/jpeg,image/webp" :disabled="coverBusy" class="bx-input" @change="uploadCover" /></label><img v-if="form.cover_url" :src="form.cover_url" alt="封面预览" class="h-24 rounded-lg object-cover" />
-      <label class="block"><span class="bx-field-label">擅长英雄、段位与时段（逗号分隔）</span><input v-model="form.tags" class="bx-input" maxlength="500" /></label>
-      <div class="flex gap-3"><button type="submit" class="bx-btn bx-btn-primary" :disabled="store.submitting || coverBusy">{{ store.submitting ? '保存中…' : '保存服务卡' }}</button><button v-if="editingId" type="button" class="bx-btn bx-btn-ghost" @click="reset">取消编辑</button></div>
+      <label class="block"><span class="bx-field-label">服务标签（逗号分隔）</span><input v-model="form.tags" class="bx-input" maxlength="500" /></label>
+      <div class="flex gap-3"><button type="submit" class="bx-btn bx-btn-primary" :disabled="store.submitting || coverBusy">{{ store.submitting ? '保存中…' : '保存服务卡' }}</button><button v-if="editingId" type="button" class="bx-btn bx-btn-ghost" :disabled="coverBusy" @click="reset">取消编辑</button></div>
     </form>
   </section>
 </template>

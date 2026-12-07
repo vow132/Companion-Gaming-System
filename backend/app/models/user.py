@@ -103,6 +103,15 @@ class User(Base):
     profile_hidden: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
     )
+    voice_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    voice_duration_ms: Mapped[int | None] = mapped_column(nullable=True)
+    heroes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True, default=list)
+    rank_tags: Mapped[list[str] | None] = mapped_column(JSON, nullable=True, default=list)
+    regular_hours: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True, default=list)
+
+    @property
+    def voice_duration_seconds(self) -> float | None:
+        return self.voice_duration_ms / 1000 if self.voice_duration_ms is not None else None
 
     # 改密码或管理员重置密码时自增，此前的令牌立即全部作废——只改
     # hashed_password 不会影响已发出的 JWT（refresh 还能无限续期 7 天，

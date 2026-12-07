@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
-from app.core.post_commit import drain_registry, start_registry, stop_registry
+from app.core.post_commit import start_registry, stop_registry
 from app.db import session as db_session_module
 from app.db.session import get_async_session
 from app.main import app
@@ -337,10 +337,9 @@ def override_db_session() -> AsyncGenerator[None, None]:
             token = start_registry()
             try:
                 yield session
-                await session.commit()
-                await drain_registry()
-            except Exception:
-                await session.rollback()
+                await db_session_module.commit_and_run_hooks(session)
+            except BaseException:
+                await db_session_module.rollback_and_cleanup(session)
                 raise
             finally:
                 stop_registry(token)

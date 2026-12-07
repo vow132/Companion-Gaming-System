@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from urllib.parse import parse_qs, urlsplit
 
 from app.schemas.serializers import AvatarUrl
+from app.schemas.booster_profile import ProfilePreferences, PublicProfileDetails
 from app.schemas.checkout import CheckoutConfirmation
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_serializer, field_validator
 
@@ -197,7 +198,7 @@ class BoosterServiceBrief(BaseModel):
     cover_image: ProductCover | None = None
 
 
-class BoosterCard(BaseModel):
+class BoosterCard(PublicProfileDetails):
     id: int
     username: str
     avatar_url: AvatarUrl
@@ -241,7 +242,7 @@ class BoosterProfileDetail(BoosterCard):
         return serialize_datetime_utc(value)
 
 
-class BoosterSelfProfileUpdate(BaseModel):
+class BoosterSelfProfileUpdate(ProfilePreferences):
     """打手修改自己的达人资料。"""
 
     gender: GenderValue | None = None

@@ -55,7 +55,7 @@ WORKDIR /app
 # caching_sha2_password）；补上 mysqldump / mysql 命令名。
 # 放在 COPY 代码之前，代码改动不会让这一层缓存失效。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends default-mysql-client gzip libzstd1 login.defs passwd \
+    && apt-get install -y --no-install-recommends default-mysql-client gzip libzstd1 login.defs passwd ffmpeg \
     && ln -sf /usr/bin/mariadb-dump /usr/bin/mysqldump \
     && ln -sf /usr/bin/mariadb /usr/bin/mysql \
     && rm -rf /var/lib/apt/lists/*

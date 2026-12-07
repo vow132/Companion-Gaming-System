@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     # mysqldump 可执行文件路径。生产镜像通过 apt 安装 default-mysql-client，
     # 命令就在 PATH 里；本地开发可指向具体的 mysqldump.exe 绝对路径。
     MYSQLDUMP_BIN: str = "mysqldump"
+    FFMPEG_BIN: str = "ffmpeg"
 
     # DeepSeek API Configuration
     DEEPSEEK_API_KEY: str = ""

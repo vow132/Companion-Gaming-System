@@ -7,13 +7,14 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
 
 from app.api.chat_utils import send_order_system_message
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser, get_current_booster
 from app.api.endpoints.orders import broadcast_new_order
 from app.models.user import User
 from app.schemas.order import OrderResponse
+from app.schemas.user import MessageResponse
 from app.schemas.product import (
     BoosterListResponse,
     BoosterProductSelection,
@@ -192,6 +193,7 @@ async def set_my_products(
     return BoosterProductSelectionResponse(product_ids=ids)
 
 
+@router.patch("/boosters/me/profile", response_model=BoosterProfileDetail, summary="修改我的达人资料")
 @router.put(
     "/boosters/me/profile",
     response_model=BoosterProfileDetail,
@@ -207,6 +209,21 @@ async def update_my_booster_profile(
     await db.flush()
     profile = await get_product_service(db).get_booster_profile(booster.id, viewer=booster)
     return await sign_urls_in_payload(db, profile)
+
+
+@router.post("/boosters/me/voice", summary="上传语音介绍")
+async def upload_my_voice(db: DatabaseSession, booster: Annotated[User, Depends(get_current_booster)], audio: UploadFile = File(...)):
+    from app.api.rate_limit import enforce_user_limit
+    from app.services.voice_service import upload_voice
+    await enforce_user_limit(booster.id, "voice_upload", 5, 60, code="voice_rate_limited")
+    return await sign_urls_in_payload(db, await upload_voice(db, booster, audio), booster)
+
+
+@router.delete("/boosters/me/voice", response_model=MessageResponse)
+async def delete_my_voice(db: DatabaseSession, booster: Annotated[User, Depends(get_current_booster)]):
+    from app.services.voice_service import delete_voice
+    await delete_voice(db, booster)
+    return MessageResponse(message="语音介绍已删除")
 
 
 @router.get("/boosters/{booster_id}", response_model=BoosterProfileDetail, summary="达人主页")

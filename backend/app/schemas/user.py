@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 
 from app.schemas.serializers import AvatarUrl
+from app.schemas.booster_profile import PublicProfileDetails
 from app.models.user import UserRole
 from app.schemas.serializers import serialize_datetime_utc
 
@@ -251,7 +252,7 @@ class PasswordResetRequest(BaseModel):
 # OUTPUT SCHEMAS (Response Bodies)
 # =============================================================================
 
-class UserResponse(BaseModel):
+class UserResponse(PublicProfileDetails):
     """User response schema."""
 
     id: int = Field(description="用户ID")

@@ -42,6 +42,12 @@ api.interceptors.request.use(
     config.privateEpoch = privateSessionEpoch()
     const token = authStore.accessToken
     config.authGeneration = authStore.sessionGeneration
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      // Let the browser add the multipart boundary; JSON defaults otherwise
+      // cause Axios to serialize uploaded files instead of sending their bytes.
+      if (typeof config.headers.delete === 'function') config.headers.delete('Content-Type')
+      else delete config.headers['Content-Type']
+    }
     
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
