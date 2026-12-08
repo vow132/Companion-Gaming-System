@@ -74,6 +74,8 @@ docker compose --profile monitoring up -d prometheus
 
 ### GitHub 自动部署
 
+当前已接入的服务器用于演示，尚未正式投入商业运营。GitHub 环境名 `production` 和变量 `PRODUCTION_DEPLOY_ENABLED` 是现有 CD 的配置名称；Actions 使用该环境内已有的部署 Secrets 更新演示站，无需为每次部署重新提供 SSH 信息。
+
 推送到 `main` 后，GitHub Actions 先运行测试并发布前后端私有镜像，再用这次发布的两个镜像摘要更新服务器。部署完成前，工作流会检查容器健康状态，并通过前端访问游戏目录，确认数据库查询可以返回。
 
 首次接入服务器时，安装 Docker Engine、Compose 插件、Bash、curl 和 Python 3。以 root 创建 `/opt/companion-gaming-system`，将已初始化的生产 `.env` 放在该目录下，设置权限为 `600`。已有站点应先核对原 Compose 项目名和数据卷。CD 使用的项目名为 `companion-gaming-system`。
