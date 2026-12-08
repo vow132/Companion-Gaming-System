@@ -1,8 +1,9 @@
+import { contractDeclaration, readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
-const adminSource = readFileSync(new URL('../AdminView.vue', import.meta.url), 'utf8')
+const adminSource = readPageContractSource(new URL('../AdminView.vue', import.meta.url))
 const afterSalesPanelSource = readFileSync(new URL('../../components/admin/AdminAfterSalesPanel.vue', import.meta.url), 'utf8')
 const modalSource = readFileSync(new URL('../../components/AfterSaleStatusModal.vue', import.meta.url), 'utf8')
 const storeSource = readFileSync(new URL('../../stores/afterSales.js', import.meta.url), 'utf8')
@@ -38,9 +39,11 @@ describe('admin after-sale review actions', () => {
   })
 
   it('requires a reason for both reject and close', () => {
-    expect(adminSource).toMatch(/state\.type === 'after-sale-close' && !state\.reason\.trim\(\)/)
-    expect(adminSource).toMatch(/state\.error = '请填写取消原因'/)
-    expect(adminSource).toMatch(/state\.error = '请填写驳回原因'/)
+    const decision = contractDeclaration(adminSource, 'async function submitAfterSaleDecision(')
+    expect(decision).toMatch(/state\.type === 'after-sale-close' && !state\.reason\.trim\(\)/)
+    expect(decision).toMatch(/state\.error = '请填写取消原因'/)
+    expect(decision).toMatch(/state\.type === 'after-sale-reject' && !state\.reason\.trim\(\)/)
+    expect(decision).toMatch(/state\.error = '请填写驳回原因'/)
   })
 
   it('lets the admin adjust the deduction amount within the applied amount', () => {
@@ -49,15 +52,20 @@ describe('admin after-sale review actions', () => {
     expect(adminSource).toMatch(/:max="modal\.appliedAmount"/)
     expect(adminSource).toMatch(/appliedAmount: item\.amount/)
     // 留空=按申请金额全额（整个字段不发）；填了必须 >0 且不超过申请金额
-    const guard = slice(adminSource, "state.type === 'after-sale-approve' && state.amount !== ''", 'mark-paid')
+    const guard = contractDeclaration(adminSource, 'async function submitAfterSaleDecision(')
+    expect(guard).toMatch(/state\.type === 'after-sale-approve' && state\.amount !== '' && state\.amount != null/)
     expect(guard).toMatch(/amount <= 0 \|\| amount > Number\(state\.appliedAmount\)/)
-    expect(adminSource).toMatch(/action === 'approve' && state\.amount !== '' && state\.amount != null/)
+    expect(guard).toMatch(/action === 'approve' && state\.amount !== '' && state\.amount != null/)
     // close 不传 amount（不涉及扣款）
     expect(adminSource).not.toMatch(/action === 'approve' \? \{ amount: Number\(state\.amount\) \} : \{\}/)
   })
 
   it('maps the three actions to the store payload', () => {
-    expect(adminSource).toMatch(/const action = state\.type === 'after-sale-close' \? 'close'/)
+    const decision = contractDeclaration(adminSource, 'async function submitAfterSaleDecision(')
+    expect(decision).toMatch(/const action = state\.type === 'after-sale-close' \? 'close'/)
+    expect(decision).toMatch(/await afterSalesStore\.reviewAfterSale\(state\.afterSaleId, \{/)
+    const modalSubmit = contractDeclaration(adminSource, 'async function submitModal(')
+    expect(modalSubmit).toMatch(/context\.submitAfterSaleDecision/)
     expect(storeSource).toMatch(/if \(payload\.amount != null\) body\.amount = payload\.amount/)
     expect(storeSource).toMatch(/async function withdrawAfterSale\(orderId, afterSaleId\)/)
     expect(storeSource).toMatch(/CLOSED: \{ label: '已取消'/)

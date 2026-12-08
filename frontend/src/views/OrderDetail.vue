@@ -1,7 +1,6 @@
 <script setup>
 import { safeNote } from '@/utils/safeHtml'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+
 
 import Lightbox from '@/components/Lightbox.vue'
 import AfterSaleStatusModal from '@/components/AfterSaleStatusModal.vue'
@@ -10,19 +9,18 @@ import ChatFloatingWindow from '@/components/chat/ChatFloatingWindow.vue'
 import OrderDeliverModal from '@/components/OrderDeliverModal.vue'
 import OrderReviewsPanel from '@/components/order/OrderReviewsPanel.vue'
 import OrderTimeline from '@/components/OrderTimeline.vue'
-// 带签名 URL 解析与过期重试的图片组件（COS 私有读图片直连对象存储）
 import SignedImage from '@/components/SignedImage.vue'
-import { useAfterSalesStore } from '@/stores/afterSales'
-import { useAuthStore } from '@/stores/auth'
-import { useBlacklistStore } from '@/stores/blacklist'
-import { useChatStore } from '@/stores/chat'
-import { useOrdersStore } from '@/stores/orders'
-import { useSiteStore } from '@/stores/site'
-import { getGameImage } from '@/data/gameImages'
-import api from '@/utils/api'
-import { boosterFeeBreakdown, formatDateTime, formatDueCountdown, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay, formatShortDate, getAcceptWaitMeta, payoutDelayInfo, serverNow } from '@/utils/display'
-import { CANCEL_PENDING_CLAIM_META, getClaimSettlementMeta, getOrderStatusBadgeClass, getOrderStatusLabel, getOrderStatusMeta, getHumanStatusLabel, getHumanStatusSubtitle } from '@/utils/order'
-import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
+
+
+
+
+
+
+
+
+import { formatDateTime, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, formatSettlementDelay } from '@/utils/display'
+import { getClaimSettlementMeta } from '@/utils/order'
+
 
 const props = defineProps({
   id: {
@@ -31,1717 +29,230 @@ const props = defineProps({
   },
 })
 
-const router = useRouter()
-const authStore = useAuthStore()
-const chatStore = useChatStore()
-const ordersStore = useOrdersStore()
-const afterSalesStore = useAfterSalesStore()
-const blacklistStore = useBlacklistStore()
-const siteStore = useSiteStore()
-// 发单/接单权限：管理员不受限；未返回字段时默认放行（兼容旧响应）。
-const canPublish = computed(() => authStore.canPublish)
-const canAccept = computed(() => authStore.canAccept)
-const publishApplyEnabled = computed(() => siteStore.settings.publish_permission_apply_enabled !== false)
-
-const errorMessage = ref('')
-const successMessage = ref('')
-const actionLoading = ref(false)
-// 接单预检在飞锁：静默请求期间按钮不禁用、无反馈，用户连点会打出并发预检，
-// 先返回的响应被判 stale，反被误报成"被抢走"。
-const claimPreflightLoading = ref(false)
-// 预检确认订单已不可见（403/404）后，关闭失败弹窗时重新加载页面进入"已接走"态，
-// 避免页面继续渲染大厅缓存里过期的可接订单，诱导用户反复点击。
-let claimFailShouldReload = false
-const chatLoading = ref(false)
-// 悬浮聊天窗：点击订单上的聊天入口后不跳路由，直接在当前订单页浮层对话。
-const chatFloatingOpen = ref(false)
-const chatFloatingConversationId = ref(null)
-// 会话失败就近提示：终态订单后端仍拒绝「新建」会话（403），
-// 顶部 errorMessage 离按钮太远，用户只看到按钮闪一下"打开中..."，故在按钮下方同步展示。
-const chatError = ref('')
-const reviews = ref([])
-let detailLoadSeq = 0
-let reviewsLoadSeq = 0
-const reviewForm = ref({ rating: 5, content: '' })
-const editingReview = ref(false)
-const confirmSuccess = ref(false)
-const showDeliverModal = ref(false)
-// 两步抢单：详情页先弹「接手订单」，确认后才调 acceptOrder
-const showClaimModal = ref(false)
-// 接单失败中央强提醒（复用 modal-scrim/modal-card，保留顶部 errorMessage 的同时弹窗）
-const showClaimFailModal = ref(false)
-// 接单失败若是「可用余额不够冻结炸单赔付金」，弹窗里补缺口文案并给直达充值的按钮，
-// 让用户知道下一步该干什么（很多人看不懂裸的错误文案就来问）。
-const claimFailNeedsRecharge = computed(() => (errorMessage.value || '').includes('余额不足以冻结'))
-// 每日接单量达限：单独弹窗展示四项权益信息（你的权益/等级/当前接单数/上限），
-// 服务端 detail 为 {code:'daily_accept_limit', benefit, level, current, limit}。
-const showDailyLimitModal = ref(false)
-const dailyLimitInfo = ref(null)
-
-// 接单图形验证码（后台「接单需要验证码」开启时由详情响应
-// accept_captcha_required 告知）。验证码一次性消费：每次失败/重开弹窗都
-// 重新拉取，避免用已作废的 captcha_id 反复提交。
-const claimCaptchaId = ref('')
-const claimCaptchaCode = ref('')
-const claimCaptchaImage = ref('')
-const claimCaptchaLoading = ref(false)
-const claimCaptchaError = ref('')
-let claimCaptchaSeq = 0
-const claimCaptchaRequired = computed(() => Boolean(order.value?.accept_captcha_required))
-const claimCaptchaReady = computed(
-  () => !claimCaptchaRequired.value || (!!claimCaptchaId.value && claimCaptchaCode.value.trim() !== ''),
-)
-
-async function refreshAcceptCaptcha({ autoRetry = true } = {}) {
-  if (!claimCaptchaRequired.value) {
-    clearClaimCaptcha()
-    return
-  }
-  const seq = ++claimCaptchaSeq
-  claimCaptchaLoading.value = true
-  claimCaptchaError.value = ''
-  let retryScheduled = false
-  try {
-    const orderId = order.value?.id
-    if (!orderId) {
-      claimCaptchaError.value = '订单信息加载中，请稍后重试'
-      return
-    }
-    // 验证码绑定当前订单：服务端只接受本单的码，脚本预取的码不能跨单复用
-    const response = await api.get('/orders/accept-captcha', {
-      params: { order_id: orderId },
-    })
-    if (seq !== claimCaptchaSeq) return
-    claimCaptchaId.value = response.data?.captcha_id || ''
-    claimCaptchaImage.value = response.data?.image || ''
-    if (!claimCaptchaId.value || !claimCaptchaImage.value) {
-      claimCaptchaError.value = '验证码获取失败，请点击图片重试'
-    }
-  } catch (err) {
-    if (seq !== claimCaptchaSeq) return
-    claimCaptchaId.value = ''
-    claimCaptchaImage.value = ''
-    // 429 = 自己短时间开弹窗/刷新太多次被限流（每账号独立额度，与他人无关），
-    // 稍等即可恢复，自动退避重试一次，用户不必自己点刷新。
-    if (err?.status === 429) {
-      const retryAfter = Math.max(
-        1,
-        Number(err?.original?.response?.data?.detail?.retry_after) || 2,
-      )
-      if (autoRetry) {
-        retryScheduled = true
-        claimCaptchaError.value = '操作过于频繁，正在重新加载…'
-        setTimeout(() => {
-          if (seq === claimCaptchaSeq && claimCaptchaRequired.value) {
-            refreshAcceptCaptcha({ autoRetry: false })
-          }
-        }, retryAfter * 1000)
-        return
-      }
-      claimCaptchaError.value = '操作过于频繁，请点图片重试'
-      return
-    }
-    claimCaptchaError.value = err?.message || '验证码获取失败，请点击图片重试'
-  } finally {
-    // 已安排自动重试时保持 loading（文案显示"正在重新加载…"），
-    // 由重试请求自己收尾；其余情况收掉 loading。
-    if (seq === claimCaptchaSeq && !retryScheduled) {
-      claimCaptchaLoading.value = false
-    }
-  }
-}
-
-function clearClaimCaptcha() {
-  claimCaptchaSeq += 1
-  claimCaptchaId.value = ''
-  claimCaptchaCode.value = ''
-  claimCaptchaImage.value = ''
-  claimCaptchaError.value = ''
-  claimCaptchaLoading.value = false
-}
-
-// 模板里 @click 会把 MouseEvent 作为第一个实参传进来，而
-// refreshAcceptCaptcha 的参数是选项对象；这里做一层薄封装避免误当作
-// { autoRetry } 解构（否则用户点图刷新时 autoRetry 退化为 undefined）。
-function handleRefreshCaptchaClick() {
-  refreshAcceptCaptcha()
-}
-
-function goRechargeFromFail() {
-  showClaimFailModal.value = false
-  router.push({ name: 'wallet', query: { recharge: '1' } })
-}
-// 取消协商（双方直接同意/拒绝，无管理员）：发起弹窗 + 收件方处理状态
-const cancelRequestModalOpen = ref(false)
-const cancelRequestSubmitting = ref(false)
-const cancelRequestError = ref('')
-const cancelRequestForm = ref({ claim_id: null, reason: '', compensation_amount: '0' })
-const decisionSubmittingId = ref(null)
-const decisionError = ref('')
-const rejectingDesignation = ref(false)
-async function rejectDesignation() {
-  const reason = window.prompt('填写拒绝指定订单的原因')
-  if (!reason?.trim()) return
-  const block_publisher = window.confirm('是否同时屏蔽此老板的新指定单？')
-  rejectingDesignation.value = true
-  try { await api.post(`/orders/${order.value.id}/reject-designation`, { reason: reason.trim(), block_publisher }); await loadDetail(order.value.id) }
-  catch (e) { errorMessage.value = e.message || '拒单失败' }
-  finally { rejectingDesignation.value = false }
-}
-const rejectDraft = ref({ requestId: null, reason: '' })
-// 发起争议：正式弹窗替代 window.prompt（移动端 prompt 体验差且样式不统一）
-const showDisputeModal = ref(false)
-const disputeForm = ref({ reason: '' })
-const deletingDeliveryAttachmentIndex = ref(null)
-// 灯箱：订单画廊 / 交付附件各自独立索引
-const orderLightboxVisible = ref(false)
-const orderLightboxIndex = ref(0)
-const deliveryLightboxVisible = ref(false)
-const deliveryLightboxIndex = ref(0)
-const claimPreview = ref([])
-const claimPreviewIndex = ref(0)
-const claimPreviewVisible = ref(false)
-
-function openClaimPreview(claim, index) {
-  claimPreview.value = claim.delivery_attachments || []
-  claimPreviewIndex.value = index
-  claimPreviewVisible.value = true
-}
-
-const order = computed(() => ordersStore.currentOrder)
-// 详情页骨架屏只认自己的请求：store 的全局 loading 会被列表刷新/动作请求改写，
-// 一旦它被别的请求提前复位，整页会在数据回来前闪成空白或「订单不存在」。
-const detailLoading = ref(false)
-// 403/404：订单对本用户已不可见（被抢走/下架/名额满）。此时要丢掉大厅缓存
-// 预填的陈旧快照，整页切到"已接走"态，而不是留一个还能点的接手按钮。
-const detailGone = ref(false)
-// 只有「没有任何订单可渲染」时才把 store 错误当成页面级加载失败展示；
-// 有内容时局部错误走 errorMessage，别把整页替换掉。
-const detailError = computed(() => (order.value ? '' : ordersStore.error || ''))
-const currentUser = computed(() => authStore.user)
-const isBooster = computed(() => authStore.isBooster)
-const isOwner = computed(() => order.value?.user_id === currentUser.value?.id)
-const isAssignedBooster = computed(() => order.value?.booster_id === currentUser.value?.id)
-const isAdmin = computed(() => authStore.isAdmin)
-const canManageFunds = computed(() => !authStore.isAdmin || ['SUPER_ADMIN', 'FINANCE'].includes(authStore.user?.admin_role || 'OPERATOR'))
-
-// ── 指定接单 ──
-// 目标本人看到「指定给你」；发布人/管理员看到「指定给 @昵称」；其余可见者只看到「指定单」。
-// 昵称缺失时回退用户编号，全程不展示账号信息。
-const hasDesignatedBooster = computed(() => order.value?.designated_booster_id != null)
-const isDesignatedBooster = computed(() => (
-  hasDesignatedBooster.value
-  && currentUser.value?.id != null
-  && Number(order.value.designated_booster_id) === Number(currentUser.value.id)
-))
-const designatedBoosterName = computed(() => {
-  if (!hasDesignatedBooster.value) return ''
-  return order.value?.designated_booster?.username
-    || `用户 #${order.value.designated_booster_id}`
-})
-const designationLabel = computed(() => {
-  if (!hasDesignatedBooster.value) return '公开接单'
-  if (isDesignatedBooster.value) return '指定给你'
-  if ((isOwner.value || isAdmin.value) && designatedBoosterName.value) {
-    return `指定给 @${designatedBoosterName.value}`
-  }
-  return '指定单'
-})
-const chatTargetUserId = computed(() => {
-  if (!order.value || !currentUser.value) {
-    return null
-  }
-  if (isOwner.value) {
-    return order.value.booster_id || order.value.designated_booster_id || null
-  }
-  if (isAssignedBooster.value) {
-    return order.value.user_id || null
-  }
-  // 已报名但不是首抢打手时，历史订单仍可联系发布者
-  if (myClaim.value && isBooster.value && !isOwner.value) {
-    return order.value.user_id || null
-  }
-  // 代练在 PENDING 状态下也可以和老板聊（接单前沟通）
-  if (isBooster.value && !isOwner.value && canAcceptOrder.value) {
-    return order.value.user_id || null
-  }
-  return null
-})
-// 当前订单 + 当前对方在本地的会话（用于悬浮入口的未读角标；没有则显示 0）。
-const orderChatConversation = computed(() => {
-  const orderId = Number(order.value?.id)
-  const targetId = Number(chatTargetUserId.value)
-  if (!Number.isFinite(orderId) || !Number.isFinite(targetId)) {
-    return null
-  }
-  return chatStore.conversations.find((item) => {
-    if (Number(item.order_id) !== orderId) return false
-    if (Number(item.counterpart_user_id) === targetId) return true
-    return (item.participants || []).some(
-      (participant) => Number(participant.user_id ?? participant.user?.id) === targetId,
-    )
-  }) || null
-})
-// 非发布人没有接单权限时，仍允许打开已有的历史会话（can_accept=false 不能
-// 封死售后记录），但不给「新建订单咨询」入口，避免点了必 403。
-const canStartChat = computed(() => {
-  if (chatTargetUserId.value == null) {
-    return false
-  }
-  if (isOwner.value || canAccept.value) {
-    return true
-  }
-  return Boolean(orderChatConversation.value)
-})
-const orderChatUnread = computed(() => Math.max(0, Number(orderChatConversation.value?.unread_count || 0)))
-const statusMeta = computed(() => getOrderStatusMeta(viewCancelPending.value ? 'CANCELLING' : order.value?.status))
-const viewRole = computed(() => isAssignedBooster.value || (isBooster.value && !isOwner.value) ? 'booster' : 'owner')
-const humanStatusLabel = computed(() => getHumanStatusLabel(order.value?.status, order.value?.service_type, viewRole.value))
-const humanStatusSubtitle = computed(() => {
-  // 打手视角有报名单时，副标题按 my_claim.status 描述审核流
-  if (myClaim.value && viewRole.value === 'booster' && !isOwner.value) {
-    const claim = myClaim.value
-    if (['CLAIMED', 'DELIVERED'].includes(claim.status)) {
-      if (claim.dispute_pending || order.value?.status === 'DISPUTED') return '平台正在处理争议，处理结果将显示在订单中'
-      if (myClaimCancelPending.value) return '该名额正在协商取消，可在下方查看或回应申请'
-    }
-    const map = {
-      CLAIMED: myClaim.value.delivery_rejection_reason
-        ? '交付被驳回，请查看原因并重新上传后提交'
-        : '完成后点击「提交结单」提交汇报',
-      DELIVERED: myClaim.value.approved_at
-        ? `审核已通过，${myClaim.value.settlement_due_at ? `预计 ${formatDateTime(myClaim.value.settlement_due_at)} 自动入账` : '等待自动入账'}`
-        : (myClaim.value.settlement_paused
-          ? '协商/争议处理中，到账倒计时已暂停'
-          : (formatDueCountdown(myClaim.value.settlement_due_at, now.value)
-            ? `已提交汇报，还需 ${formatDueCountdown(myClaim.value.settlement_due_at, now.value)} 自动入账钱包`
-            : '已提交汇报，等待订单发布人通过审核')),
-      SETTLED: '报酬已结算，已计入钱包余额',
-    }
-    return map[myClaim.value.status] ?? ''
-  }
-  return getHumanStatusSubtitle(order.value?.status, order.value?.service_type, viewRole.value)
-})
-const isPending = computed(() => order.value?.status === 'PENDING')
-// 发单人是否拉黑了当前查看者：服务端在本来可接的订单上下发标记，并固定
-// accept_blocked_reason 文案（不暴露发单人填写的备注）。
-const acceptBlocked = computed(() => Boolean(order.value?.accept_blocked))
-const acceptBlockedReason = computed(
-  () => order.value?.accept_blocked_reason || '你已被该发布人拉黑，无法接此单',
-)
-// 等待时间尚未由服务端按当前查看者计算（如 WS 新单卡片/详情预填快照）：
-// 此时字段缺失不能当成「无需等待」，按钮也不能提前放开。
-const acceptWindowPending = computed(() => Boolean(order.value?.accept_window_pending))
-
-// 与订单大厅保持一致：LOCKED 多人订单只要仍有空余名额即可继续接单。
-const canAcceptOrder = computed(() => {
-  const o = order.value
-  if (!o || isOwner.value || hasClaimed.value || acceptBlocked.value) return false
-  if (!['PENDING', 'LOCKED'].includes(o.status) || o.claim_status !== 'OPEN') return false
-  if (o.is_archived || Number(o.claimed_count) >= Number(o.max_claims)) return false
-  if (o.status === 'LOCKED' && Number(o.max_claims) <= 1) return false
-  if (!o.deadline) return true
-  const deadline = new Date(o.deadline)
-  return !Number.isNaN(deadline.getTime()) && deadline.getTime() > serverNow()
-})
-
-// ── 抢单倒计时：每秒刷新 now，基于 accept_available_at 求剩余等待秒数 ──
-const now = ref(serverNow())
-let claimCountdownTimer = null
-// 服务端 400「还需等待 N 秒」时前端补一个本地等待截止：进入与 accept_available_at
-// 相同的倒计时禁用态，避免用户在闸门期内反复点按钮、反复吃 400（线上失败率 71%）。
-// 闸门以服务端为准，这里只是本地节流，归零即自动恢复可点。
-const acceptGateOverrideUntil = ref(0)
-const acceptGateOverrideSeconds = computed(() => {
-  const diff = acceptGateOverrideUntil.value - now.value
-  return diff > 0 ? Math.ceil(diff / 1000) : 0
-})
-const acceptWaitMeta = computed(() => getAcceptWaitMeta(order.value, now.value))
-// 取服务端等待（accept_available_at）与本地 400 补时的较大值：任一还在等待都禁用。
-const acceptWaitSeconds = computed(
-  () => Math.max(acceptWaitMeta.value.remaining, acceptGateOverrideSeconds.value),
-)
-// 本单要求等待的总秒数（后端按当前用户所在阶梯下发，null=保证金模式关闭）
-const acceptRequiredWait = computed(() => acceptWaitMeta.value.total)
-const acceptWaitState = computed(() => {
-  if (acceptWaitSeconds.value > 0) return 'waiting'
-  if (acceptWindowPending.value) return 'pending'
-  return acceptWaitMeta.value.state
-})
-const claimButtonLabel = computed(() => {
-  if (hasClaimed.value) return '已接手订单'
-  if (claimPreflightLoading.value) return '正在确认…'
-  if (acceptWaitSeconds.value > 0) return `接手订单（${acceptWaitSeconds.value} 秒后可接）`
-  if (acceptWindowPending.value) return '等待时间加载中…'
-  return '接手订单'
-})
-const claimConfirmLabel = computed(() => {
-  if (actionLoading.value) return '接手中…'
-  if (acceptWaitSeconds.value > 0) return `接手订单（${acceptWaitSeconds.value} 秒后可接）`
-  return '接手订单'
-})
-// 统计卡只显示已填写的参数：未填服务/区服直接不渲染，节省 UI
-const detailStats = computed(() => {
-  const o = order.value || {}
-  const items = []
-  if (o.service_type) items.push({ icon: 'S', label: '服务', value: o.service_type })
-  if (o.server) items.push({ icon: 'R', label: '区服', value: o.server })
-  items.push({ icon: '$', label: '金额', value: formatOrderPrice(o), valueClass: 'text-price' })
-  // 发单人自己看：用过优惠券时写明平台补贴了多少（打手按原价结算，不展示给打手）
-  if (isOwner.value && Number(o.coupon_discount) > 0) {
-    items.push({ icon: '券', label: '优惠券', value: `平台补贴 -${formatPrice(o.coupon_discount)}`, valueClass: 'text-success' })
-  }
-  items.push({ icon: 'T', label: '发布时间', value: formatShortDate(o.created_at) })
-  return items
-})
-const isLocked = computed(() => order.value?.status === 'LOCKED')
-const isDelivered = computed(() => order.value?.status === 'DELIVERED')
-const isBoostOrder = computed(() => order.value?.service_type === '代练')
-const heroStyle = computed(() => {
-  const visual = getGameImage(order.value?.game_name)
-  // 刮层走主题变量：亮色白纱 / 暗色黑纱，语义文字在两态都可读
-  return {
-    backgroundImage: visual.hero
-      ? `linear-gradient(115deg, var(--scrim-strong) 0%, var(--scrim-mid) 60%, var(--scrim-soft) 100%), url('${visual.hero}')`
-      : 'var(--surface-3)',
-    backgroundPosition: 'center',
-    backgroundSize: 'cover',
-  }
-})
-
-const deadlineRemaining = computed(() => {
-  const d = order.value?.deadline
-  if (!d) return ''
-  const t = new Date(d)
-  if (Number.isNaN(t.getTime())) return formatDateTime(d)
-  const diff = t.getTime() - now.value
-  if (diff <= 0) return `已截止 ${formatDateTime(d)}`
-  const h = Math.floor(diff / 3600000)
-  const days = Math.floor(h / 24)
-  if (days >= 1) return `剩余 ${days}天${h % 24}小时`
-  if (h >= 1) return `剩余 ${h}小时`
-  const mins = Math.max(1, Math.floor(diff / 60000))
-  return `剩余 ${mins}分钟`
-})
-
-const isDeadlineOverdue = computed(() => {
-  const d = order.value?.deadline
-  if (!d) return false
-  const t = new Date(d)
-  return !Number.isNaN(t.getTime()) && t.getTime() <= now.value
-})
-
-const deliveryAttachments = computed(() => {
-  // 优先读自己的报名单（my_claim），老数据回退订单级字段
-  const v = myClaim.value?.delivery_attachments ?? order.value?.delivery_attachments
-  return Array.isArray(v) ? v : []
-})
-
-const deliveryNoteText = computed(() => myClaim.value?.delivery_note ?? order.value?.delivery_note ?? '')
-
-const orderAttachments = computed(() => {
-  const v = order.value?.attachments
-  return Array.isArray(v) ? v : []
-})
-
-// 我的报名单：订单序列化附带 my_claim；老数据回退到报名名单里自己的那条
-const myClaim = computed(() => {
-  if (order.value?.my_claim) return order.value.my_claim
-  if (!order.value || !currentUser.value) return null
-  const orderId = Number(order.value.id)
-  return ordersStore.claims.find((claim) =>
-    (claim?.order_id == null || Number(claim.order_id) === orderId) &&
-    Number(claim?.booster_id) === Number(currentUser.value.id)
-  ) || null
-})
-
-// 名额里已保存的交付图数量：交付弹窗"必须上传截图"门禁用它判断
-const myClaimAttachmentsCount = computed(() => {
-  const items = myClaim.value?.delivery_attachments
-  return Array.isArray(items) ? items.length : 0
-})
-
-// 我的报名单是否已提交汇报（DELIVERED/SETTLED）；无报名单时回退订单级 DELIVERED
-const isClaimDelivered = computed(() => {
-  if (myClaim.value) return ['DELIVERED', 'SETTLED'].includes(myClaim.value.status)
-  return isDelivered.value
-})
-
-// 一键复制老板ID（接单打手加好友用）
-const bossContactCopied = ref(false)
-async function copyBossContact() {
-  const text = order.value?.boss_contact
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const el = document.createElement('textarea')
-    el.value = text
-    document.body.appendChild(el)
-    el.select()
-    document.execCommand('copy')
-    document.body.removeChild(el)
-  }
-  bossContactCopied.value = true
-  window.setTimeout(() => { bossContactCopied.value = false }, 2000)
-}
-
-// 取消协商挂起中的展示状态（老板 2026-10-07：申请取消后要自动显示「申请取消中」，
-// 不能仍显示进行中）。订单级用服务端 cancel_pending 标记 + 本地已加载协商兜底
-// （发起申请后不刷新订单也要立刻变色）；名额级只看自己的名额。
-const orderCancelPending = computed(() => (
-  Boolean(order.value?.cancel_pending) || cancelRequests.value.some(isCancelRequestPending)
-))
-const myClaimCancelPending = computed(() => {
-  if (!myClaim.value) return false
-  return Boolean(myClaim.value.cancel_pending) || cancelRequests.value.some(
-    (request) => isCancelRequestPending(request) && Number(request.claim_id) === Number(myClaim.value.id)
-  )
-})
-// 发单员看订单级（任一名额在谈取消），打手看自己的名额
-const viewCancelPending = computed(() => (
-  isOwner.value ? orderCancelPending.value : myClaimCancelPending.value
-))
-
-// 打手自己的状态标签按 my_claim.status 显示
-const heroStatusClass = computed(() => {
-  if (viewCancelPending.value && ['LOCKED', 'DELIVERED'].includes(order.value?.status)) {
-    return getOrderStatusBadgeClass('CANCELLING')
-  }
-  if (myClaim.value && viewRole.value === 'booster' && !isOwner.value) {
-    return getClaimSettlementMeta(myClaim.value, now.value).tagClass
-  }
-  return getOrderStatusBadgeClass(order.value?.status)
-})
-
-const heroStatusLabel = computed(() => {
-  if (viewCancelPending.value && ['LOCKED', 'DELIVERED'].includes(order.value?.status)) {
-    return getOrderStatusLabel('CANCELLING')
-  }
-  if (myClaim.value && viewRole.value === 'booster' && !isOwner.value) {
-    return getClaimSettlementMeta(myClaim.value, now.value).label
-  }
-  return humanStatusLabel.value
-})
-
-// 已报名：当前用户是接单人（booster_id），或出现在报名名单（claims）里
-const hasClaimed = computed(() => {
-  if (!order.value || !currentUser.value) {
-    return false
-  }
-  if (myClaim.value) return myClaim.value.status !== 'CANCELLED'
-  if (isAssignedBooster.value) {
-    return true
-  }
-  const orderId = Number(order.value.id)
-  return ordersStore.claims.some((claim) => {
-    if (claim?.order_id != null && Number(claim.order_id) !== orderId) return false
-    return Number(claim?.booster_id) === Number(currentUser.value.id)
-  })
-})
-
-// 接手订单弹窗正文用的订单标题（标题缺省时回退游戏名）
-const claimSubject = computed(() => {
-  if (!order.value) return ''
-  return order.value.title || order.value.game_name || '代练订单'
-})
-
-// 可提交结束汇报：报名单进行中；老数据回退接单人 + 订单进行中
-const canDeliver = computed(() => {
-  if (isOwner.value || !['PENDING', 'LOCKED'].includes(order.value?.status)) return false
-  if (myClaim.value) return myClaim.value.status === 'CLAIMED' && !myClaim.value.dispute_pending && !myClaimCancelPending.value
-  return isAssignedBooster.value && isLocked.value
-})
-
-const reviewTargets = computed(() => {
-  if (!order.value || !currentUser.value) return []
-  if (!isOwner.value) {
-    return (myClaim.value?.status === 'SETTLED' || (!myClaim.value && order.value.status === 'COMPLETED' && isAssignedBooster.value))
-      ? [{ id: order.value.user_id, name: '老板' }] : []
-  }
-  const claims = ordersStore.claims.filter(c => Number(c.order_id) === Number(order.value.id))
-  if (claims.length) return claims.filter(c => c.status === 'SETTLED').map(c => ({ id: c.booster_id, name: claimBoosterName(c) }))
-  return order.value.status === 'COMPLETED' && order.value.booster_id ? [{ id: order.value.booster_id, name: '接单打手' }] : []
-})
-const remainingReviewTargets = computed(() => reviewTargets.value.filter(target =>
-  !reviews.value.some(r => r.reviewer_id === currentUser.value?.id && r.target_id === target.id)))
-
-
-function compactSummary() {
-  const detail = order.value?.ai_tags?.detail || {}
-  const requirements = Array.isArray(detail.requirements) ? detail.requirements.filter(Boolean) : []
-  const items = [
-    detail.role,
-    requirements[0],
-    order.value?.description_raw,
-  ].filter(Boolean)
-
-  const summary = items[0] || ''
-  return summary.length > 36 ? `${summary.slice(0, 36)}...` : summary
-}
-
-function attachmentUrl(attachment) {
-  return typeof attachment === 'string' ? attachment : attachment?.url || ''
-}
-
-function attachmentName(attachment) {
-  return typeof attachment === 'string' ? '' : attachment?.name || ''
-}
-
-function openOrderLightbox(index) {
-  orderLightboxIndex.value = index
-  orderLightboxVisible.value = true
-}
-
-function openDeliveryLightbox(index) {
-  deliveryLightboxIndex.value = index
-  deliveryLightboxVisible.value = true
-}
-
-// ── 发布人审核（人人可发单模式：交付由发单用户自己审核打款，管理员兜底）──
-// 命名避开既有「订单评价」的 reviewForm/submitReview
-const ownerClaims = computed(() => ordersStore.claims)
-const pendingReviewCount = computed(() => ownerClaims.value.filter((claim) => getClaimSettlementMeta(claim).isPendingReview).length)
-const pendingSettlementCount = computed(() => ownerClaims.value.filter((claim) => getClaimSettlementMeta(claim).isPendingSettlement).length)
-const showPayoutModal = ref(false)
-// 审核固定结账金额（老板 2026-10-12：审核时不能调节结单多少钱，只能固定
-// 结账钱）：弹窗不再收集金额/扣除/备注，只按固定净额确认。
-const payoutForm = ref({ claimId: null })
-const payoutSubmitting = ref(false)
-const showRejectionModal = ref(false)
-const rejectionForm = ref({ claimId: null, reason: '' })
-const rejectionSubmitting = ref(false)
-const rejectionError = ref('')
-
-function claimBoosterName(claim) {
-  return claim?.booster_nickname || (claim?.booster_id != null ? `用户 #${claim.booster_id}` : '打手')
-}
-
-// ── 接单名单快捷拉黑（发单人/管理员）──
-// 复用 blacklist store 与 BlacklistConfirmModal，与「我的派单」列表的快捷拉黑
-// 保持同一套二次确认文案与提交逻辑。
-const showBlacklistConfirm = ref(false)
-const blacklistTarget = ref(null)
-
-// 订单概要「打手」卡片上的快捷拉黑：只给发单人（不是管理员代操作），
-// 目标固定为该单的 booster；多名额的其余打手仍走下方接单名单逐条操作。
-const canBlacklistOrderBooster = computed(() => (
-  isOwner.value
-  && order.value?.booster_id != null
-  && Number(order.value.booster_id) !== Number(currentUser.value?.id)
-))
-
-function openBlacklistConfirm(claim) {
-  if (!claim?.booster_id || blacklistStore.isBlocked(claim.booster_id)) return
-  blacklistTarget.value = {
-    userId: Number(claim.booster_id),
-    username: claimBoosterName(claim),
-  }
-  showBlacklistConfirm.value = true
-}
-
-function openBlacklistConfirmForOrderBooster() {
-  const booster = order.value?.booster
-  if (!booster || order.value?.booster_id == null) return
-  openBlacklistConfirm({
-    booster_id: order.value.booster_id,
-    booster_nickname: booster.username,
-  })
-}
-
-function onBlacklistBlocked(userId) {
-  successMessage.value = `已拉黑该打手（用户 #${userId}）；对方仍能看到订单，但不能接单。`
-}
-
-// 服务费拆分：后端按有效费率回显（分位四舍五入，与结算同口径）；费率 0 时不展示
-// 到账时效是否为「没填 → 默认 3 天」：是则在数值后标注「默认」，让用户分得清
-// 「我自己填了 3 天」和「我没填、系统按 3 天算」。
-function payoutDelayIsDefault(o) {
-  return payoutDelayInfo(o).isDefault
-}
-
-const myCommission = ref(null)
-watch(isBooster, async (enabled) => {
-  if (enabled) myCommission.value = await api.get('/me/commission').then((r) => r.data).catch(() => null)
-  else myCommission.value = null
-}, { immediate: true })
-
-const serviceFeeView = computed(() => {
-  if (viewRole.value === 'booster') {
-    const claim = myClaim.value
-    const settled = claim?.status === 'SETTLED' ||
-      (!claim && order.value?.status === 'COMPLETED' && isAssignedBooster.value)
-    if (settled || claim?.approved_at || claim?.approved_payout_amount != null) {
-      return {
-        label: settled ? '结算金额' : '审核确定金额',
-        net: claim?.approved_payout_amount,
-        hint: settled ? '查看钱包流水' : '待核对',
-        settled,
-      }
-    }
-    if (claim?.status === 'CANCELLED' || order.value?.status === 'CANCELLED') return null
-    const estimate = boosterFeeBreakdown(order.value, myCommission.value)
-    const label = Number(order.value?.max_claims) > 1 ? '每人预计到手' : '预计到手'
-    if (!estimate) return { label, hint: '服务费待确认' }
-    return {
-      ...estimate, label,
-      free: estimate.ratePercent === 0,
-      rate: formatFeeRate(estimate.ratePercent),
-    }
-  }
-  const fee = Number(order.value?.service_fee_amount ?? 0)
-  if (!(fee > 0)) return null
-  return {
-    label: '预计到手',
-    rate: formatFeeRate(order.value?.service_fee_rate),
-    fee,
-    net: Number(order.value?.net_amount ?? 0),
-  }
-})
-
-async function openPayoutModal(claim) {
-  const orderId = order.value.id
-  payoutForm.value = { claimId: claim.id, loading: true }
-  showPayoutModal.value = true
-  try {
-    const { data } = await api.get(`/orders/${orderId}/claims/${claim.id}/review-preview`)
-    if (order.value?.id === orderId && payoutForm.value.claimId === claim.id) {
-      payoutForm.value = { claimId: claim.id, net: data.net_amount, fee: data.fee_amount, delayedHours: data.delay_hours }
-    }
-  } catch (err) {
-    if (order.value?.id === orderId && payoutForm.value.claimId === claim.id) {
-      payoutForm.value = { claimId: claim.id, error: err.message || '结算预览加载失败，请重新打开。' }
-    }
-  }
-}
-
-async function submitPayout() {
-  if (payoutSubmitting.value || payoutForm.value.net == null || payoutForm.value.claimId == null) {
-    return
-  }
-  payoutSubmitting.value = true
-  errorMessage.value = ''
-  // 固定结账：不带 amount/deduction/note，服务端按「订单报酬-服务费」的
-  // 固定净额结算（非管理员审核服务端同样忽略这些字段，双保险）。
-  const payload = { action: 'approve' }
-  try {
-    const result = await ordersStore.reviewClaim(order.value.id, payoutForm.value.claimId, payload)
-    if (result.success) {
-      showPayoutModal.value = false
-      const approvedClaim = result.data
-      if (approvedClaim?.status === 'DELIVERED' && approvedClaim.approved_at) {
-        successMessage.value = approvedClaim.settlement_due_at
-          ? `已审核通过，预计 ${formatDateTime(approvedClaim.settlement_due_at)} 自动结算`
-          : '已审核通过，报酬将自动结算'
-      } else {
-        successMessage.value = '已审核通过，报酬已结算并计入对方钱包'
-      }
-      await Promise.all([ordersStore.fetchOrder(order.value.id), ordersStore.fetchClaims(order.value.id)])
-    } else {
-      errorMessage.value = result.error || '审核失败，请稍后重试'
-    }
-  } finally {
-    // 必须复位：没有 finally 时，任何 await 链上的异常/挂起都会把按钮
-    // 永久钉在"提交中..."（叠加防重入 guard，只能刷新页面）。
-    payoutSubmitting.value = false
-  }
-}
-
-function openRejectionModal(claim) {
-  rejectionForm.value = { claimId: claim.id, reason: '' }
-  rejectionError.value = ''
-  showRejectionModal.value = true
-}
-
-async function submitRejection() {
-  if (rejectionSubmitting.value || rejectionForm.value.claimId == null) return
-  const reason = rejectionForm.value.reason.trim()
-  if (reason.length < 3) {
-    rejectionError.value = '请填写至少 3 个字符的驳回原因'
-    return
-  }
-  rejectionSubmitting.value = true
-  rejectionError.value = ''
-  try {
-    const result = await ordersStore.reviewClaim(
-      order.value.id,
-      rejectionForm.value.claimId,
-      { action: 'reject', reason },
-    )
-    if (result.success) {
-      showRejectionModal.value = false
-      successMessage.value = '已驳回交付，打手可按原因重新上传并提交'
-      await Promise.all([ordersStore.fetchOrder(order.value.id), ordersStore.fetchClaims(order.value.id)])
-    } else {
-      rejectionError.value = result.error || '驳回失败，请稍后重试'
-    }
-  } finally {
-    rejectionSubmitting.value = false
-  }
-}
-
-// 报名名单：发布人/管理员侧用于审核面板（人人可发单模式自审）。
-// 打手侧不请求：后端只允许发布人/管理员读名单，打手会稳定 403，
-// 而打手的按钮态靠订单响应里的 my_claim / booster_id 就够。
-async function loadClaims(orderId = order.value?.id, loadSeq = detailLoadSeq) {
-  if (!orderId || !currentUser.value || (!isOwner.value && !isAdmin.value)) {
-    return { success: true, skipped: true }
-  }
-  const result = await ordersStore.fetchClaims(orderId)
-  if (loadSeq !== detailLoadSeq || String(props.id) !== String(orderId)) {
-    return { ...result, stale: true }
-  }
-  return result
-}
-
-async function openClaimModal() {
-  if (hasClaimed.value || actionLoading.value || claimPreflightLoading.value || acceptWaitSeconds.value > 0) {
-    return
-  }
-  // 被发单人拉黑、或等待时间尚未由服务端计算时，不进入接单流程；
-  // 服务端接单接口的 403/400 仍是最终兜底。
-  if (acceptBlocked.value || acceptWindowPending.value) {
-    return
-  }
-  errorMessage.value = ''
-  successMessage.value = ''
-  // 上一次弹窗残留的验证码一律作废（一次性、可能已被消费）
-  clearClaimCaptcha()
-
-  // 接单前拉一次最新快照：详情页停留期间别人可能刚抢走（后端有行锁会确定性
-  // 拒绝，但先校验能立刻告知"手慢了"，不必等一个注定失败的往返）。
-  // silent 不切全局 loading，避免又把整页打回骨架屏；在飞锁 + 按钮禁用
-  // 保证用户拿到的反馈是确定性的，而不是并发预检互相作废后的假失败。
-  claimPreflightLoading.value = true
-  let fresh = { success: false }
-  try {
-    fresh = await ordersStore.fetchOrder(order.value.id, { silent: true })
-  } catch (err) {
-    fresh = { success: false, error: err?.message }
-  } finally {
-    claimPreflightLoading.value = false
-  }
-  // stale 只代表本次响应被更新的请求取代（并发刷新/连点），store 里已是最新
-  // 快照，继续按最新数据判断即可——绝不能把它当成"被抢走"。
-  if (!fresh.success && !fresh.stale) {
-    showClaimModal.value = false
-    if (fresh.status === 403 || fresh.status === 404) {
-      // 单人单被抢走后非参与者就看不到订单了，这时刷新会 403/404；
-      // 别把"无权访问此订单"裸丢给用户，说清是被抢走或已下架。
-      errorMessage.value = '该单刚刚被其他打手接走或已下架，请返回大厅看其他订单'
-      claimFailShouldReload = true
-    } else {
-      // 超时/断连/服务端异常不等于被抢走：照实说，别让用户以为单没了。
-      errorMessage.value = fresh.error || '网络异常，请稍后重试'
-    }
-    showClaimFailModal.value = true
-    return
-  }
-  // 预检拿到最新快照后重新判断：拉黑可能发生在页面打开之后；等待时间也可能
-  // 刚从 pending 补算出来且仍在等待。两种情况都不打开验证码弹窗，改为操作卡提示。
-  if (acceptBlocked.value) {
-    showClaimModal.value = false
-    errorMessage.value = acceptBlockedReason.value
-    showClaimFailModal.value = true
-    return
-  }
-  if (acceptWindowPending.value || acceptWaitSeconds.value > 0) {
-    showClaimModal.value = false
-    errorMessage.value = acceptWaitSeconds.value > 0
-      ? `接单还需等待 ${acceptWaitSeconds.value} 秒，倒计时结束后再试`
-      : '正在获取接单等待时间，请稍候…'
-    return
-  }
-  if (!canAcceptOrder.value) {
-    showClaimModal.value = false
-    errorMessage.value = '手慢了，该单刚被其他打手接走或已停止接单，请看其他订单'
-    showClaimFailModal.value = true
-    return
-  }
-  showClaimModal.value = true
-  // 预检拿到的最新快照决定本单是否需要接单验证码；拉取失败时弹窗内
-  // 展示「点击重试」，确认按钮保持禁用，不会带着空验证码提交。
-  if (claimCaptchaRequired.value) {
-    refreshAcceptCaptcha()
-  }
-}
-
-// 关闭"接手失败"强提醒：若失败原因是订单已不可见，顺手重载页面进入"已接走"态，
-// 让陈旧的接手按钮彻底消失。
-function closeClaimFailModal() {
-  showClaimFailModal.value = false
-  if (claimFailShouldReload) {
-    claimFailShouldReload = false
-    loadDetail(props.id).catch(() => {})
-  }
-}
-
-function closeClaimModal() {
-  if (actionLoading.value) {
-    return
-  }
-  showClaimModal.value = false
-}
-
-// 服务端等待闸门 400 的文案形如「还需等待 5 秒」：解析出剩余秒数，用于本地补一个
-// 等待截止（与 accept_available_at 等价的禁用态）。解析不到返回 0。
-function parseAcceptWaitSeconds(message) {
-  const match = /还需等待\s*(\d+)\s*秒/.exec(String(message || ''))
-  if (!match) return 0
-  const seconds = Number(match[1])
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : 0
-}
-
-// 满员/已被抢/已归档：订单已失效，刷新一次详情即可，重试无意义。
-function isUnavailableAcceptError(message) {
-  return /满员|已被抢|已归档|已下架/.test(String(message || ''))
-}
-
-// 每日接单量达限的结构化错误（后端 detail dict）。非该类错误返回 null。
-function parseDailyLimitInfo(detail) {
-  if (!detail || typeof detail !== 'object') return null
-  if (detail.code !== 'daily_accept_limit') return null
-  return {
-    benefit: String(detail.benefit || '当前档位'),
-    level: Number(detail.level) || 0,
-    current: Number(detail.current) || 0,
-    limit: Number(detail.limit) || 0,
-  }
-}
-
-function closeDailyLimitModal() {
-  showDailyLimitModal.value = false
-}
-
-async function handleConfirmClaim() {
-  if (actionLoading.value) return
-  // 按钮在缺验证码时是禁用态，这里再兜一层，避免键盘回车/程序化触发提交
-  if (!claimCaptchaReady.value) {
-    errorMessage.value = '请先输入验证码'
-    return
-  }
-  actionLoading.value = true
-  errorMessage.value = ''
-  successMessage.value = ''
-  let acceptSucceeded = false
-  try {
-    const orderId = order.value.id
-    // 接单验证码开启时按后端契约带上 body；关闭时保持旧的无 body 请求
-    const acceptPayload = claimCaptchaRequired.value
-      ? { captcha_id: claimCaptchaId.value, captcha_code: claimCaptchaCode.value.trim() }
-      : undefined
-    const result = await measureOrderFlowStage(
-      'order_accept',
-      'accept_api',
-      () => ordersStore.acceptOrder(orderId, acceptPayload),
-    )
-    if (result.success) {
-      acceptSucceeded = true
-      showClaimModal.value = false
-      clearClaimCaptcha()
-      successMessage.value = '已接手订单，开始进行吧'
-      // 必须再取详情补齐当前用户的 my_claim 等个性化字段，但不能切整页骨架屏。
-      const detailRefresh = await measureOrderFlowStage(
-        'order_accept',
-        'accept_detail_refresh',
-        () => ordersStore.fetchOrder(orderId, { silent: true }),
-      )
-      if (!detailRefresh.success) {
-        successMessage.value = '已接手订单，但订单信息刷新失败；请稍后重试或手动刷新'
-      } else {
-        await loadClaims()
-      }
-    } else {
-      // 失败（含 409 重复确认）：保留页面顶部错误提示，同时中央强提醒。
-      showClaimModal.value = false
-      claimCaptchaCode.value = ''
-      claimCaptchaId.value = ''
-      errorMessage.value = result.error || '接单失败，请稍后重试'
-      const dailyLimit = parseDailyLimitInfo(result.detail)
-      if (dailyLimit) {
-        // 每日接单量达限：用权益信息弹窗替代通用失败弹窗；订单状态未变，
-        // 刷新拿到的还是同一结果，故不重试不刷新。
-        dailyLimitInfo.value = dailyLimit
-        showDailyLimitModal.value = true
-        return
-      }
-      showClaimFailModal.value = true
-      const waitSeconds = parseAcceptWaitSeconds(result.error)
-      if (waitSeconds > 0) {
-        // 服务端 400「还需等待 N 秒」：进入本地倒计时禁用态并提示，不自动重试
-        //（闸门以服务端为准，重试只会继续吃 400）。
-        acceptGateOverrideUntil.value = serverNow() + waitSeconds * 1000
-      } else if (isUnavailableAcceptError(result.error)) {
-        // 满员/已被抢/已归档：订单状态已变，只刷新一次详情，不重试。
-        await ordersStore.fetchOrder(orderId, { silent: true })
-      } else {
-        // 其他失败：刷新详情与名单，避免页面仍显示陈旧的 0/1 与可点的「接手订单」，
-        // 用户再点必然再拿同一个错误。
-        await Promise.all([
-          ordersStore.fetchOrder(orderId, { silent: true }),
-          loadClaims(),
-        ])
-      }
-    }
-  } catch {
-    if (acceptSucceeded) {
-      successMessage.value = '已接手订单，但订单信息刷新失败；请稍后重试或手动刷新'
-      return
-    }
-    showClaimModal.value = false
-    if (claimCaptchaRequired.value) {
-      claimCaptchaCode.value = ''
-      refreshAcceptCaptcha()
-    }
-    errorMessage.value = '接单失败，请稍后重试'
-    showClaimFailModal.value = true
-  } finally {
-    actionLoading.value = false
-  }
-}
-
-function openDeliverModal() {
-  errorMessage.value = ''
-  successMessage.value = ''
-  showDeliverModal.value = true
-}
-
-function onDeliverSuccess() {
-  successMessage.value = '汇报已提交，等待订单发布人审核'
-  // 刷新报名名单（不切换全局 loading，避免骨架屏闪断）；my_claim 随订单数据更新
-  loadClaims()
-}
-
-async function handleDeleteDeliveryAttachment(index) {
-  if (deletingDeliveryAttachmentIndex.value != null || !Number.isInteger(Number(index))) return
-  const attachmentIndex = Number(index)
-  if (attachmentIndex < 0 || attachmentIndex >= deliveryAttachments.value.length) return
-
-  deletingDeliveryAttachmentIndex.value = attachmentIndex
-  errorMessage.value = ''
-  successMessage.value = ''
-  try {
-    const result = await ordersStore.deleteDeliverAttachment(order.value.id, attachmentIndex)
-    if (result.success) {
-      successMessage.value = '交付附件已删除'
-    } else {
-      errorMessage.value = result.error || '删除交付附件失败，请稍后重试'
-    }
-  } finally {
-    deletingDeliveryAttachmentIndex.value = null
-  }
-}
-
-async function handleConfirm() {
-  actionLoading.value = true
-  errorMessage.value = ''
-  successMessage.value = ''
-  const result = await ordersStore.confirmOrder(order.value.id)
-  if (result.success) {
-    successMessage.value = '已确认完成！'
-    confirmSuccess.value = true
-    window.setTimeout(() => { confirmSuccess.value = false }, 1500)
-    await fetchReviews()
-  } else {
-    errorMessage.value = result.error
-  }
-  actionLoading.value = false
-}
-
-const disputeClaims = computed(() => {
-  const claims = isOwner.value ? activeClaims.value : [myClaim.value]
-  return claims.filter(c => c && ['CLAIMED', 'DELIVERED'].includes(c.status) && !c.dispute_pending && !c.cancel_pending)
-})
-
-async function handleDispute() {
-  disputeForm.value = { claim_id: disputeClaims.value[0]?.id, reason: '' }
-  showDisputeModal.value = true
-}
-
-async function submitDispute() {
-  if (actionLoading.value) {
-    return
-  }
-  actionLoading.value = true
-  errorMessage.value = ''
-  successMessage.value = ''
-  const result = await ordersStore.disputeOrder(order.value.id, disputeForm.value.reason, disputeForm.value.claim_id)
-  if (result.success) {
-    showDisputeModal.value = false
-    await ordersStore.fetchOrder(order.value.id)
-    if (isOwner.value) await ordersStore.fetchClaims(order.value.id)
-    successMessage.value = '已申请平台介入，平台会尽快处理'
-  } else {
-    errorMessage.value = result.error
-  }
-  actionLoading.value = false
-}
-
-// ── 取消协商（双方直接同意/拒绝，无管理员）──────────────────────────
-// 契约：POST/GET /orders/{id}/cancel-requests、POST .../{request_id}/decision
-// 发单员从活跃名额里选一个名额发起；打手只能为自己的名额发起。
-// 同意后只取消该名额并按约定金额划转；拒绝后订单/名额状态不变，可重提。
-const activeClaims = computed(() => {
-  const claims = Array.isArray(ordersStore.claims) ? ordersStore.claims : []
-  return claims.filter((claim) => !claim.dispute_pending && ['CLAIMED', 'DELIVERED'].includes(claim?.status))
-})
-
-// 打手自己的进行中名额（打手端发起入口固定用它）
-const myNegotiableClaim = computed(() => {
-  const claim = myClaim.value
-  return claim && !claim.dispute_pending && ['CLAIMED', 'DELIVERED'].includes(claim.status) ? claim : null
-})
-
-const cancelRequests = computed(() => (
-  Array.isArray(ordersStore.cancelRequests) ? ordersStore.cancelRequests : []
-))
-
-const isCancelRequestPending = (request) => String(request?.status || '').toUpperCase() === 'PENDING'
-
-const isCancelRequestRejected = (request) => String(request?.status || '').toUpperCase() === 'REJECTED'
-
-// 被拒绝后的结果文案：发起方看到"对方拒绝了…"，收件方看到"你已拒绝…"
-const cancelRequestRejectedOutcome = (request) => {
-  const role = cancelRequestRole(request)
-  if (role === 'requester') return '对方拒绝了取消申请'
-  if (role === 'recipient') return '你已拒绝该申请'
-  return '该申请已被拒绝'
-}
-
-// 我方在某条协商里的角色：requester=发起方 / recipient=收件方 / ''=与本人无关
-function cancelRequestRole(request) {
-  if (!request || !currentUser.value) return ''
-  const userId = Number(currentUser.value.id)
-  if (Number(request.requester_id) === userId) return 'requester'
-  if (Number(request.recipient_id) === userId) return 'recipient'
-  return ''
-}
-
-// 与本人相关的待处理协商（自己发起的或等自己处理的）
-const myPendingCancelRequest = computed(() => (
-  cancelRequests.value.find(
-    (request) => isCancelRequestPending(request) && cancelRequestRole(request) !== ''
-  ) || null
-))
-
-// 名额粒度防重：没有任何待处理协商的活跃名额。一个名额在谈时，
-// 多打手订单的其他名额仍可继续发起、其他打手继续接单。
-const requestableClaims = computed(() => {
-  const pendingClaimIds = new Set(
-    cancelRequests.value
-      .filter((request) => isCancelRequestPending(request))
-      .map((request) => Number(request.claim_id))
-  )
-  return activeClaims.value.filter((claim) => !pendingClaimIds.has(Number(claim.id)))
-})
-
-// 打手自己的可协商名额：自己的名额没有待处理协商时才能发起
-const myRequestableClaim = computed(() => {
-  const claim = myNegotiableClaim.value
-  if (!claim || claim.cancel_pending) return null
-  const hasPending = cancelRequests.value.some(
-    (request) => isCancelRequestPending(request) && Number(request.claim_id) === Number(claim.id)
-  )
-  return hasPending ? null : claim
-})
-
-// 本人能否发起：进行中/待确认 + 有可协商名额（按名额防重，不是整单一刀切）
-const canInitiateCancelRequest = computed(() => {
-  if (!order.value) return false
-  if (!['LOCKED', 'DELIVERED'].includes(order.value.status)) return false
-  if (isOwner.value) return requestableClaims.value.length > 0
-  return Boolean(myRequestableClaim.value)
-})
-
-// 取消协商区只对订单参与方展示（发单员 / 有自己的名额的打手）
-const canSeeCancelNegotiation = computed(() => (
-  Boolean(order.value) && (isOwner.value || Boolean(myClaim.value))
-))
-
-const CANCEL_REQUEST_STATUS_META = {
-  PENDING: { label: '待处理', tagClass: 'tag !bg-warning-soft !text-warning' },
-  APPROVED: { label: '已同意', tagClass: 'tag !bg-success-soft !text-success' },
-  REJECTED: { label: '已拒绝', tagClass: 'tag !bg-danger-soft !text-danger' },
-  // 管理员另行取消订单时，旧的待处理协商会被关掉
-  CANCELLED: { label: '已关闭', tagClass: 'tag !bg-surface-3 !text-ink-2' },
-}
-
-function cancelRequestStatusMeta(request) {
-  const key = String(request?.status || '').toUpperCase()
-  return CANCEL_REQUEST_STATUS_META[key] || {
-    label: request?.status || '未知',
-    tagClass: 'tag !bg-surface-3 !text-ink-2',
-  }
-}
-
-function cancelRequestRoleLabel(request) {
-  const role = String(request?.requester_role || '').toUpperCase()
-  if (role.includes('PUBLISHER') || role === 'OWNER') return '发单员'
-  if (role.includes('BOOSTER') || role === 'CLAIMANT') return '打手'
-  return request?.requester_role || '发起方'
-}
-
-// 发起方是发单员 → 金额是「从该打手处扣除」；发起方是打手 → 是打手自愿赔偿
-// （扣除顺序统一为 冻结赔付 → 可用余额 → 保证金，无押金打手也可参与）
-const isPublisherCancelRequest = (request) => cancelRequestRoleLabel(request) === '发单员'
-
-// 名额维度的协商状态：该 claim 最新一条（有待处理则优先展示待处理），
-// 用于报名名单行上标注，发单员一眼看到哪个名额正在谈取消。
-function cancelRequestForClaim(claimId) {
-  const rows = cancelRequests.value.filter((request) => Number(request?.claim_id) === Number(claimId))
-  if (!rows.length) return null
-  return rows.find((request) => isCancelRequestPending(request))
-    || rows.reduce((latest, request) => (
-      String(request?.created_at || '') > String(latest?.created_at || '') ? request : latest
-    ))
-}
-
-// 报名名单行的主状态徽标：该名额有取消协商挂起时显「申请取消中」
-function claimRowStatusMeta(claim) {
-  const request = cancelRequestForClaim(claim.id)
-  if (
-    request
-    && isCancelRequestPending(request)
-    && ['CLAIMED', 'DELIVERED'].includes(claim?.status)
-  ) {
-    return CANCEL_PENDING_CLAIM_META
-  }
-  return getClaimSettlementMeta(claim, now.value)
-}
-
-// 表单作用的名额：发单员取选中项，打手固定为自己的名额
-const cancelRequestClaim = computed(() => {
-  if (isOwner.value) {
-    const selectedId = Number(cancelRequestForm.value.claim_id)
-    return requestableClaims.value.find((claim) => Number(claim.id) === selectedId) || null
-  }
-  return myNegotiableClaim.value
-})
-
-// 金额上限：报名名单带了该打手可扣款项（冻结赔付+可用余额+保证金）时才设 max，
-// 其余情况交给后端校验。无押金打手也能靠冻结赔付/可用余额参与赔偿。
-const cancelRequestMaxAmount = computed(() => {
-  const available = Number(cancelRequestClaim.value?.booster_compensation_available)
-  if (Number.isFinite(available) && available > 0) return available
-  const deposit = Number(cancelRequestClaim.value?.booster_deposit_balance)
-  return Number.isFinite(deposit) && deposit > 0 ? deposit : null
-})
-
-function openCancelRequestModal() {
-  if (actionLoading.value) return
-  errorMessage.value = ''
-  successMessage.value = ''
-  cancelRequestError.value = ''
-  cancelRequestForm.value = {
-    claim_id: isOwner.value
-      ? (requestableClaims.value[0]?.id ?? null)
-      : (myRequestableClaim.value?.id ?? myNegotiableClaim.value?.id ?? null),
-    reason: '',
-    compensation_amount: '0',
-  }
-  cancelRequestModalOpen.value = true
-}
-
-async function submitCancelRequest() {
-  if (cancelRequestSubmitting.value) return
-  const reason = cancelRequestForm.value.reason.trim()
-  if (reason.length < 3) {
-    cancelRequestError.value = '取消原因至少 3 个字'
-    return
-  }
-  const claimId = Number(cancelRequestForm.value.claim_id)
-  if (!Number.isInteger(claimId) || claimId <= 0) {
-    cancelRequestError.value = '请选择要取消的接单名额'
-    return
-  }
-  cancelRequestSubmitting.value = true
-  cancelRequestError.value = ''
-  errorMessage.value = ''
-  successMessage.value = ''
-  const result = await ordersStore.createCancelRequest(order.value.id, {
-    claim_id: claimId,
-    reason,
-    compensation_amount: Number(cancelRequestForm.value.compensation_amount) || 0,
-  })
-  if (result.success) {
-    cancelRequestModalOpen.value = false
-    successMessage.value = '取消协商已发起，等待对方处理'
-    await loadCancelRequests()
-  } else {
-    // 保证金不足 / 名额状态不允许等：就地改金额或换名额重试
-    cancelRequestError.value = result.error || '发起失败，请稍后重试'
-  }
-  cancelRequestSubmitting.value = false
-}
-
-function startRejectCancelRequest(request) {
-  rejectDraft.value = { requestId: request.id, reason: '' }
-  decisionError.value = ''
-}
-
-function cancelRejectDraft() {
-  rejectDraft.value = { requestId: null, reason: '' }
-}
-
-async function decideCancelRequest(request, action) {
-  if (decisionSubmittingId.value) return
-  decisionSubmittingId.value = request.id
-  decisionError.value = ''
-  errorMessage.value = ''
-  successMessage.value = ''
-  try {
-    const payload = { action }
-    const note = rejectDraft.value.requestId === request.id ? rejectDraft.value.reason.trim() : ''
-    if (action === 'reject' && note) {
-      payload.decision_reason = note
-    }
-    const result = await ordersStore.decideCancelRequest(order.value.id, request.id, payload)
-    if (result.success) {
-      rejectDraft.value = { requestId: null, reason: '' }
-      if (action === 'approve') {
-        successMessage.value = '已同意取消，该名额已结束并完成划转'
-        // 名额取消会改变订单状态与报名名单：一起刷新。
-        // fetchOrder 必须 silent：非静默会把全局 loading 置真，叠加后端广播
-        // order_state_changed 触发的静默刷新后请求序号 +1，非静默请求回来时
-        // 序号不匹配、loading 永不复位，整页卡死在骨架屏（白屏）。
-        await Promise.all([
-          ordersStore.fetchOrder(order.value.id, { silent: true }),
-          loadClaims(),
-          loadCancelRequests(),
-        ])
-      } else {
-        successMessage.value = '已拒绝，订单与名额保持不变'
-        await loadCancelRequests()
-      }
-    } else {
-      decisionError.value = result.error || '操作失败，请稍后重试'
-    }
-  } catch (err) {
-    // 兜底：刷新链上任何异常都不能把按钮永久钉在「处理中…」，
-    // 且必须给用户可见的原因（decisionError 就地展示在协商记录里）。
-    decisionError.value = err?.message || '操作失败，请稍后重试'
-  } finally {
-    decisionSubmittingId.value = null
-  }
-}
-
-// 取消协商记录：仅订单参与方（发单员 / 已接单打手）会拉，其他人不打扰后端
-async function loadCancelRequests(orderId = order.value?.id, loadSeq = detailLoadSeq) {
-  if (!orderId || !currentUser.value || (!isOwner.value && !myClaim.value)) {
-    return { success: true, skipped: true }
-  }
-  const result = await ordersStore.fetchCancelRequests(orderId)
-  if (loadSeq !== detailLoadSeq || String(props.id) !== String(orderId)) {
-    return { ...result, stale: true }
-  }
-  return result
-}
-
-// 重建 / 续单：带原单 ID 与模式进创建页预填（见 OrderCreate.vue）
-function rebuildOrder(orderId) {
-  router.push({ path: '/orders/create', query: { recycle: String(orderId), mode: 'rebuild' } })
-}
-
-function repeatOrder(orderId) {
-  router.push({ path: '/orders/create', query: { recycle: String(orderId), mode: 'repeat' } })
-}
-
-async function handleCancel() {
-  if (!window.confirm('确定取消这条订单吗？')) {
-    return
-  }
-  actionLoading.value = true
-  errorMessage.value = ''
-  successMessage.value = ''
-  const result = await ordersStore.cancelOrder(order.value.id)
-  if (result.success) {
-    successMessage.value = '已取消'
-  } else {
-    errorMessage.value = result.error
-  }
-  actionLoading.value = false
-}
-
-// 建联失败文案：优先使用后端可读 detail（409 已包含可操作提示），
-// 没有 detail 时按状态码给出下一步动作，避免只显示“请求失败”。
-function resolveChatFailureText(result) {
-  if (result?.error) {
-    return result.error
-  }
-  if (result?.status === 409) {
-    return '该订单已有其他对话，请到消息中心查看你参与的会话，或联系客服协助处理'
-  }
-  if (result?.code === 'chat_rate_limited' || result?.status === 429) {
-    return '操作过于频繁，请稍后再试'
-  }
-  if (result?.status === 403) {
-    return '当前无法联系对方，请到消息中心查看已有会话或联系客服协助'
-  }
-  return '打开会话失败，请稍后重试'
-}
-
-async function handleStartConversation(boosterId) {
-  const target = typeof boosterId === 'number' ? boosterId : chatTargetUserId.value
-  // 重入 guard：请求在飞时忽略连点，避免重复创建会话
-  if (!target || chatLoading.value) {
-    return
-  }
-
-  chatLoading.value = true
-  errorMessage.value = ''
-  chatError.value = ''
-  successMessage.value = ''
-  const requestedOrderId = order.value?.id
-  const requestedTargetId = target
-  try {
-    const result = await chatStore.startConversation(requestedTargetId, requestedOrderId)
-    if (result.success && result.data) {
-      // 订单可能已在请求期间切换：不要把旧订单会话的浮窗开到新订单上。
-      if (Number(order.value?.id) !== Number(requestedOrderId)) {
-        return
-      }
-      // 订单会话改为在当前页打开悬浮窗，保留订单上下文；需要全屏时点浮窗
-      // 头部的“展开”按钮进入消息中心。
-      chatFloatingConversationId.value = result.data.id
-      chatFloatingOpen.value = true
-    } else if (result.success) {
-      // stale：会话其实已在服务端创建成功，只是本地会话上下文已切换
-      successMessage.value = '会话已创建，请到消息中心查看'
-    } else {
-      const failureText = resolveChatFailureText(result)
-      errorMessage.value = failureText
-      chatError.value = failureText
-    }
-  } catch (err) {
-    const failureText = resolveChatFailureText({
-      error: err?.message,
-      status: err?.status,
-      code: err?.code,
-    })
-    errorMessage.value = failureText
-    chatError.value = failureText
-  } finally {
-    // 任何路径都要复位，否则按钮永久停在"打开中..."
-    chatLoading.value = false
-  }
-}
-
-// 悬浮聊天窗关闭：卸载 ChatPanel 会清空 activeConversationId，之后的新消息
-// 会重新进入未读；不把浮窗改成 v-show 隐藏，避免“看起来关了但其实仍在读”。
-function closeChatFloating() {
-  chatFloatingOpen.value = false
-}
-
-// 展开到完整的消息中心详情页；关闭浮窗后再跳，避免两个 ChatPanel 同时挂载。
-function expandChatFloating() {
-  const conversationId = chatFloatingConversationId.value
-  chatFloatingOpen.value = false
-  if (conversationId != null) {
-    router.push({ name: 'chat-detail', params: { id: conversationId } })
-  }
-}
-
-// 联系管理员：原 /support AI 客服页已下线，改为直达管理员会话；
-// presetMessage 供售后兜底预填案情。loading/错误处理结构照抄 handleStartConversation。
-async function handleContactAdmin(options = {}) {
-  // 重入 guard：请求在飞时忽略连点，避免重复创建会话
-  if (chatLoading.value) {
-    return
-  }
-
-  chatLoading.value = true
-  errorMessage.value = ''
-  chatError.value = ''
-  successMessage.value = ''
-  try {
-    const result = await chatStore.startAdminConversation({
-      presetMessage: options.presetMessage || '',
-    })
-    if (result.success && result.data) {
-      router.push({ name: 'chat-detail', params: { id: result.data.id } })
-    } else if (result.success) {
-      // stale：会话其实已在服务端创建成功，只是本地会话上下文已切换
-      successMessage.value = '会话已创建，请到消息中心查看'
-    } else {
-      const failureText = resolveChatFailureText(result)
-      errorMessage.value = failureText
-      chatError.value = failureText
-    }
-  } catch (err) {
-    const failureText = resolveChatFailureText({
-      error: err?.message,
-      status: err?.status,
-      code: err?.code,
-    })
-    errorMessage.value = failureText
-    chatError.value = failureText
-  } finally {
-    // 任何路径都要复位，否则按钮永久停在"打开中..."
-    chatLoading.value = false
-  }
-}
-
-// 售后兜底：打手视角且本单有进行中售后时，展示「售后处理中」入口，
-// 打开弹窗查看案情并处理（同意退款 / 联系平台协助，弹窗内自行拉取售后数据）。
-const showAfterSaleAssist = computed(() => (
-  isBooster.value && !isOwner.value && order.value?.after_sale_pending === true
-))
-// 售后处理中弹窗（打手侧）
-const showAfterSaleModal = ref(false)
-
-// 同意退款成功：静默刷新订单详情（after_sale_pending 等标记由接口重算）。
-// fetchOrder 必须 silent：非静默会把全局 loading 置真，叠加后端广播
-// order_state_changed 触发的静默刷新后请求序号 +1，非静默请求回来时
-// 序号不匹配、loading 永不复位，整页卡死在骨架屏（白屏）。
-function onAfterSaleAccepted({ nonMonetary }) {
-  const orderId = order.value?.id
-  if (orderId != null) {
-    ordersStore.fetchOrder(orderId, { silent: true }).catch(() => {})
-  }
-  successMessage.value = nonMonetary ? '服务诉求已处理，售后结案' : '已同意退款，款项已划给老板，售后结案'
-}
-
-// ── 老板侧售后入口（原「我的派单」列表卡片迁入，2026-10-18）──────────────
-// 一单一裁：已有 APPROVED 售后的订单不能再发起（后端 400），但列表/详情接口
-// 只给 after_sale_pending（仅 PENDING），无法区分「从没申请过」与「已裁定过」。
-// 这里按需补拉一次该单售后记录（复用既有 GET /orders/{id}/after-sales），
-// 避免老板点进申请页、填完表单才被拒。拉不到时按「无已裁定售后」处理，
-// 后端那层校验仍是最终权威。
-const afterSaleApproved = ref(false)
-const otherAfterSaleEligible = ref(false)
-// 售后处理中弹窗（老板侧）：查看案情 / 撤回售后
-const showAfterSaleStatusModal = ref(false)
-
-// 售后申请：已完成或已取消单可发起（路由见 router/index.js afterSaleApply）。
-// 已取消但从未被接单的订单不在此处额外拦截：是否能申请由后端判定并以
-// 400 提示为准，避免前端规则与后端分成/责任口径不一致。
-function returnToOrderList() {
-  const back = window.history.state?.back
-  if (typeof back === 'string' && back.startsWith('/') && !back.startsWith('//')
-      && ['orders', 'boss-orders', 'hall'].includes(router.resolve(back).name)) {
-    router.back()
-    return
-  }
-  router.push({ name: authStore.isBoss ? 'boss-orders' : 'orders' })
-}
-
-function goToAfterSaleApply(orderId) {
-  router.push({ name: 'afterSaleApply', params: { id: orderId } })
-}
-
-async function refreshAfterSaleGate(orderId = order.value?.id) {
-  // 非老板、非已完成/已取消没有售后入口；PENDING 与 APPROVED 互斥，进行中时无需再拉
-  const status = order.value?.status
-  otherAfterSaleEligible.value = false
-  if (!isOwner.value || orderId == null || (status !== 'COMPLETED' && status !== 'CANCELLED')) {
-    afterSaleApproved.value = false
-    return
-  }
-  const multiple = Number(order.value?.max_claims) > 1 || status === 'CANCELLED'
-  if (order.value?.after_sale_pending && !multiple) {
-    afterSaleApproved.value = false
-    return
-  }
-  const result = await afterSalesStore.fetchOrderAfterSales(orderId)
-  // 期间换单/换号：丢弃不属于当前订单的结果
-  if (String(order.value?.id) !== String(orderId)) return
-  if (!result.success) return
-  const cases = result.data || []
-  if (multiple) {
-    const claims = Number(ordersStore.claimsOrderId) === Number(orderId)
-      ? { success: true, data: ordersStore.claims } : await ordersStore.fetchClaims(orderId)
-    if (String(order.value?.id) !== String(orderId) || !claims.success) return
-    const active = (claims.data || []).filter((c) => ['SETTLED', 'CANCELLED'].includes(c.status) || status === 'CANCELLED')
-    const resolved = new Set(cases.filter((item) => (item.status === 'APPROVED' && Number(item.amount) > 0) || item.status === 'PENDING').map((item) => item.booster_id))
-    otherAfterSaleEligible.value = active.some((c) => !resolved.has(c.booster_id))
-    if (active.length) {
-      afterSaleApproved.value = !order.value.after_sale_pending && !otherAfterSaleEligible.value
-      return
-    }
-  }
-  afterSaleApproved.value = !order.value.after_sale_pending && cases.some((item) => item.status === 'APPROVED' && Number(item.amount) > 0)
-}
-
-// 撤回成功：售后由 PENDING 转 CLOSED，需同时刷新订单标记与「已裁定」判据
-function onAfterSaleWithdrawn() {
-  const orderId = order.value?.id
-  if (orderId == null) return
-  ordersStore.fetchOrder(orderId, { silent: true })
-    .then(() => refreshAfterSaleGate(orderId))
-    .catch(() => {})
-}
-
-async function fetchReviews(orderId = order.value?.id, loadSeq = detailLoadSeq) {
-  if (!orderId || (order.value?.status !== 'COMPLETED' && !order.value?.settled_count && myClaim.value?.status !== 'SETTLED')) {
-    if (loadSeq === detailLoadSeq && String(props.id) === String(orderId)) {
-      reviews.value = []
-    }
-    return { success: true, skipped: true }
-  }
-
-  const requestSeq = ++reviewsLoadSeq
-  try {
-    const resp = await api.get(`/orders/${orderId}/reviews`)
-    if (requestSeq !== reviewsLoadSeq || loadSeq !== detailLoadSeq || String(props.id) !== String(orderId)) {
-      return { success: true, stale: true }
-    }
-    reviews.value = resp.data.items || []
-    return { success: true }
-  } catch {
-    if (requestSeq !== reviewsLoadSeq || loadSeq !== detailLoadSeq || String(props.id) !== String(orderId)) {
-      return { success: false, stale: true }
-    }
-    reviews.value = []
-    return { success: false }
-  }
-}
-
-function resetReviewForm() {
-  editingReview.value = false
-  reviewForm.value = { rating: 5, content: '' }
-}
-
-function startEditReview(review) {
-  reviewForm.value = { target_id: review.target_id, rating: review.rating, content: review.content || '' }
-  editingReview.value = true
-}
-
-async function submitReview() {
-  errorMessage.value = ''
-  successMessage.value = ''
-  const isEditing = editingReview.value
-
-  try {
-    if (isEditing) {
-      await api.put(`/orders/${order.value.id}/reviews`, reviewForm.value)
-    } else {
-      const targetId = Number(reviewForm.value.target_id || remainingReviewTargets.value[0]?.id)
-      if (!remainingReviewTargets.value.some(t => t.id === targetId)) throw new Error('请选择评价对象')
-      await api.post(`/orders/${order.value.id}/reviews`, { ...reviewForm.value, target_id: targetId })
-    }
-    resetReviewForm()
-    successMessage.value = isEditing ? '评价更新了' : isAssignedBooster.value ? '评价已提交' : '谢谢，你的反馈会帮助更多人找到靠谱的代练'
-    await fetchReviews()
-  } catch (err) {
-    errorMessage.value = err.message || '评价失败'
-  }
-}
-
-async function loadDetail(orderId) {
-  const loadSeq = ++detailLoadSeq
-  resetReviewForm()
-  reviewsLoadSeq += 1
-  reviews.value = []
-  errorMessage.value = ''
-  successMessage.value = ''
-  showPayoutModal.value = false
-  // 换单先复位「一单一裁」判据：否则上一单的已裁定态会短暂禁用新单的售后按钮
-  afterSaleApproved.value = false
-
-  // 命中缓存（详情快照或列表卡片）就先把页面铺满再静默补全：跨境链路上详情
-  // 请求要 1-2 秒，整页骨架屏在老板眼里就是「点开一片白」。
-  const primed = ordersStore.primeOrderDetail(orderId)
-  if (!primed) {
-    ordersStore.clearCurrentOrder()
-  }
-  detailGone.value = false
-  detailLoading.value = !primed
-
-  let result
-  try {
-    result = await ordersStore.fetchOrder(orderId, primed ? { silent: true } : {})
-    if (loadSeq !== detailLoadSeq || String(props.id) !== String(orderId) || result.stale) {
-      return
-    }
-    if (!result.success) {
-      // 403/404 是权威的"此单对你已不可见"（被抢走/下架/名额满）：丢掉大厅
-      // 缓存预填的陈旧快照，整页切到"已接走"态，别留一个还能点的接手按钮。
-      if (result.status === 403 || result.status === 404) {
-        ordersStore.clearCurrentOrder()
-        detailGone.value = true
-      }
-      return
-    }
-
-    await Promise.all([
-      fetchReviews(orderId, loadSeq),
-      loadClaims(orderId, loadSeq),
-    ])
-    if (loadSeq !== detailLoadSeq || String(props.id) !== String(orderId)) {
-      return
-    }
-    // 报名名单就绪后再拉协商记录：myClaim 的回退来源此时才可用
-    await loadCancelRequests(orderId, loadSeq)
-    // 售后「一单一裁」判据：不阻塞首屏（骨架屏不等它），失败按可申请处理，
-    // 后端 create 校验仍是最终权威。
-    if (loadSeq === detailLoadSeq) {
-      refreshAfterSaleGate(orderId).catch(() => {})
-    }
-  } finally {
-    // 只有最新一次加载能收起骨架，避免慢响应把新页面的骨架提前关掉
-    if (loadSeq === detailLoadSeq) {
-      detailLoading.value = false
-    }
-  }
-}
-
-watch(
-  () => props.id,
-  (orderId) => {
-    // 换单时清掉上一单的本地等待补时，避免把闸门禁用态带到另一张单上。
-    acceptGateOverrideUntil.value = 0
-    // 换单时关闭上一单的悬浮聊天窗，避免浮窗仍指向旧订单会话。
-    chatFloatingOpen.value = false
-    loadDetail(orderId).catch(() => {})
-  },
-  { immediate: true }
-)
-
-// 订单状态广播（别人抢单/取消/派单/名额变化）：详情页快照原本只在挂载时
-// 拉一次，停留再久也不会更新，用户就会拿着过期数据点「接手订单」然后吃一个
-// "订单已被抢走"。这里订阅 WS 事件静默刷新（不切全局 loading，避免整页骨架屏）。
-watch(() => chatStore.lastOrderStateChange, (change) => {
-  if (!change) return
-  if (Number(change.order_id) !== Number(props.id)) return
-  if (!order.value) return
-  ordersStore.fetchOrder(props.id, { silent: true }).then((result) => {
-    if (result.success && !result.stale) {
-      loadClaims()
-      // 售后结案（管理员裁定 / 打手同意退款）也是订单状态变化：重算一单一裁判据
-      refreshAfterSaleGate(props.id).catch(() => {})
-    }
-  }).catch(() => {})
-})
-
-// 手机解锁/切回应用时定时器刚从冻结中恢复：立刻校准时钟基准，别让接单
-// 按钮因为 displayTime 落后而多禁用一两秒（禁用条件本身是时间差计算）。
-function handleDetailVisibility() {
-  if (document.visibilityState === 'visible') {
-    now.value = serverNow()
-  }
-}
-
-onMounted(() => {
-  if (!claimCountdownTimer) {
-    claimCountdownTimer = window.setInterval(() => {
-      now.value = serverNow()
-    }, 1000)
-  }
-  document.addEventListener('visibilitychange', handleDetailVisibility)
-  window.addEventListener('focus', handleDetailVisibility)
-})
-
-onBeforeUnmount(() => {
-  detailLoadSeq += 1
-  reviewsLoadSeq += 1
-  ordersStore.clearCurrentOrder()
-  document.removeEventListener('visibilitychange', handleDetailVisibility)
-  window.removeEventListener('focus', handleDetailVisibility)
-  if (claimCountdownTimer) {
-    window.clearInterval(claimCountdownTimer)
-    claimCountdownTimer = null
-  }
-})
+import { useOrderDetailPage } from '@/composables/orderDetail/useOrderDetailPage'
+
+const {
+  router,
+  authStore,
+  chatStore,
+  ordersStore,
+  afterSalesStore,
+  blacklistStore,
+  siteStore,
+  canPublish,
+  canAccept,
+  publishApplyEnabled,
+  errorMessage,
+  successMessage,
+  actionLoading,
+  detailLoadSeq,
+  order,
+  detailLoading,
+  detailGone,
+  detailError,
+  currentUser,
+  isBooster,
+  isOwner,
+  isAssignedBooster,
+  isAdmin,
+  canManageFunds,
+  statusMeta,
+  viewRole,
+  humanStatusLabel,
+  humanStatusSubtitle,
+  isPending,
+  detailStats,
+  isLocked,
+  isDelivered,
+  isBoostOrder,
+  heroStyle,
+  deadlineRemaining,
+  isDeadlineOverdue,
+  myClaim,
+  isClaimDelivered,
+  bossContactCopied,
+  copyBossContact,
+  orderCancelPending,
+  myClaimCancelPending,
+  viewCancelPending,
+  heroStatusClass,
+  heroStatusLabel,
+  hasClaimed,
+  claimSubject,
+  compactSummary,
+  claimPreflightLoading,
+  claimFailShouldReload,
+  showClaimModal,
+  showClaimFailModal,
+  claimFailNeedsRecharge,
+  showDailyLimitModal,
+  dailyLimitInfo,
+  claimCaptchaId,
+  claimCaptchaCode,
+  claimCaptchaImage,
+  claimCaptchaLoading,
+  claimCaptchaError,
+  claimCaptchaSeq,
+  claimCaptchaRequired,
+  claimCaptchaReady,
+  refreshAcceptCaptcha,
+  clearClaimCaptcha,
+  handleRefreshCaptchaClick,
+  goRechargeFromFail,
+  rejectingDesignation,
+  rejectDesignation,
+  hasDesignatedBooster,
+  isDesignatedBooster,
+  designatedBoosterName,
+  designationLabel,
+  acceptBlocked,
+  acceptBlockedReason,
+  acceptWindowPending,
+  canAcceptOrder,
+  now,
+  claimCountdownTimer,
+  acceptGateOverrideUntil,
+  acceptGateOverrideSeconds,
+  acceptWaitMeta,
+  acceptWaitSeconds,
+  acceptRequiredWait,
+  acceptWaitState,
+  claimButtonLabel,
+  claimConfirmLabel,
+  openClaimModal,
+  closeClaimFailModal,
+  closeClaimModal,
+  parseAcceptWaitSeconds,
+  isUnavailableAcceptError,
+  parseDailyLimitInfo,
+  closeDailyLimitModal,
+  handleConfirmClaim,
+  orderLightboxVisible,
+  orderLightboxIndex,
+  deliveryLightboxVisible,
+  deliveryLightboxIndex,
+  claimPreview,
+  claimPreviewIndex,
+  claimPreviewVisible,
+  openClaimPreview,
+  deliveryAttachments,
+  deliveryNoteText,
+  orderAttachments,
+  myClaimAttachmentsCount,
+  attachmentUrl,
+  attachmentName,
+  openOrderLightbox,
+  openDeliveryLightbox,
+  ownerClaims,
+  pendingReviewCount,
+  pendingSettlementCount,
+  showPayoutModal,
+  payoutForm,
+  payoutSubmitting,
+  showRejectionModal,
+  rejectionForm,
+  rejectionSubmitting,
+  rejectionError,
+  claimBoosterName,
+  payoutDelayIsDefault,
+  myCommission,
+  serviceFeeView,
+  openPayoutModal,
+  submitPayout,
+  openRejectionModal,
+  submitRejection,
+  loadClaims,
+  showBlacklistConfirm,
+  blacklistTarget,
+  canBlacklistOrderBooster,
+  openBlacklistConfirm,
+  openBlacklistConfirmForOrderBooster,
+  onBlacklistBlocked,
+  confirmSuccess,
+  showDeliverModal,
+  showDisputeModal,
+  disputeForm,
+  deletingDeliveryAttachmentIndex,
+  canDeliver,
+  openDeliverModal,
+  onDeliverSuccess,
+  handleDeleteDeliveryAttachment,
+  handleConfirm,
+  disputeClaims,
+  handleDispute,
+  submitDispute,
+  cancelRequestModalOpen,
+  cancelRequestSubmitting,
+  cancelRequestError,
+  cancelRequestForm,
+  decisionSubmittingId,
+  decisionError,
+  rejectDraft,
+  activeClaims,
+  myNegotiableClaim,
+  cancelRequests,
+  isCancelRequestPending,
+  isCancelRequestRejected,
+  cancelRequestRejectedOutcome,
+  cancelRequestRole,
+  myPendingCancelRequest,
+  requestableClaims,
+  myRequestableClaim,
+  canInitiateCancelRequest,
+  canSeeCancelNegotiation,
+  CANCEL_REQUEST_STATUS_META,
+  cancelRequestStatusMeta,
+  cancelRequestRoleLabel,
+  isPublisherCancelRequest,
+  cancelRequestForClaim,
+  claimRowStatusMeta,
+  cancelRequestClaim,
+  cancelRequestMaxAmount,
+  openCancelRequestModal,
+  submitCancelRequest,
+  startRejectCancelRequest,
+  cancelRejectDraft,
+  decideCancelRequest,
+  loadCancelRequests,
+  chatLoading,
+  chatFloatingOpen,
+  chatFloatingConversationId,
+  chatError,
+  chatTargetUserId,
+  orderChatConversation,
+  canStartChat,
+  orderChatUnread,
+  resolveChatFailureText,
+  handleStartConversation,
+  closeChatFloating,
+  expandChatFloating,
+  handleContactAdmin,
+  showAfterSaleAssist,
+  showAfterSaleModal,
+  onAfterSaleAccepted,
+  afterSaleApproved,
+  otherAfterSaleEligible,
+  showAfterSaleStatusModal,
+  returnToOrderList,
+  goToAfterSaleApply,
+  refreshAfterSaleGate,
+  onAfterSaleWithdrawn,
+  reviews,
+  reviewsLoadSeq,
+  reviewForm,
+  editingReview,
+  reviewTargets,
+  remainingReviewTargets,
+  fetchReviews,
+  resetReviewForm,
+  startEditReview,
+  submitReview,
+  loadDetail,
+  handleDetailVisibility,
+  rebuildOrder,
+  repeatOrder,
+  handleCancel
+} = useOrderDetailPage(props)
 </script>
 
 <template>

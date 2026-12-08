@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
 const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
@@ -6,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 function read(relativePath) {
-  return readFileSync(new URL(relativePath, import.meta.url), 'utf8')
+  return readPageContractSource(new URL(relativePath, import.meta.url))
 }
 
 const adminSource = read('../../views/AdminView.vue')

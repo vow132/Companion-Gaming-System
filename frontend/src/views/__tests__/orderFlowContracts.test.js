@@ -1,11 +1,12 @@
+import { contractDeclaration, readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
 const createSource = readFileSync(new URL('../OrderCreate.vue', import.meta.url), 'utf8')
-const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
-const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
-const listSource = readFileSync(new URL('../OrderList.vue', import.meta.url), 'utf8')
+const detailSource = readPageContractSource(new URL('../OrderDetail.vue', import.meta.url))
+const hallSource = readPageContractSource(new URL('../OrderHallView.vue', import.meta.url))
+const listSource = readPageContractSource(new URL('../OrderList.vue', import.meta.url))
 
 function compileView(source, id) {
   const { descriptor, errors } = parse(source, { filename: id })
@@ -43,7 +44,7 @@ describe('order-flow view contracts', () => {
   })
 
   it('keeps cached hall and published orders visible while they refresh', () => {
-    expect(hallSource).toMatch(/v-if="loading && isAuthenticated && !hasHallOrders"/)
+    expect(hallSource).toMatch(/v-if="loading && (?:context\.)?isAuthenticated && !hasHallOrders"/)
     expect(listSource).toMatch(/v-if="loading && !hasPublishedOrders"/)
     expect(hallSource).toMatch(/:aria-busy="loading"/)
     expect(listSource).toMatch(/:aria-busy="loading"/)
@@ -56,14 +57,12 @@ describe('order-flow view contracts', () => {
     // 否则用户只看到按钮闪一下"打开中..."，错误藏在页面顶部的 errorMessage 里。
     expect(detailSource).toContain('const chatError = ref(\'\')')
 
-    const handlerStart = detailSource.indexOf('async function handleStartConversation(')
-    const handlerEnd = detailSource.indexOf('async function fetchReviews(', handlerStart)
-    const handler = detailSource.slice(handlerStart, handlerEnd)
+    const handler = contractDeclaration(detailSource, 'async function handleStartConversation(')
     expect(handler).toMatch(/chatError\.value = ''/)
     expect(handler).toMatch(/chatError\.value = failureText/)
     expect(handler).toMatch(/const failureText = resolveChatFailureText\(result\)/)
     // 顶部横幅必须照旧工作
-    expect(handler).toMatch(/errorMessage\.value = failureText/)
+    expect(handler).toMatch(/(?:context\.)?errorMessage\.value = failureText/)
     expect(handler).toMatch(/resolveChatFailureText\(\{[\s\S]{0,120}status: err\?\.status/)
     // 409 必须给出可操作的下一步，而不是只显示“请求失败”。
     expect(detailSource).toMatch(/function resolveChatFailureText\(result\)/)
@@ -82,35 +81,31 @@ describe('order-flow view contracts', () => {
     expect(detailSource).toMatch(/const chatFloatingOpen = ref\(false\)/)
     expect(detailSource).toMatch(/const chatFloatingConversationId = ref\(null\)/)
 
-    const handlerStart = detailSource.indexOf('async function handleStartConversation(')
-    const handlerEnd = detailSource.indexOf('// 悬浮聊天窗关闭', handlerStart)
-    const handler = detailSource.slice(handlerStart, handlerEnd)
+    const handler = contractDeclaration(detailSource, 'async function handleStartConversation(')
     expect(handler).toMatch(/chatFloatingConversationId\.value = result\.data\.id/)
-    expect(handler).toMatch(/chatFloatingOpen\.value = true/)
+    expect(handler).toMatch(/(?:context\.)?chatFloatingOpen\.value = true/)
     expect(handler).not.toMatch(/router\.push\(\{ name: 'chat-detail'/)
 
-    expect(detailSource).toMatch(/function closeChatFloating\(\)[\s\S]{0,160}chatFloatingOpen\.value = false/)
+    expect(detailSource).toMatch(/function closeChatFloating\(\)[\s\S]{0,160}(?:context\.)?chatFloatingOpen\.value = false/)
     expect(detailSource).toMatch(/function expandChatFloating\(\)[\s\S]{0,320}router\.push\(\{ name: 'chat-detail'/)
-    expect(detailSource).toMatch(/<ChatFloatingWindow[\s\S]{0,260}:open="chatFloatingOpen"/)
-    expect(detailSource).toMatch(/class="order-chat-fab"/)
-    expect(detailSource).toMatch(/v-if="order && canStartChat && !chatFloatingOpen"/)
+    expect(detailSource).toMatch(/<ChatFloatingWindow[\s\S]{0,260}:open="(?:context\.)?chatFloatingOpen"/)
+    expect(detailSource).toMatch(/class="(?:context\.)?order-chat-fab"/)
+    expect(detailSource).toMatch(/v-if="(?:context\.)?order && canStartChat && !(?:context\.)?chatFloatingOpen"/)
     // 桌面端同样要有可见入口：挂到 body 避免路由过渡的 transform 把 fixed
     // 变成随页面滚动；>=1280px 显示文字并从纯圆钮升级为胶囊。
-    expect(detailSource).toMatch(/<Teleport to="body">[\s\S]{0,900}class="order-chat-fab"/)
-    expect(detailSource).toMatch(/order-chat-fab__label/)
+    expect(detailSource).toMatch(/<Teleport to="body">[\s\S]{0,900}class="(?:context\.)?order-chat-fab"/)
+    expect(detailSource).toMatch(/(?:context\.)?order-chat-fab__label/)
     expect(detailSource).toMatch(/@media \(min-width: 1280px\)[\s\S]{0,600}\.order-chat-fab__label\s*\{[\s\S]{0,80}display: inline/)
     expect(detailSource).not.toMatch(/@media \(min-width: 1280px\)[\s\S]{0,600}\.order-chat-fab\s*\{[\s\S]{0,80}display: none/)
   })
 
   it('silently hydrates order details after successful accept and always clears action loading', () => {
-    const handlerStart = detailSource.indexOf('async function handleConfirmClaim()')
-    const handlerEnd = detailSource.indexOf('\nfunction openDeliverModal()', handlerStart)
-    const handler = detailSource.slice(handlerStart, handlerEnd)
+    const handler = contractDeclaration(detailSource, 'async function handleConfirmClaim()')
     expect(handler).toMatch(/if \(result\.success\)[\s\S]*?ordersStore\.fetchOrder\(orderId, \{ silent: true \}\)/)
-    expect(handler).toMatch(/await loadClaims\(\)/)
+    expect(handler).toMatch(/await (?:context\.)?loadClaims\(\)/)
     expect(handler).toMatch(/let acceptSucceeded = false[\s\S]*?if \(acceptSucceeded\)[\s\S]*?已接手订单，但订单信息刷新失败/)
-    expect(handler).toMatch(/catch \{[\s\S]*?errorMessage\.value = '接单失败，请稍后重试'/)
-    expect(handler).toMatch(/finally\s*\{\s*actionLoading\.value = false/)
+    expect(handler).toMatch(/catch \{[\s\S]*?(?:context\.)?errorMessage\.value = '接单失败，请稍后重试'/)
+    expect(handler).toMatch(/finally\s*\{\s*(?:context\.)?actionLoading\.value = false/)
   })
 
   it('locks recycle prefill with a local recycleLoading flag instead of shared store loading', () => {
@@ -136,7 +131,7 @@ describe('order-flow view contracts', () => {
   it('never silently publishes a repeat as a public order', () => {
     expect(createSource).toMatch(/const recyclePrefillFailed = ref\(false\)/)
     expect(createSource).toMatch(/const repeatSourceTargetId = ref\(null\)/)
-    expect(createSource).toMatch(/recyclePrefillFailed\.value = true\s*\n\s*errorMessage\.value = result\?\.error/)
+    expect(createSource).toMatch(/recyclePrefillFailed\.value = true\s*\n\s*(?:context\.)?errorMessage\.value = result\?\.error/)
     expect(createSource).toMatch(/catch \(err\) \{\s*\n\s*recyclePrefillFailed\.value = true/)
 
     const publishStart = createSource.indexOf('async function publishOrder(')
@@ -151,7 +146,7 @@ describe('order-flow view contracts', () => {
 // 与上面「order-flow view contracts」隔离：只覆盖管理员身份晚到时的默认 tab 契约。
 describe('order list admin late-auth defaults', () => {
   it('switches a late-arriving admin to minePublished with exactly one fetch', () => {
-    expect(listSource).toMatch(/watch\(\(\) => authStore\.isAdmin, \(isAdmin, wasAdmin\) => \{[\s\S]*?\}, \{ immediate: true \}\)/)
+    expect(listSource).toMatch(/watch\(\(\) => authStore\.isAdmin, \((?:context\.)?isAdmin, wasAdmin\) => \{[\s\S]*?\}, \{ immediate: true \}\)/)
 
     const watchStart = listSource.indexOf('watch(() => authStore.isAdmin')
     const watchEnd = listSource.indexOf('}, { immediate: true })', watchStart)
@@ -164,7 +159,7 @@ describe('order list admin late-auth defaults', () => {
     // 2026-10-19 新增 rememberedAtMount：管理员上次自己选了「我的接单」，
     // 不能被「管理员默认看派单」强行改回来。
     expect(adminWatch).toMatch(
-      /if \(!isAdmin \|\| userTouchedTab \|\| route\.query\.tab \|\| rememberedAtMount\) \{\s*return\s*\}/
+      /if \(!(?:context\.)?isAdmin \|\| userTouchedTab \|\| route\.query\.tab \|\| rememberedAtMount\) \{\s*return\s*\}/
     )
 
     // 初始管理员：只切默认 tab，watch 自身不发请求（首屏请求在 onMounted，避免重复）
@@ -173,36 +168,32 @@ describe('order list admin late-auth defaults', () => {
     expect(initialBranchStart).toBeGreaterThan(-1)
     expect(lateBranchStart).toBeGreaterThan(initialBranchStart)
     const initialBranch = adminWatch.slice(initialBranchStart, lateBranchStart)
-    expect(initialBranch).toMatch(/activeTab\.value = 'published'/)
+    expect(initialBranch).toMatch(/(?:context\.)?activeTab\.value = 'published'/)
     expect(initialBranch).toMatch(/syncQuery\(\)/)
     expect(initialBranch).toMatch(/return/)
-    expect(initialBranch).not.toMatch(/fetchOrders/)
+    expect(initialBranch).not.toMatch(/(?:context\.)?fetchOrders/)
     expect(initialBranch).not.toMatch(/applyAdminDefaultTab/)
-    expect(adminWatch).not.toMatch(/fetchOrders/)
+    expect(adminWatch).not.toMatch(/(?:context\.)?fetchOrders/)
 
     // 身份在挂载前晚到：先对齐 tab/URL，由 onMounted 唯一拉首屏，避免双请求。
     expect(listSource).toMatch(/let listMounted = false/)
     const lateBranch = adminWatch.slice(lateBranchStart)
-    expect(lateBranch).toMatch(/if \(!listMounted\) \{[\s\S]*?syncQuery\(\)[\s\S]*?return[\s\S]*?\}/)
+    expect(lateBranch).toMatch(/if \(!(?:context\.)?listMounted\) \{[\s\S]*?syncQuery\(\)[\s\S]*?return[\s\S]*?\}/)
     expect(lateBranch).toMatch(/applyAdminDefaultTab\(\)/)
-    expect(listSource).toMatch(/onMounted\(async \(\) => \{\s*\n\s*listMounted = true/)
+    expect(listSource).toMatch(/onMounted\(async \(\) => \{\s*\n\s*(?:context\.)?listMounted = true/)
 
-    const helperStart = listSource.indexOf('function applyAdminDefaultTab()')
-    const helperEnd = listSource.indexOf('\n}', helperStart)
-    expect(helperStart).toBeGreaterThan(-1)
-    expect(helperEnd).toBeGreaterThan(helperStart)
-    const helper = listSource.slice(helperStart, helperEnd)
-    expect(helper).toMatch(/activeTab\.value = 'published'/)
-    expect(helper).toMatch(/ordersStore\.setFilters\(publishedCacheFilters\.value\)/)
+    const helper = contractDeclaration(listSource, 'function applyAdminDefaultTab()')
+    expect(helper).toMatch(/(?:context\.)?activeTab\.value = 'published'/)
+    expect(helper).toMatch(/ordersStore\.setFilters\((?:context\.)?publishedCacheFilters\.value\)/)
     expect(helper).toMatch(/ordersStore\.setOrdersContext\('minePublished'/)
     expect(helper).toMatch(/ordersStore\.setPage\(1\)/)
-    expect(helper.match(/fetchOrders\(/g)).toHaveLength(1)
+    expect(helper.match(/(?:context\.)?fetchOrders\(/g)).toHaveLength(1)
     // context/filters 先就位再请求，列表请求不会读到旧的 claims 上下文
     expect(helper.indexOf("setOrdersContext('minePublished'")).toBeLessThan(helper.indexOf('fetchOrders()'))
     expect(helper).toMatch(/syncQuery\(1\)/)
 
     // 初始管理员的首屏请求仍由 onMounted 负责
-    expect(listSource).toMatch(/activeTab\.value === 'published' \? fetchOrders\(\) : Promise\.resolve\(\)/)
+    expect(listSource).toMatch(/(?:context\.)?activeTab\.value === 'published' \? (?:context\.)?fetchOrders\(\) : Promise\.resolve\(\)/)
   })
 })
 
@@ -219,9 +210,7 @@ describe('daily accept limit popup contracts', () => {
   })
 
   it('shows the benefit popup instead of the generic failure modal and never retries', () => {
-    const handlerStart = detailSource.indexOf('async function handleConfirmClaim()')
-    const handlerEnd = detailSource.indexOf('\nfunction openDeliverModal()', handlerStart)
-    const handler = detailSource.slice(handlerStart, handlerEnd)
+    const handler = contractDeclaration(detailSource, 'async function handleConfirmClaim()')
 
     const limitIndex = handler.indexOf('parseDailyLimitInfo(result.detail)')
     const failIndex = handler.indexOf('showClaimFailModal.value = true', limitIndex)
@@ -231,7 +220,7 @@ describe('daily accept limit popup contracts', () => {
     expect(handler.slice(limitIndex, failIndex)).toMatch(/showDailyLimitModal\.value = true/)
     expect(handler.slice(limitIndex, failIndex)).toMatch(/\n\s*return\b/)
     // 达限分支不得再触发任何刷新
-    expect(handler.slice(limitIndex, failIndex)).not.toMatch(/fetchOrder|loadClaims/)
+    expect(handler.slice(limitIndex, failIndex)).not.toMatch(/fetchOrder|(?:context\.)?loadClaims/)
   })
 
   it('renders the four benefit fields in the modal', () => {
@@ -269,18 +258,14 @@ describe('daily accept limit popup contracts', () => {
 // "该单刚刚被其他打手接走或已下架"，且失败后页面仍留可点的陈旧接手按钮。
 describe('claim preflight contracts', () => {
   function claimModalSource() {
-    const start = detailSource.indexOf('async function openClaimModal()')
-    const end = detailSource.indexOf('\nfunction closeClaimFailModal()', start)
-    expect(start).toBeGreaterThan(-1)
-    expect(end).toBeGreaterThan(start)
-    return detailSource.slice(start, end)
+    return contractDeclaration(detailSource, 'async function openClaimModal()')
   }
 
   it('locks the preflight in flight and never misreads stale as "taken"', () => {
     const fn = claimModalSource()
 
     // 在飞锁：预检期间再次点击直接返回，不产生互相作废的并发预检
-    expect(fn).toMatch(/if \(hasClaimed\.value \|\| actionLoading\.value \|\| claimPreflightLoading\.value \|\| acceptWaitSeconds\.value > 0\)/)
+    expect(fn).toMatch(/if \((?:context\.)?hasClaimed\.value \|\| (?:context\.)?actionLoading\.value \|\| claimPreflightLoading\.value \|\| acceptWaitSeconds\.value > 0\)/)
     expect(fn).toMatch(/claimPreflightLoading\.value = true/)
     expect(fn).toMatch(/finally\s*\{\s*claimPreflightLoading\.value = false/)
 
@@ -291,30 +276,26 @@ describe('claim preflight contracts', () => {
     // 只有 403/404 才是"被抢走/已下架"；其他失败照实转达网络/服务端原因
     expect(fn).toMatch(/fresh\.status === 403 \|\| fresh\.status === 404/)
     expect(fn).toMatch(/该单刚刚被其他打手接走或已下架/)
-    expect(fn).toMatch(/errorMessage\.value = fresh\.error \|\| '网络异常，请稍后重试'/)
+    expect(fn).toMatch(/(?:context\.)?errorMessage\.value = fresh\.error \|\| '网络异常，请稍后重试'/)
   })
 
   it('disables the claim button and shows progress while the preflight runs', () => {
     // 2026-11-11：等待时间 pending / 详情加载中 / 被拉黑同样禁用，避免提前放开接单
-    expect(detailSource).toMatch(/:disabled="actionLoading \|\| claimPreflightLoading \|\| hasClaimed \|\| acceptWaitSeconds > 0 \|\| acceptWindowPending \|\| detailLoading \|\| acceptBlocked"/)
+    expect(detailSource).toMatch(/:disabled="(?:context\.)?actionLoading \|\| claimPreflightLoading \|\| (?:context\.)?hasClaimed \|\| acceptWaitSeconds > 0 \|\| acceptWindowPending \|\| (?:context\.)?detailLoading \|\| acceptBlocked"/)
     expect(detailSource).toContain('{{ claimButtonLabel }}')
     expect(detailSource).toMatch(/if \(claimPreflightLoading\.value\) return '正在确认…'/)
   })
 
   it('drops the stale primed snapshot when the order becomes invisible (403/404)', () => {
-    const loadStart = detailSource.indexOf('async function loadDetail(orderId)')
-    const loadEnd = detailSource.indexOf('\nwatch(', loadStart)
-    expect(loadStart).toBeGreaterThan(-1)
-    expect(loadEnd).toBeGreaterThan(loadStart)
-    const load = detailSource.slice(loadStart, loadEnd)
+    const load = contractDeclaration(detailSource, 'async function loadDetail(orderId)')
 
     expect(load).toMatch(/if \(result\.status === 403 \|\| result\.status === 404\)/)
     expect(load).toMatch(/ordersStore\.clearCurrentOrder\(\)/)
-    expect(load).toMatch(/detailGone\.value = true/)
+    expect(load).toMatch(/(?:context\.)?detailGone\.value = true/)
 
     // 序号/stale 守卫在前：被取代的旧加载不得把页面打成"已接走"
-    const guardIndex = load.indexOf('loadSeq !== detailLoadSeq || String(props.id) !== String(orderId) || result.stale')
-    const goneIndex = load.indexOf('detailGone.value = true')
+    const guardIndex = load.search(/loadSeq !== (?:context\.)?detailLoadSeq \|\| String\(props\.id\) !== String\(orderId\) \|\| result\.stale/)
+    const goneIndex = load.search(/(?:context\.)?detailGone\.value = true/)
     expect(guardIndex).toBeGreaterThan(-1)
     expect(goneIndex).toBeGreaterThan(guardIndex)
 
@@ -323,18 +304,16 @@ describe('claim preflight contracts', () => {
     const errorSectionIndex = detailSource.indexOf('v-else-if="detailError"')
     expect(goneSectionIndex).toBeGreaterThan(-1)
     expect(errorSectionIndex).toBeGreaterThan(goneSectionIndex)
-    expect(detailSource).toMatch(/v-else-if="detailGone"[\s\S]{0,600}返回大厅/)
+    expect(detailSource).toMatch(/v-else-if="(?:context\.)?detailGone"[\s\S]{0,600}返回大厅/)
   })
 
   it('closes the fail modal through the reload-aware handler', () => {
     expect(detailSource).toContain('function closeClaimFailModal()')
     expect(detailSource).not.toMatch(/@click\.self="showClaimFailModal = false"/)
 
-    const fnStart = detailSource.indexOf('function closeClaimFailModal()')
-    const fnEnd = detailSource.indexOf('\n}', fnStart)
-    const fn = detailSource.slice(fnStart, fnEnd)
+    const fn = contractDeclaration(detailSource, 'function closeClaimFailModal()')
     expect(fn).toMatch(/claimFailShouldReload/)
-    expect(fn).toMatch(/loadDetail\(props\.id\)/)
+    expect(fn).toMatch(/(?:context\.)?loadDetail\(props\.id\)/)
 
     // 403/404 失败后关闭弹窗要重载页面，进入"已接走"态
     expect(claimModalSource()).toMatch(/claimFailShouldReload = true/)
@@ -344,6 +323,7 @@ describe('claim preflight contracts', () => {
 // ── 大厅刷新契约（isolated block：只覆盖 OrderHallView 的大厅刷新路径，不改上方原测试）──
 describe('hall refresh contracts', () => {
   function hallSlice(startMarker, endMarker) {
+    if (/^(?:async )?function |^(?:watch|onMounted|onUnmounted)\(/.test(startMarker)) return contractDeclaration(hallSource, startMarker)
     const start = hallSource.indexOf(startMarker)
     expect(start).toBeGreaterThan(-1)
     const end = hallSource.indexOf(endMarker, start)
@@ -375,7 +355,7 @@ describe('hall refresh contracts', () => {
   it('patches orders already in the hall cache locally without a full refresh', () => {
     expect(stateChangeHandler).toMatch(/if \(!change\) return/)
     expect(stateChangeHandler).toMatch(
-      /const knownInHall = orders\.value\.some\(\(order\) => Number\(order\.id\) === Number\(change\.order_id\)\)/,
+      /const knownInHall = (?:context\.)?orders\.value\.some\(\((?:context\.)?order\) => Number\((?:context\.)?order\.id\) === Number\(change\.order_id\)\)/,
     )
     expect(stateChangeHandler).toMatch(/ordersStore\.applyOrderStateChange\(change\)/)
     expect(stateChangeHandler).toMatch(/if \(knownInHall\) return\s*\n\s*silentRefresh\(\)\.catch\(\(\) => \{\}\)/)
@@ -452,8 +432,9 @@ describe('hall refresh contracts', () => {
     expect(refresh).toMatch(/fullRefreshElapsedMs = performance\.now\(\) - fullRefreshStartedAt/)
     expect(refresh).toMatch(/adjustHallFallbackInterval\(succeeded, fullRefreshElapsedMs\)/)
     expect(refresh).toMatch(/if \(!hallUnmounted && fullRefreshElapsedMs !== null\)/)
-    expect(refresh.indexOf('await probeHallDigestKey()'))
-      .toBeLessThan(refresh.indexOf('const fullRefreshStartedAt = performance.now()'))
+    const probeIndex = refresh.search(/await (?:context\.)?probeHallDigestKey\(\)/)
+    expect(probeIndex).toBeGreaterThan(-1)
+    expect(probeIndex).toBeLessThan(refresh.indexOf('const fullRefreshStartedAt = performance.now()'))
 
     // WS 重连后重置退避参数：下一次断线仍从 2s 起步
     const socketWatcher = hallSlice('watch(() => chatStore.socketStatus', 'async function startHallLifecycle()')
@@ -464,16 +445,16 @@ describe('hall refresh contracts', () => {
     // 摘要优先现在覆盖 WS 正常时的 10s 对账与断线 2s 兜底两条路径：不能再被
     // socketStatus 限制在断线分支里，且摘要逻辑必须先于全量刷新。
     const refresh = hallSlice('async function silentRefresh()', 'watch(() => notificationsStore.newOrderNotificationVersion')
-    const gateStart = refresh.indexOf('!hallDigestUnavailable')
+    const gateStart = refresh.search(/!(?:context\.)?hallDigestUnavailable/)
     expect(gateStart).toBeGreaterThan(-1)
 
     const gate = branchBody(refresh, gateStart)
     // 跳过全量的三条前提都在摘要分支里：摘要可用、基线已知、还在强制窗口内
-    expect(gate).toMatch(/!hallDigestUnavailable/)
-    expect(gate).toMatch(/hallDigestBaseline !== null/)
-    expect(gate).toMatch(/hallFullRefreshWithinWindow\(\)/)
-    expect(gate).toMatch(/const digestKey = await probeHallDigestKey\(\)/)
-    expect(gate).toMatch(/if \(digestKey === hallDigestBaseline\)/)
+    expect(gate).toMatch(/!(?:context\.)?hallDigestUnavailable/)
+    expect(gate).toMatch(/(?:context\.)?hallDigestBaseline !== null/)
+    expect(gate).toMatch(/(?:context\.)?hallFullRefreshWithinWindow\(\)/)
+    expect(gate).toMatch(/const digestKey = await (?:context\.)?probeHallDigestKey\(\)/)
+    expect(gate).toMatch(/if \(digestKey === (?:context\.)?hallDigestBaseline\)/)
     expect(gate).toMatch(/refreshHallRecentClaimsIfDue\(\)/)
     expect(gate).toMatch(/return/)
 
@@ -482,8 +463,9 @@ describe('hall refresh contracts', () => {
     expect(refresh).not.toMatch(/socketStatus/)
 
     // 摘要判断先于全量刷新：摘要没变的轮次根本不会走到全量列表
-    expect(refresh.indexOf('await probeHallDigestKey()'))
-      .toBeLessThan(refresh.indexOf('await measureOrderFlowStage('))
+    const probeIndex = refresh.search(/await (?:context\.)?probeHallDigestKey\(\)/)
+    expect(probeIndex).toBeGreaterThan(-1)
+    expect(probeIndex).toBeLessThan(refresh.indexOf('await measureOrderFlowStage('))
     // 全量刷新仍在 silentRefresh 里（摘要未跳过的轮次会走到它）
     expect(refresh.indexOf('await measureOrderFlowStage(')).toBeGreaterThan(-1)
   })
@@ -499,27 +481,27 @@ describe('hall refresh contracts', () => {
     // 摘要一致也不能无限跳过（防摘要盲区）
     expect(hallSource).toMatch(/let hallDigestBaseline = null/)
     const withinWindow = hallSlice('function hallFullRefreshWithinWindow(', 'function refreshHallRecentClaimsIfDue(')
-    expect(withinWindow).toMatch(/Date\.now\(\) - lastHallFullRefreshAt < HALL_FORCED_FULL_INTERVAL/)
+    expect(withinWindow).toMatch(/Date\.now\(\) - (?:context\.)?lastHallFullRefreshAt < HALL_FORCED_FULL_INTERVAL/)
 
     // 全量成功后才更新基线
     const refresh = hallSlice('async function silentRefresh()', 'watch(() => notificationsStore.newOrderNotificationVersion')
     expect(refresh.indexOf('succeeded = true')).toBeGreaterThan(-1)
-    expect(refresh.indexOf('await recordHallFullRefreshSuccess()'))
+    expect(refresh.search(/await (?:context\.)?recordHallFullRefreshSuccess\(\)/))
       .toBeGreaterThan(refresh.indexOf('succeeded = true'))
     const record = hallSlice('async function recordHallFullRefreshSuccess(', 'async function silentRefresh()')
-    expect(record).toMatch(/lastHallFullRefreshAt = Date\.now\(\)/)
+    expect(record).toMatch(/(?:context\.)?lastHallFullRefreshAt = Date\.now\(\)/)
     // 优先吃列表响应随带的 hall_*，列表没带才兜底探一次摘要
     expect(record).toMatch(/hallDigestKey\(ordersStore\.hallDigest\)/)
-    expect(record).toMatch(/hallDigestBaseline = await probeHallDigestKey\(\)/)
+    expect(record).toMatch(/(?:context\.)?hallDigestBaseline = await (?:context\.)?probeHallDigestKey\(\)/)
     // 无论 WS 状态都重建基线：不再有 socketStatus 早退，WS 正常时 10s 对账也要用基线
     expect(record).not.toMatch(/socketStatus/)
 
     // 基线在生命周期开始/卸载时重置为 null
     const lifecycle = hallSlice('async function startHallLifecycle()', 'onMounted(() => {')
-    expect(lifecycle).toMatch(/hallDigestBaseline = null/)
-    expect(lifecycle).toMatch(/lastHallFullRefreshAt = 0/)
+    expect(lifecycle).toMatch(/(?:context\.)?hallDigestBaseline = null/)
+    expect(lifecycle).toMatch(/(?:context\.)?lastHallFullRefreshAt = 0/)
     const unmount = hallSlice('onUnmounted(() => {', '</script>')
-    expect(unmount).toMatch(/hallDigestBaseline = null/)
+    expect(unmount).toMatch(/(?:context\.)?hallDigestBaseline = null/)
 
     // 2s/10s 节奏常量与退避上限保持不变（只改断线兜底的取数策略，不动节奏）
     expect(hallSource).toMatch(/const HALL_RECONCILE_INTERVAL = 10_000/)
@@ -533,7 +515,7 @@ describe('hall refresh contracts', () => {
       'async function silentRefresh()',
     )
     // 时钟校准与轮询重启保持即时（本地、零请求）
-    expect(visibilityHandler).toMatch(/now\.value = serverNow\(\)/)
+    expect(visibilityHandler).toMatch(/(?:context\.)?now\.value = serverNow\(\)/)
     expect(visibilityHandler).toMatch(/restartHallTimer\(\)/)
 
     // 唯一的网络刷新必须包在短 debounce 里，且先清掉同次恢复排入的旧定时器
@@ -565,19 +547,15 @@ describe('hall refresh contracts', () => {
 // ── 抢单本地闸门契约（isolated block：只覆盖 OrderDetail 等待期禁用与 400 分流）──
 describe('claim wait-gate contracts', () => {
   function confirmHandler() {
-    const start = detailSource.indexOf('async function handleConfirmClaim()')
-    const end = detailSource.indexOf('\nfunction openDeliverModal()', start)
-    expect(start).toBeGreaterThan(-1)
-    expect(end).toBeGreaterThan(start)
-    return detailSource.slice(start, end)
+    return contractDeclaration(detailSource, 'async function handleConfirmClaim()')
   }
 
   it('disables both claim buttons and shows remaining seconds while waiting', () => {
     // 入口按钮：等待期禁用（acceptWaitSeconds > 0），标签带剩余秒数；
     // pending / 详情加载中 / 被拉黑也不能提前可点（2026-11-11）
-    expect(detailSource).toMatch(/:disabled="actionLoading \|\| claimPreflightLoading \|\| hasClaimed \|\| acceptWaitSeconds > 0 \|\| acceptWindowPending \|\| detailLoading \|\| acceptBlocked"/)
+    expect(detailSource).toMatch(/:disabled="(?:context\.)?actionLoading \|\| claimPreflightLoading \|\| (?:context\.)?hasClaimed \|\| acceptWaitSeconds > 0 \|\| acceptWindowPending \|\| (?:context\.)?detailLoading \|\| acceptBlocked"/)
     // 确认按钮：同样在等待期禁用并显示倒计时标签
-    expect(detailSource).toMatch(/class="btn-primary flex-1" :disabled="actionLoading \|\| acceptWaitSeconds > 0 \|\| !claimCaptchaReady"/)
+    expect(detailSource).toMatch(/class="btn-primary flex-1" :disabled="(?:context\.)?actionLoading \|\| acceptWaitSeconds > 0 \|\| !claimCaptchaReady"/)
     expect(detailSource).toContain('{{ claimConfirmLabel }}')
     expect(detailSource).toMatch(/const claimConfirmLabel = computed\(/)
     // 本地补时与服务端等待取较大值：任一未归零都保持禁用（归零自动恢复）
@@ -587,7 +565,7 @@ describe('claim wait-gate contracts', () => {
   it('parses the server "还需等待 N 秒" 400 into a local wait deadline without retrying', () => {
     const handler = confirmHandler()
     expect(handler).toMatch(/const waitSeconds = parseAcceptWaitSeconds\(result\.error\)/)
-    expect(handler).toMatch(/acceptGateOverrideUntil\.value = serverNow\(\) \+ waitSeconds \* 1000/)
+    expect(handler).toMatch(/(?:context\.)?acceptGateOverrideUntil\.value = serverNow\(\) \+ waitSeconds \* 1000/)
 
     const waitStart = handler.indexOf('if (waitSeconds > 0)')
     const waitEnd = handler.indexOf('} else if (isUnavailableAcceptError(result.error))', waitStart)
@@ -595,7 +573,7 @@ describe('claim wait-gate contracts', () => {
     expect(waitEnd).toBeGreaterThan(waitStart)
     const waitBranch = handler.slice(waitStart, waitEnd)
     // 等待分支只设本地截止，不重发接单、不刷新详情（重试只会继续吃 400）
-    expect(waitBranch).not.toMatch(/acceptOrder|handleConfirmClaim|fetchOrder|loadClaims/)
+    expect(waitBranch).not.toMatch(/acceptOrder|handleConfirmClaim|fetchOrder|(?:context\.)?loadClaims/)
 
     // 解析器按「还需等待 N 秒」文案取秒数；满员/已被抢/已归档识别器同在源码里
     expect(detailSource).toMatch(/function parseAcceptWaitSeconds\(message\)/)
@@ -613,12 +591,12 @@ describe('claim wait-gate contracts', () => {
     const branch = handler.slice(branchStart, branchEnd)
     expect(branch).toMatch(/await ordersStore\.fetchOrder\(orderId, \{ silent: true \}\)/)
     // 只刷详情：不刷新名单、不重发接单
-    expect(branch).not.toMatch(/loadClaims|acceptOrder|handleConfirmClaim/)
+    expect(branch).not.toMatch(/(?:context\.)?loadClaims|acceptOrder|handleConfirmClaim/)
   })
 
   it('keeps the 5f04d87 in-flight lock and 403/404 status routing intact', () => {
     // acceptOrder 在飞锁：重复确认直接返回
-    expect(detailSource).toMatch(/async function handleConfirmClaim\(\) \{\s*if \(actionLoading\.value\) return/)
+    expect(detailSource).toMatch(/async function handleConfirmClaim\(\) \{\s*if \((?:context\.)?actionLoading\.value\) return/)
     // 预检期间只有 403/404 才说"被抢走或已下架"
     expect(detailSource).toMatch(/if \(fresh\.status === 403 \|\| fresh\.status === 404\)/)
     expect(detailSource).toMatch(/该单刚刚被其他打手接走或已下架/)

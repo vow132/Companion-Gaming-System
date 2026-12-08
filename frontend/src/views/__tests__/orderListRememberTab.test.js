@@ -1,8 +1,9 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-const source = readFileSync(new URL('../OrderList.vue', import.meta.url), 'utf8')
+const source = readPageContractSource(new URL('../OrderList.vue', import.meta.url))
 
 // vitest 默认 node 环境没有 localStorage：用最小内存实现顶替，
 // 只测「读-写-回落」这套契约本身，不依赖真实浏览器存储。

@@ -1,9 +1,10 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
-const adminSource = readFileSync(new URL('../../views/AdminView.vue', import.meta.url), 'utf8')
+const adminSource = readPageContractSource(new URL('../../views/AdminView.vue', import.meta.url))
 const ledgerSource = readFileSync(
   new URL('../../components/admin/AdminDepositLedger.vue', import.meta.url),
   'utf8'

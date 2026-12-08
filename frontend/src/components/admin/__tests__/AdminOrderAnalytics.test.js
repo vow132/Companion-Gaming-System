@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 const hallCardSource = readFileSync(new URL('../../order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, parse } from '@vue/compiler-sfc'
@@ -9,12 +10,12 @@ import { useAdminOrderAnalytics, useMyOrderAnalytics } from '../useAdminOrderAna
 import { adminModuleGroups } from '../adminModules'
 
 const componentSource = readFileSync(new URL('../../OrderAnalyticsPanel.vue', import.meta.url), 'utf8')
-const adminSource = readFileSync(new URL('../../../views/AdminView.vue', import.meta.url), 'utf8')
+const adminSource = readPageContractSource(new URL('../../../views/AdminView.vue', import.meta.url))
 const adminWrapperSource = readFileSync(new URL('../AdminOrderAnalytics.vue', import.meta.url), 'utf8')
 const myViewSource = readFileSync(new URL('../../../views/MyOrderAnalyticsView.vue', import.meta.url), 'utf8')
 const routerSource = readFileSync(new URL('../../../router/index.js', import.meta.url), 'utf8')
 const profileSource = readFileSync(new URL('../../settings/AccountSettings.vue', import.meta.url), 'utf8')
-const hallSource = readFileSync(new URL('../../../views/OrderHallView.vue', import.meta.url), 'utf8')
+const hallSource = readPageContractSource(new URL('../../../views/OrderHallView.vue', import.meta.url))
 
 function apiWith(responses = {}) {
   return {

@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
 const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
@@ -5,9 +6,9 @@ import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
 const createSource = readFileSync(new URL('../OrderCreate.vue', import.meta.url), 'utf8')
-const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
-const listSource = readFileSync(new URL('../OrderList.vue', import.meta.url), 'utf8')
-const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
+const hallSource = readPageContractSource(new URL('../OrderHallView.vue', import.meta.url))
+const listSource = readPageContractSource(new URL('../OrderList.vue', import.meta.url))
+const detailSource = readPageContractSource(new URL('../OrderDetail.vue', import.meta.url))
 
 function compileView(source, id) {
   const { descriptor, errors } = parse(source, { filename: id })

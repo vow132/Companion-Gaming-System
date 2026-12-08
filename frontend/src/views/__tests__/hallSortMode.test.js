@@ -1,7 +1,8 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
+const hallSource = readPageContractSource(new URL('../OrderHallView.vue', import.meta.url))
 const adminSettingsSource = readFileSync(new URL('../../components/admin/AdminSiteSettings.vue', import.meta.url), 'utf8')
 const ordersStoreSource = readFileSync(new URL('../../stores/orders.js', import.meta.url), 'utf8')
 const chatStoreSource = readFileSync(new URL('../../stores/chat.js', import.meta.url), 'utf8')

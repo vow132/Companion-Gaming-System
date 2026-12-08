@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
@@ -6,10 +7,7 @@ const depositViewSource = readFileSync(
   new URL('../DepositView.vue', import.meta.url),
   'utf8'
 )
-const walletViewSource = readFileSync(
-  new URL('../WalletView.vue', import.meta.url),
-  'utf8'
-)
+const walletViewSource = readPageContractSource(new URL('../WalletView.vue', import.meta.url))
 const storeSource = readFileSync(new URL('../../stores/wallet.js', import.meta.url), 'utf8')
 
 function compileView(source, id) {

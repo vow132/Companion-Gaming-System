@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
@@ -6,7 +7,7 @@ const createSource = readFileSync(
   new URL('../OrderCreate.vue', import.meta.url),
   'utf8'
 )
-const adminSource = readFileSync(new URL('../AdminView.vue', import.meta.url), 'utf8')
+const adminSource = readPageContractSource(new URL('../AdminView.vue', import.meta.url))
 
 function compileView(source, id) {
   const { descriptor, errors } = parse(source, { filename: id })

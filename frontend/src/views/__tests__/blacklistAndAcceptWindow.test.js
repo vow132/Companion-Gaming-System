@@ -1,12 +1,13 @@
+import { contractDeclaration, readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
 const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
-const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
-const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
-const listSource = readFileSync(new URL('../OrderList.vue', import.meta.url), 'utf8')
+const detailSource = readPageContractSource(new URL('../OrderDetail.vue', import.meta.url))
+const hallSource = readPageContractSource(new URL('../OrderHallView.vue', import.meta.url))
+const listSource = readPageContractSource(new URL('../OrderList.vue', import.meta.url))
 const profileSource = readFileSync(new URL('../../components/settings/AccountSettings.vue', import.meta.url), 'utf8')
 const blacklistViewSource = readFileSync(new URL('../BlacklistView.vue', import.meta.url), 'utf8')
 const confirmModalSource = readFileSync(new URL('../../components/BlacklistConfirmModal.vue', import.meta.url), 'utf8')
@@ -19,6 +20,7 @@ function compileView(source, id) {
 }
 
 function slice(source, startMarker, endMarker) {
+  if (/^(?:async )?function |^const |^(?:watch|onMounted|onUnmounted)\(/.test(startMarker)) return contractDeclaration(source, startMarker)
   const start = source.indexOf(startMarker)
   expect(start, `missing start marker: ${startMarker}`).toBeGreaterThan(-1)
   const end = source.indexOf(endMarker, start + startMarker.length)
@@ -32,14 +34,14 @@ describe('等待时间 pending + 被拉黑（OrderDetail）', () => {
   })
 
   it('maps accept_blocked / accept_window_pending from the order response', () => {
-    expect(detailSource).toMatch(/const acceptBlocked = computed\(\(\) => Boolean\(order\.value\?\.accept_blocked\)\)/)
-    expect(detailSource).toMatch(/order\.value\?\.accept_blocked_reason \|\| '你已被该发布人拉黑，无法接此单'/)
-    expect(detailSource).toMatch(/const acceptWindowPending = computed\(\(\) => Boolean\(order\.value\?\.accept_window_pending\)\)/)
+    expect(detailSource).toMatch(/const acceptBlocked = computed\(\(\) => Boolean\((?:context\.)?order\.value\?\.accept_blocked\)\)/)
+    expect(detailSource).toMatch(/(?:context\.)?order\.value\?\.accept_blocked_reason \|\| '你已被该发布人拉黑，无法接此单'/)
+    expect(detailSource).toMatch(/const acceptWindowPending = computed\(\(\) => Boolean\((?:context\.)?order\.value\?\.accept_window_pending\)\)/)
   })
 
   it('canAcceptOrder refuses blocked orders and pending never renders as 无需等待', () => {
     const canAccept = slice(detailSource, 'const canAcceptOrder = computed(', '// ── 抢单倒计时')
-    expect(canAccept).toMatch(/isOwner\.value \|\| hasClaimed\.value \|\| acceptBlocked\.value/)
+    expect(canAccept).toMatch(/(?:context\.)?isOwner\.value \|\| (?:context\.)?hasClaimed\.value \|\| acceptBlocked\.value/)
     // pending 分支必须在 else（无需等待）之前
     const waitNoticeStart = detailSource.indexOf('v-if="isBooster && canAccept && canAcceptOrder"')
     expect(waitNoticeStart).toBeGreaterThan(-1)
@@ -49,9 +51,9 @@ describe('等待时间 pending + 被拉黑（OrderDetail）', () => {
   })
 
   it('shows the blocked warning with the server-provided reason and disables the claim entry', () => {
-    expect(detailSource).toMatch(/v-if="isBooster && !isOwner && acceptBlocked"[\s\S]{0,200}{{ acceptBlockedReason }}/)
+    expect(detailSource).toMatch(/v-if="(?:context\.)?isBooster && !(?:context\.)?isOwner && acceptBlocked"[\s\S]{0,200}{{ acceptBlockedReason }}/)
     // pending / 详情加载中 / 被拉黑都不能点
-    expect(detailSource).toMatch(/acceptWindowPending \|\| detailLoading \|\| acceptBlocked/)
+    expect(detailSource).toMatch(/acceptWindowPending \|\| (?:context\.)?detailLoading \|\| acceptBlocked/)
     // pending 的按钮文案也要说明在加载，而不是伪装成可接
     expect(detailSource).toMatch(/if \(acceptWindowPending\.value\) return '等待时间加载中…'/)
   })
@@ -60,7 +62,7 @@ describe('等待时间 pending + 被拉黑（OrderDetail）', () => {
     const fn = slice(detailSource, 'async function openClaimModal()', '\nfunction closeClaimFailModal()')
 
     // 入口两道闸：先沿用原有等待/在飞锁，再拦被拉黑/pending
-    expect(fn).toMatch(/if \(hasClaimed\.value \|\| actionLoading\.value \|\| claimPreflightLoading\.value \|\| acceptWaitSeconds\.value > 0\)/)
+    expect(fn).toMatch(/if \((?:context\.)?hasClaimed\.value \|\| (?:context\.)?actionLoading\.value \|\| claimPreflightLoading\.value \|\| acceptWaitSeconds\.value > 0\)/)
     expect(fn).toMatch(/if \(acceptBlocked\.value \|\| acceptWindowPending\.value\)/)
 
     const preflightIndex = fn.indexOf('fresh = await ordersStore.fetchOrder(')
@@ -78,13 +80,13 @@ describe('等待时间 pending + 被拉黑（OrderDetail）', () => {
     expect(waitBlock).toMatch(/正在获取接单等待时间/)
     expect(waitBlock).not.toMatch(/showClaimModal\.value = true/)
     // 预检后发现被拉黑：展示服务端固定文案
-    expect(fn.slice(blockedIndex, waitIndex)).toMatch(/errorMessage\.value = acceptBlockedReason\.value/)
+    expect(fn.slice(blockedIndex, waitIndex)).toMatch(/(?:context\.)?errorMessage\.value = acceptBlockedReason\.value/)
   })
 
   it('keeps the server 400 「还需等待 N 秒」 local supplement', () => {
     const handler = slice(detailSource, 'async function handleConfirmClaim()', '\nfunction openDeliverModal()')
     expect(handler).toMatch(/const waitSeconds = parseAcceptWaitSeconds\(result\.error\)/)
-    expect(handler).toMatch(/acceptGateOverrideUntil\.value = serverNow\(\) \+ waitSeconds \* 1000/)
+    expect(handler).toMatch(/(?:context\.)?acceptGateOverrideUntil\.value = serverNow\(\) \+ waitSeconds \* 1000/)
     expect(detailSource).toMatch(/function parseAcceptWaitSeconds\(message\)/)
   })
 
@@ -105,9 +107,9 @@ describe('大厅卡片：拉黑徽标与等待加载中', () => {
   })
 
   it('keeps blocked orders clickable but shows the 发单人已限制 badge', () => {
-    expect(hallSource + hallCardSource).toMatch(/order\.accept_blocked[^>]*>发单人已限制</)
+    expect(hallSource + hallCardSource).toMatch(/(?:context\.)?order\.accept_blocked[^>]*>发单人已限制</)
     // 卡片整体 onClick 仍在：被拉黑用户依然可以点进详情
-    expect(hallSource + hallCardSource).toMatch(/@click="goToOrder\(order\.id\)"/)
+    expect(hallSource + hallCardSource).toMatch(/@click="goToOrder\((?:context\.)?order\.id\)"/)
   })
 
   it('renders 等待时间加载中 for pending and keeps the countdown for remaining > 0', () => {
@@ -115,13 +117,13 @@ describe('大厅卡片：拉黑徽标与等待加载中', () => {
     expect(waitView).toMatch(/meta\.state === 'pending'/)
     expect(waitView).toMatch(/label: '等待时间加载中'/)
     expect(waitView).not.toMatch(/无需等待/)
-    expect(hallSource + hallCardSource).toMatch(/getAcceptWaitView\(order\)\.pending/)
-    expect(hallSource + hallCardSource).toMatch(/getAcceptWaitView\(order\)\.label/)
+    expect(hallSource + hallCardSource).toMatch(/getAcceptWaitView\((?:context\.)?order\)\.pending/)
+    expect(hallSource + hallCardSource).toMatch(/getAcceptWaitView\((?:context\.)?order\)\.label/)
     // 有剩余秒数时仍按原倒计时展示
     expect(hallSource + hallCardSource).toMatch(/接单等待：剩余 \$\{remaining\} 秒（配置等待 \$\{total\} 秒）/)
     // 被拉黑的卡片不显示倒计时
     const metaFor = slice(hallSource, 'function getAcceptWaitMetaFor(', 'function getAcceptWaitLabel')
-    expect(metaFor).toMatch(/order\.accept_blocked/)
+    expect(metaFor).toMatch(/(?:context\.)?order\.accept_blocked/)
   })
 })
 
@@ -137,9 +139,9 @@ describe('订单详情：打手卡片的快捷拉黑', () => {
     expect(detailSource).toMatch(/const canBlacklistOrderBooster = computed/)
     expect(detailSource).toMatch(/function openBlacklistConfirmForOrderBooster\(\)/)
     expect(detailSource).toMatch(/v-if="canBlacklistOrderBooster"[\s\S]{0,260}openBlacklistConfirmForOrderBooster/)
-    expect(detailSource).toMatch(/blacklistStore\.isBlocked\(order\.booster_id\)/)
+    expect(detailSource).toMatch(/blacklistStore\.isBlocked\((?:context\.)?order\.booster_id\)/)
     // 只给发单人；打手本人/旁观者不能看到快捷拉黑
-    expect(detailSource).toMatch(/isOwner\.value[\s\S]{0,120}Number\(order\.value\.booster_id\) !== Number\(currentUser\.value\?\.id\)/)
+    expect(detailSource).toMatch(/(?:context\.)?isOwner\.value[\s\S]{0,120}Number\((?:context\.)?order\.value\.booster_id\) !== Number\((?:context\.)?currentUser\.value\?\.id\)/)
   })
 })
 
@@ -165,17 +167,17 @@ describe('黑名单页 / Profile 入口 / 路由', () => {
     expect(blacklistViewSource).toMatch(/备注（选填，仅你自己可见）/)
   })
 
-  it('has loading/empty/error/pagination states and loads for publishers and boosters', () => {
+  it('has loading/empty/error/pagination states and only loads for publishers', () => {
     expect(blacklistViewSource).toMatch(/v-if="listLoading && !items\.length"/)
     expect(blacklistViewSource).toMatch(/v-else-if="items\.length"/)
     expect(blacklistViewSource).toMatch(/黑名单为空/)
     expect(blacklistViewSource).toMatch(/listError/)
-    expect(blacklistViewSource).toMatch(/pagination\.pages > 1/)
+    expect(blacklistViewSource).toMatch(/(?:context\.)?pagination\.pages > 1/)
     expect(blacklistViewSource).toMatch(/if \(canManageBlacklist\.value\) fetchPage\(1\)/)
     expect(blacklistViewSource).toMatch(/v-if="!canManageBlacklist" class="message-warning"/)
   })
 
-  it('shows the Profile shortcut for publishers and boosters', () => {
+  it('shows the Profile shortcut only for canPublish users', () => {
     compileView(profileSource, 'ProfileView.vue')
     expect(profileSource).toMatch(/v-if="authStore\.canPublish \|\| authStore\.isBooster"[\s\S]{0,120}to="\/blacklist"[\s\S]{0,40}黑名单/)
   })

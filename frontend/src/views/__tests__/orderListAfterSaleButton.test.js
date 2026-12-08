@@ -1,3 +1,4 @@
+import { contractDeclaration, readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
 const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
@@ -5,10 +6,10 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
-const listSource = readFileSync(new URL('../OrderList.vue', import.meta.url), 'utf8')
-const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
-const walletSource = readFileSync(new URL('../WalletView.vue', import.meta.url), 'utf8')
-const adminSource = readFileSync(new URL('../AdminView.vue', import.meta.url), 'utf8')
+const listSource = readPageContractSource(new URL('../OrderList.vue', import.meta.url))
+const detailSource = readPageContractSource(new URL('../OrderDetail.vue', import.meta.url))
+const walletSource = readPageContractSource(new URL('../WalletView.vue', import.meta.url))
+const adminSource = readPageContractSource(new URL('../AdminView.vue', import.meta.url))
 const afterSalesPanelSource = readFileSync(new URL('../../components/admin/AdminAfterSalesPanel.vue', import.meta.url), 'utf8')
 const applySource = readFileSync(new URL('../AfterSaleApplyView.vue', import.meta.url), 'utf8')
 const routerSource = readFileSync(new URL('../../router/index.js', import.meta.url), 'utf8')
@@ -20,6 +21,7 @@ function compileView(source, id) {
 }
 
 function slice(source, startMarker, endMarker) {
+  if (/^(?:async )?function |^const |^(?:watch|onMounted|onUnmounted)\(/.test(startMarker)) return contractDeclaration(source, startMarker)
   const start = source.indexOf(startMarker)
   expect(start, `missing start marker: ${startMarker}`).toBeGreaterThan(-1)
   const end = source.indexOf(endMarker, start + startMarker.length)
@@ -36,12 +38,12 @@ describe('售后入口按钮（OrderDetail 右侧「操作」卡，2026-10-18 �
     const buttonIndex = detailSource.indexOf('goToAfterSaleApply(order.id)')
     expect(buttonIndex).toBeGreaterThan(-1)
     const button = detailSource.slice(buttonIndex - 600, buttonIndex + 400)
-    expect(button).toMatch(/v-if="isOwner && \(order\.status === 'COMPLETED' \|\| order\.status === 'CANCELLED'\)"/)
+    expect(button).toMatch(/v-if="(?:context\.)?isOwner && \((?:context\.)?order\.status === 'COMPLETED' \|\| (?:context\.)?order\.status === 'CANCELLED'\)"/)
     // 与「申请取消」同款通栏红胶囊：老板要求「红框跟申请取消一样」
     expect(button).toMatch(/class="od-ops__chip btn-danger w-full py-3"/)
     // pending 时改开状态弹窗（可查看案情并撤回）
-    expect(button).toMatch(/order\.after_sale_pending \? \(showAfterSaleStatusModal = true\) : goToAfterSaleApply\(order\.id\)/)
-    expect(button).toMatch(/\{\{ afterSaleApproved \? '售后已处理' : \(order\.after_sale_pending \? '售后处理中' : '售后'\) \}\}/)
+    expect(button).toMatch(/(?:context\.)?order\.after_sale_pending \? \(showAfterSaleStatusModal = true\) : goToAfterSaleApply\((?:context\.)?order\.id\)/)
+    expect(button).toMatch(/\{\{ (?:context\.)?afterSaleApproved \? '售后已处理' : \((?:context\.)?order\.after_sale_pending \? '售后处理中' : '售后'\) \}\}/)
   })
 
   it('sits directly above 重建订单 in the ops card (老板：放到「重建订单」上面)', () => {
@@ -53,8 +55,8 @@ describe('售后入口按钮（OrderDetail 右侧「操作」卡，2026-10-18 �
     const buttonIndex = detailSource.indexOf('goToAfterSaleApply(order.id)')
     const button = detailSource.slice(buttonIndex - 600, buttonIndex + 400)
     // 处理中只降不透明度，不能 :disabled —— 禁用后老板没法进弹窗撤诉
-    expect(button).toMatch(/:class="order\.after_sale_pending \? 'opacity-60' : ''"/)
-    expect(button).not.toMatch(/:disabled="order\.after_sale_pending"/)
+    expect(button).toMatch(/:class="(?:context\.)?order\.after_sale_pending \? 'opacity-60' : ''"/)
+    expect(button).not.toMatch(/:disabled="(?:context\.)?order\.after_sale_pending"/)
   })
 
   it('wires the boss-side AfterSaleStatusModal with withdraw refresh', () => {
@@ -64,7 +66,7 @@ describe('售后入口按钮（OrderDetail 右侧「操作」卡，2026-10-18 �
     // 撤回成功后静默刷新详情并重算「一单一裁」判据
     const withdrawn = slice(detailSource, 'function onAfterSaleWithdrawn(', '\n}')
     expect(withdrawn).toMatch(/ordersStore\.fetchOrder\(orderId, \{ silent: true \}\)/)
-    expect(withdrawn).toMatch(/refreshAfterSaleGate\(orderId\)/)
+    expect(withdrawn).toMatch(/(?:context\.)?refreshAfterSaleGate\(orderId\)/)
   })
 
   it('navigates to the after-sale apply route by name', () => {
@@ -98,7 +100,7 @@ describe('列表侧只读售后标记（OrderList 我的派单卡片）', () => 
 
 describe('售后申请路由', () => {
   it('registers /orders/:id/after-sale/apply as afterSaleApply', () => {
-    expect(routerSource).toMatch(/path: '\/orders\/:id\/after-sale\/apply'/)
+    expect(routerSource).toMatch(/path: '\/(?:context\.)?orders\/:id\/after-sale\/apply'/)
     expect(routerSource).toMatch(/name: 'afterSaleApply'/)
     expect(routerSource).toMatch(/component: \(\) => import\('@\/views\/AfterSaleApplyView\.vue'\)/)
     const routeStart = routerSource.indexOf("name: 'afterSaleApply'")
@@ -179,7 +181,7 @@ describe('钱包页售后保留金额（WalletView）', () => {
     expect(guard).toMatch(/await afterSalesStore\.fetchMyAfterSales\(\{ role: 'booster', status: 'pending' \}\)/)
     // 挂在 onMounted 的并行拉取里，不阻塞钱包首屏
     const mounted = slice(walletSource, 'onMounted(() => {', '\n})')
-    expect(mounted).toMatch(/fetchAfterSaleGuard\(\)/)
+    expect(mounted).toMatch(/(?:context\.)?fetchAfterSaleGuard\(\)/)
   })
 
   it('shows a reserve notice and permits requesting the unreserved balance', () => {
@@ -196,9 +198,9 @@ describe('钱包页售后保留金额（WalletView）', () => {
   it('raises the same block when the backend rejects the submit with the after-sale copy', () => {
     const submit = slice(walletSource, 'async function submitWithdrawal()', '\n}')
     const failure = submit.slice(submit.indexOf('} else {'))
-    expect(failure).toMatch(/withdrawMessage\.value = \{ type: 'error', text: result\.error \|\| '提交失败' \}/)
+    expect(failure).toMatch(/(?:context\.)?withdrawMessage\.value = \{ type: 'error', text: result\.error \|\| '提交失败' \}/)
     expect(failure).toMatch(/if \(\/售后\/\.test\(result\.error \|\| ''\)\)/)
-    expect(failure).toMatch(/afterSaleBlockedByServer\.value = true/)
+    expect(failure).toMatch(/(?:context\.)?afterSaleBlockedByServer\.value = true/)
   })
 })
 
@@ -213,7 +215,7 @@ describe('管理后台售后管理 tab（AdminView）', () => {
     expect(groups.find(group => group.label === '运营').items.flatMap(item => item.children || [item]))
       .toContainEqual(expect.objectContaining({ key: 'afterSales', label: '售后管理', roles: expect.arrayContaining(['OPERATOR']) }))
     expect(adminSource).toContain('watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })')
-    expect(adminSource).toContain("if (tab === 'afterSales') return fetchAfterSales(1)")
+    expect(adminSource).toMatch(/if \(tab === 'afterSales'\) return (?:context\.)?fetchAfterSales\(1\)/)
   })
 
   it('loads the list through the store with status/order/q filters', () => {
@@ -250,20 +252,23 @@ describe('管理后台售后管理 tab（AdminView）', () => {
     expect(section).toMatch(/openAfterSaleApproveModal\(item\)/)
     expect(section).toMatch(/openAfterSaleRejectModal\(item\)/)
 
-    const submit = slice(adminSource, 'async function submitModal()', '\n  closeModal()')
+    const submit = contractDeclaration(adminSource, 'async function submitAfterSaleDecision(')
     expect(submit).toMatch(/await afterSalesStore\.reviewAfterSale\(state\.afterSaleId, \{/)
     expect(submit).toMatch(/state\.type === 'after-sale-approve' \? 'approve' : 'reject'/)
     expect(submit).toMatch(/await fetchAfterSales\(afterSalesStore\.adminAfterSalesPagination\.page\)/)
   })
 
   it('requires a reject reason on the frontend like withdrawal rejection', () => {
-    const submit = slice(adminSource, 'async function submitModal()', '\n  closeModal()')
+    const submit = contractDeclaration(adminSource, 'async function submitAfterSaleDecision(')
+    const withdrawal = contractDeclaration(adminSource, 'async function submitWithdrawalDecision(')
     const guard = submit.slice(
       submit.indexOf("state.type === 'after-sale-reject'") - 40,
       submit.indexOf("state.type === 'after-sale-reject'") + 120,
     )
     expect(guard).toMatch(/if \(state\.type === 'after-sale-reject' && !state\.reason\.trim\(\)\)/)
     expect(guard).toMatch(/state\.error = '请填写驳回原因'/)
+    expect(withdrawal).toMatch(/state\.type === 'reject' && !state\.reason\.trim\(\)/)
+    expect(withdrawal).toMatch(/state\.error = '请填写驳回原因'/)
   })
 
   it('states the platform bears the service fee in the approve confirmation', () => {

@@ -1,9 +1,10 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
 const modalSource = readFileSync(new URL('../../components/AfterSaleStatusModal.vue', import.meta.url), 'utf8')
-const detailSource = readFileSync(new URL('../OrderDetail.vue', import.meta.url), 'utf8')
+const detailSource = readPageContractSource(new URL('../OrderDetail.vue', import.meta.url))
 const storeSource = readFileSync(new URL('../../stores/afterSales.js', import.meta.url), 'utf8')
 
 function compileView(source, id) {

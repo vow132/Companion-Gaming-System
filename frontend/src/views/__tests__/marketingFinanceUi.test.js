@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
@@ -5,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
 function read(path) {
-  return readFileSync(new URL(path, import.meta.url), 'utf8')
+  return readPageContractSource(new URL(path, import.meta.url))
 }
 
 const files = {

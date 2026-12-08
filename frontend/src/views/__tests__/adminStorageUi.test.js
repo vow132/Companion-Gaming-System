@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 /**
  * 后台「对象存储」UI 契约（source-contract 风格，与 orderFlowContracts.test.js 一致）。
  *
@@ -13,7 +14,7 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
-const adminSource = readFileSync(new URL('../AdminView.vue', import.meta.url), 'utf8')
+const adminSource = readPageContractSource(new URL('../AdminView.vue', import.meta.url))
 const componentSource = readFileSync(
   new URL('../../components/admin/AdminStorageSettings.vue', import.meta.url),
   'utf8'

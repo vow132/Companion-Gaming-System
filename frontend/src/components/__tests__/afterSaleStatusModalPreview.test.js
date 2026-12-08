@@ -1,3 +1,4 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
@@ -5,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 const modalSource = readFileSync(new URL('../AfterSaleStatusModal.vue', import.meta.url), 'utf8')
 const lightboxSource = readFileSync(new URL('../Lightbox.vue', import.meta.url), 'utf8')
 const mainCssSource = readFileSync(new URL('../../assets/main.css', import.meta.url), 'utf8')
-const adminSource = readFileSync(new URL('../../views/AdminView.vue', import.meta.url), 'utf8')
+const adminSource = readPageContractSource(new URL('../../views/AdminView.vue', import.meta.url))
 
 function compileView(source, id) {
   const { descriptor, errors } = parse(source, { filename: id })

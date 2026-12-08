@@ -1,8 +1,9 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
-const walletSource = readFileSync(new URL('../WalletView.vue', import.meta.url), 'utf8')
+const walletSource = readPageContractSource(new URL('../WalletView.vue', import.meta.url))
 
 function compileView(source, id) {
   const { descriptor, errors } = parse(source, { filename: id })

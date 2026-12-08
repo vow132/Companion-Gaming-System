@@ -1,669 +1,136 @@
 <script setup>
-import api from '@/utils/api'
-import { checkoutDraft, setCheckoutTrade } from '@/utils/checkoutDraft'
-import { rawKeyFor } from '@/utils/signedImage'
+
+
+
 import SignedImage from '@/components/SignedImage.vue'
 import DeliveredClaimsPanel from '@/components/wallet/DeliveredClaimsPanel.vue'
 import BoosterIncomePanel from '@/components/wallet/BoosterIncomePanel.vue'
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { ref } from 'vue'
 
-import { useAuthStore } from '@/stores/auth'
-import { useAfterSalesStore } from '@/stores/afterSales'
-import { useChatStore } from '@/stores/chat'
-import { useOrdersStore } from '@/stores/orders'
-import { useWalletStore } from '@/stores/wallet'
-import { useWithdrawalSettingsStore } from '@/stores/withdrawalSettings'
-import {
-  TRANSACTION_TYPE_META,
-  WITHDRAWAL_CHANNELS,
-  getChannelLabel,
-  getRechargeStatusMeta,
-  getTransactionTypeLabel,
-  getWithdrawalStatusLabel,
-  getWithdrawalStatusTagClass,
-} from '@/stores/wallet'
-import { getClaimSettlementMeta } from '@/utils/order'
-import { buildAfterSaleAssistMessage } from '@/utils/afterSaleAssist'
-import { formatCount, formatDateTime, formatOrderPrice, formatPrice, serverNow } from '@/utils/display'
-import { describeRefreshRule, quotaNotice, validateWithdrawAmount } from '@/utils/withdrawRules'
 
-const route = useRoute()
-const router = useRouter()
-const checkoutRecharge = ref(false)
-const resumeCheckout = computed(() => checkoutDraft(authStore.user?.id))
-const walletStore = useWalletStore()
-const authStore = useAuthStore()
-const ordersStore = useOrdersStore()
-const afterSalesStore = useAfterSalesStore()
-const chatStore = useChatStore()
-const withdrawalSettings = useWithdrawalSettingsStore()
-const inviteRecoveryDue = ref(0)
-const inviteRecoveryBusy = ref(false)
-const inviteRecoveryError = ref('')
-const inviteRecoveryPayment = computed(() => {
-  if (walletStore.walletError || walletStore.walletLoading) return 0
-  const balance = Number(walletStore.wallet?.available_balance)
-  if (!Number.isFinite(balance) || balance <= 0) return 0
-  return Math.min(Math.round(inviteRecoveryDue.value * 100), Math.round(balance * 100)) / 100
-})
 
-async function fetchInviteRecovery() {
-  if (authStore.isAdmin) return
-  const context = authStore.getSessionContext()
-  try {
-    const { data } = await api.get('/marketing/invite/recovery')
-    if (!authStore.isCurrentSession(context)) return
-    const due = Number(data?.recovery_due)
-    if (Number.isFinite(due) && due >= 0) inviteRecoveryDue.value = due
-  } catch {
-    // This optional explanation must not block balance and transaction loading.
-  }
-}
 
-async function repayInviteRecovery() {
-  if (inviteRecoveryBusy.value || inviteRecoveryPayment.value <= 0) return
-  const context = authStore.getSessionContext()
-  inviteRecoveryBusy.value = true
-  inviteRecoveryError.value = ''
-  try {
-    const { data } = await api.post('/marketing/invite/recovery', { amount: inviteRecoveryPayment.value })
-    if (!authStore.isCurrentSession(context)) return
-    const due = Number(data?.recovery_due)
-    if (Number.isFinite(due) && due >= 0) inviteRecoveryDue.value = due
-    await Promise.all([walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 }), walletStore.fetchQuota(), fetchInviteRecovery()])
-  } catch (error) {
-    if (authStore.isCurrentSession(context)) inviteRecoveryError.value = error.message || '偿还失败，请刷新余额后重试'
-  } finally {
-    inviteRecoveryBusy.value = false
-  }
-}
 
-// 钱包头部「提现」快捷入口：新用户常常不知道页面下方还有申请提现区，
-// 点按钮直接平滑滚过去，并短暂高亮目标卡片，避免只跳转、找不到落点。
-const withdrawSectionRef = ref(null)
-const withdrawHighlighted = ref(false)
-let withdrawHighlightTimer = null
 
-function scrollToWithdraw() {
-  withdrawSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  withdrawHighlighted.value = true
-  if (withdrawHighlightTimer) window.clearTimeout(withdrawHighlightTimer)
-  withdrawHighlightTimer = window.setTimeout(() => {
-    withdrawHighlighted.value = false
-  }, 1800)
-}
 
-// 到账倒计时按秒跳动：now 用服务器校准时间（设备本地时钟可能偏差数秒）
-const now = ref(serverNow())
-let countdownTimer = null
+import { getChannelLabel, getRechargeStatusMeta, getTransactionTypeLabel, getWithdrawalStatusLabel, getWithdrawalStatusTagClass } from '@/stores/wallet'
 
-// 交付后的订单按审核与自动结算拆分，避免把已审核记录继续显示为待审核。
-const reviewClaims = computed(() => ordersStore.myClaims)
-const pendingReviewClaims = computed(() => reviewClaims.value.filter((claim) => getClaimSettlementMeta(claim, now.value).isPendingReview))
-const pendingSettlementClaims = computed(() => reviewClaims.value.filter((claim) => getClaimSettlementMeta(claim, now.value).isPendingSettlement))
-const reviewLoading = computed(() => ordersStore.myClaimsLoading)
-const reviewPagination = computed(() => ordersStore.myClaimsPagination)
 
-async function fetchReviewClaims(page = 1) {
-  if (!authStore.isBooster) return
-  // 待审核/待结算共用 DELIVERED 列表；服务端分页，翻页展示全部而不是只看到前 20 条
-  await ordersStore.fetchMyClaims('DELIVERED', page, 20)
-}
+import { formatCount, formatDateTime, formatPrice } from '@/utils/display'
+import { describeRefreshRule } from '@/utils/withdrawRules'
 
-function handleReviewPage(page) {
-  if (page < 1 || page > reviewPagination.value.pages || page === reviewPagination.value.page) return
-  fetchReviewClaims(page)
-}
+import { useWalletPage } from '@/composables/wallet/useWalletPage'
 
-// ── 易支付充值 ──
-const rechargeConfig = computed(() => walletStore.rechargeConfig)
-const rechargeForm = ref({ amount: '', paymentMethod: '' })
-const rechargeError = ref('')
-const rechargeMessage = ref({ type: '', text: '' })
-const submittingRecharge = ref(false)
-const showRechargeModal = ref(false)
-
-function openRecharge() {
-  rechargeError.value = ''
-  rechargeMessage.value = { type: '', text: '' }
-  showRechargeModal.value = true
-}
-
-function closeRecharge() {
-  if (submittingRecharge.value) return
-  showRechargeModal.value = false
-}
-
-// 充值记录状态标签统一走 store 的 RECHARGE_STATUS_META（含 FAILED），
-// 避免用户端与后台「支付记录」两处文案各写一份、改一处漏一处。
-function getRechargeMethodLabel(type) {
-  return rechargeConfig.value.pay_methods.find((item) => item.type === type)?.name || type || '-'
-}
-
-// 充值方式配置到位后默认选中第一项（避免按钮组空选）
-watch(
+const {
+  route,
+  router,
+  walletStore,
+  authStore,
+  ordersStore,
+  afterSalesStore,
+  chatStore,
+  withdrawalSettings,
+  now,
+  countdownTimer,
+  balanceText,
+  balanceReady,
+  statCards,
+  transactions,
+  transactionsPagination,
+  myWithdrawals,
+  myWithdrawalsPagination,
+  myRecharges,
+  myRechargesPagination,
+  messageClass,
+  transactionDirection,
+  transactionAmountText,
+  transactionAmountClass,
+  handleTransactionsPage,
+  handleWithdrawalsPage,
+  refreshAll,
+  inviteRecoveryDue,
+  inviteRecoveryBusy,
+  inviteRecoveryError,
+  inviteRecoveryPayment,
+  fetchInviteRecovery,
+  repayInviteRecovery,
+  reviewClaims,
+  pendingReviewClaims,
+  pendingSettlementClaims,
+  reviewLoading,
+  reviewPagination,
+  fetchReviewClaims,
+  handleReviewPage,
+  checkoutRecharge,
+  resumeCheckout,
   rechargeConfig,
-  (config) => {
-    const methods = config?.pay_methods || []
-    if (methods.length && !methods.some((item) => item.type === rechargeForm.value.paymentMethod)) {
-      rechargeForm.value.paymentMethod = methods[0].type
-    }
-  },
-  { immediate: true }
-)
-
-// 易支付要求 POST 表单提交，用 params 构造隐藏表单并提交，把浏览器带到支付页
-function submitPayForm(payUrl, params) {
-  if (!payUrl || !params) return
-  const form = document.createElement('form')
-  form.method = 'POST'
-  form.action = payUrl
-  form.style.display = 'none'
-  Object.entries(params).forEach(([key, value]) => {
-    const input = document.createElement('input')
-    input.type = 'hidden'
-    input.name = key
-    input.value = String(value)
-    form.appendChild(input)
-  })
-  document.body.appendChild(form)
-  form.submit()
-  document.body.removeChild(form)
-}
-
-function validateRechargeForm() {
-  const amount = Number(rechargeForm.value.amount)
-  const min = Number(rechargeConfig.value.min_amount)
-  const minText = rechargeConfig.value.min_amount || '1.00'
-
-  if (rechargeForm.value.amount === '' || !Number.isFinite(amount) || amount < min) {
-    rechargeError.value = `充值金额不能低于 ${minText} 元`
-    return false
-  }
-  if (!rechargeForm.value.paymentMethod) {
-    rechargeError.value = '请选择支付方式'
-    return false
-  }
-  rechargeError.value = ''
-  return true
-}
-
-async function submitRecharge() {
-  rechargeMessage.value = { type: '', text: '' }
-  if (!validateRechargeForm()) {
-    return
-  }
-
-  submittingRecharge.value = true
-  const result = await walletStore.createRecharge(
-    Number(rechargeForm.value.amount),
-    rechargeForm.value.paymentMethod
-  )
-  submittingRecharge.value = false
-
-  if (!result.success) {
-    rechargeMessage.value = { type: 'error', text: result.error || '创建充值订单失败' }
-    return
-  }
-
-  rechargeMessage.value = { type: 'success', text: '正在跳转到支付页面…' }
-  showRechargeModal.value = false
-  if (checkoutRecharge.value && result.data?.trade_no) setCheckoutTrade(authStore.user.id, result.data.trade_no)
-  submitPayForm(result.data?.pay_url, result.data?.params)
-  await Promise.all([walletStore.fetchMyRecharges({ page: 1 }), walletStore.fetchWallet()])
-}
-
-function handleRechargesPage(page) {
-  if (page < 1 || page > myRechargesPagination.value.pages || page === myRechargesPagination.value.page) {
-    return
-  }
-  walletStore.fetchMyRecharges({ page })
-}
-
-async function fetchRechargeData() {
-  // 管理员同样可以充值（便于联调），因此不做角色区分
-  await Promise.all([
-    walletStore.fetchRechargeConfig(),
-  ])
-}
-
-// ── 保证金：可用余额转入保证金，按门槛匹配阶梯权益 ──
-const depositOverview = computed(() => walletStore.depositOverview)
-const depositForm = ref({ amount: '' })
-const depositError = ref('')
-const depositMessage = ref({ type: '', text: '' })
-const submittingDeposit = ref(false)
-
-// 保证金模式未开启但有余额时也要展示卡片，保证用户能把钱转回去
-const showDepositCard = computed(
-  () => Boolean(depositOverview.value?.enabled) || Number(depositOverview.value?.deposit_balance || 0) > 0
-)
-
-const depositWaitText = computed(() => {
-  const seconds = depositOverview.value?.wait_seconds
-  if (seconds == null) return '—'
-  return Number(seconds) === 0 ? '立即可接' : `${seconds} 秒`
-})
-
-const depositSettleText = computed(() => {
-  const raw = depositOverview.value?.settle_hours
-  // 留空（null）= 该档不承诺时长，按订单到账时效；不能当 0 显成「立即结算」
-  if (raw == null || raw === '') return '按订单时效'
-  const hours = Number(raw)
-  if (!Number.isFinite(hours) || hours < 0) return '—'
-  if (hours === 0) return '立即结算'
-  if (hours < 24) return `${hours} 小时`
-  if (hours % 24 === 0) return `${hours / 24} 天`
-  return `${hours} 小时`
-})
-
-const depositTierText = computed(() => {
-  const threshold = depositOverview.value?.current_threshold
-  return threshold == null ? '—' : `≥ ${formatPrice(threshold)}`
-})
-
-async function submitDepositTransfer() {
-  if (!authStore.isBooster) {
-    depositError.value = '老板账号仅可退回历史保证金，不能新增缴纳'
-    return
-  }
-  depositMessage.value = { type: '', text: '' }
-  const amount = Number(depositForm.value.amount)
-  if (!depositForm.value.amount || !Number.isFinite(amount) || amount <= 0) {
-    depositError.value = '请输入要转入的保证金金额'
-    return
-  }
-  if (depositOverview.value && amount > Number(depositOverview.value.available_balance)) {
-    depositError.value = '转入金额不能超过可用余额'
-    return
-  }
-  depositError.value = ''
-  submittingDeposit.value = true
-  const result = await walletStore.transferToDeposit(amount)
-  submittingDeposit.value = false
-  if (!result.success) {
-    depositMessage.value = { type: 'error', text: result.error || '转入保证金失败' }
-    return
-  }
-  depositMessage.value = { type: 'success', text: '保证金已转入并冻结' }
-  depositForm.value.amount = ''
-  await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 }), fetchReviewClaims()])
-}
-
-async function fetchDepositData() {
-  // 保证金只对打手开放，管理员接口返回 403
-  if (!authStore.isBooster) return
-  await walletStore.fetchDepositOverview()
-}
-
-const depositReturnForm = ref({ amount: '' })
-const depositReturnError = ref('')
-const submittingDepositReturn = ref(false)
-
-const hasDepositBalance = computed(() => Number(depositOverview.value?.deposit_balance || 0) > 0)
-
-async function submitDepositReturn() {
-  depositMessage.value = { type: '', text: '' }
-  const amount = Number(depositReturnForm.value.amount)
-  if (!depositReturnForm.value.amount || !Number.isFinite(amount) || amount <= 0) {
-    depositReturnError.value = '请输入要转回的保证金金额'
-    return
-  }
-  if (amount > Number(depositOverview.value?.deposit_balance || 0)) {
-    depositReturnError.value = '转回金额不能超过保证金余额'
-    return
-  }
-  if (!depositOverview.value?.can_return) {
-    depositReturnError.value = depositOverview.value?.return_block_reason || '当前不能转回余额'
-    return
-  }
-  depositReturnError.value = ''
-  submittingDepositReturn.value = true
-  const result = await walletStore.transferFromDeposit(amount)
-  submittingDepositReturn.value = false
-  if (!result.success) {
-    depositReturnError.value = result.error || '转回余额失败'
-    return
-  }
-  depositMessage.value = { type: 'success', text: '保证金已转回可用余额' }
-  depositReturnForm.value.amount = ''
-  await Promise.all([walletStore.fetchDepositOverview(), walletStore.fetchWallet(), walletStore.fetchTransactions({ page: 1 }), fetchReviewClaims()])
-}
-
-const withdrawForm = ref({ amount: '', channel: 'ALIPAY', account_name: '', account_no: '' })
-const formErrors = ref({})
-const withdrawMessage = ref({ type: '', text: '' })
-const submittingWithdrawal = ref(false)
-
-// 渠道开关：后台关闭的渠道在表单里禁用并标注（BANK 恒开），提交时服务端还会再拦一次
-const channelOptions = computed(() =>
-  WITHDRAWAL_CHANNELS.map((channel) => {
-    const enabled = withdrawalSettings.isChannelEnabled(channel.value)
-    return {
-      value: channel.value,
-      label: enabled ? channel.label : `${channel.label}（暂未开放）`,
-      enabled,
-    }
-  })
-)
-
-// 当前选中的渠道被后台关掉时（设置变更 / 缓存过期）在表单内提示更换
-const currentChannelDisabled = computed(() => {
-  const option = channelOptions.value.find((item) => item.value === withdrawForm.value.channel)
-  return option ? !option.enabled : false
-})
-
-// ── 收款二维码（ALIPAY / WECHAT 可选，PNG/JPEG/WebP ≤10MB）──
-function emptyQrcode() { return { image: null, uploading: false, error: '' } }
-const channelQrcodes = reactive({ ALIPAY: emptyQrcode(), WECHAT: emptyQrcode() })
-const channelQrcode = computed(() => channelQrcodes[withdrawForm.value.channel])
-const QRCODE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
-const QRCODE_MAX_SIZE = 10 * 1024 * 1024
-
-async function handleQrcodeChange(event) {
-  // 捕获本次上传所属的数据，即使用户在等待期间切换渠道也不会串码。
-  const attachment = channelQrcode.value
-  const file = event.target.files?.[0]
-  event.target.value = ''
-  if (!file || !attachment || attachment.uploading || submittingWithdrawal.value) return
-  attachment.error = ''
-  if (!QRCODE_TYPES.includes((file.type || '').toLowerCase())) {
-    attachment.error = '二维码仅支持 PNG、JPEG、WebP 图片'
-    return
-  }
-  if (file.size > QRCODE_MAX_SIZE) {
-    attachment.error = '二维码图片不能超过 10MB'
-    return
-  }
-  attachment.uploading = true
-  try {
-    const result = await walletStore.uploadWithdrawalQrcode(file)
-    if (result.success) attachment.image = result.data
-    else attachment.error = result.error || '二维码上传失败'
-  } finally {
-    attachment.uploading = false
-  }
-}
-
-function balanceText(field) {
-  const value = walletStore.wallet?.[field]
-  return value == null ? '—' : formatPrice(value)
-}
-const balanceReady = computed(() => walletStore.wallet != null && !walletStore.walletError && !walletStore.walletLoading)
-
-// 提现机会提示：now 每秒推进，跨过刷新点（如下午 12:00 / 间隔到期）时自动解除禁用
-const withdrawQuotaNotice = computed(() => quotaNotice(walletStore.quota, now.value))
-
-// 提现手续费：后台按百分比配置，申请时从提现金额中扣除，实际到账 = 申请金额 - 手续费。
-const withdrawalFeeRate = computed(() => {
-  const rate = Number(walletStore.quota?.withdrawal_fee_rate ?? 0)
-  return Number.isFinite(rate) && rate > 0 ? rate : 0
-})
-const withdrawalAmountValue = computed(() => {
-  const value = Number(withdrawForm.value.amount)
-  return Number.isFinite(value) && value > 0 ? value : 0
-})
-const withdrawalFeeAmount = computed(() => {
-  if (!withdrawalFeeRate.value || !withdrawalAmountValue.value) return 0
-  // 费率是百分数：100 × 5% = 5.00；四舍五入到分
-  return Math.round(withdrawalAmountValue.value * withdrawalFeeRate.value) / 100
-})
-const withdrawalNetAmount = computed(() =>
-  Math.max(withdrawalAmountValue.value - withdrawalFeeAmount.value, 0)
-)
-
-// 售后进行中冻结提现：打手有 PENDING 售后时禁用提交。
-// 双保险：列表拉到的进行中售后 + 提交时后端返回同样文案（列表竞态未刷新到）。
-const afterSaleBlockedByServer = ref(false)
-const afterSaleWithdrawBlocked = computed(() =>
-  !authStore.isAdmin
-  && (afterSalesStore.hasPendingBoosterAfterSale || afterSaleBlockedByServer.value)
-)
-
-async function fetchAfterSaleGuard() {
-  // 管理员无打手提现场景，/after-sales/mine 对管理员无意义，跳过
-  if (!authStore.isBooster) return
-  await afterSalesStore.fetchMyAfterSales({ role: 'booster', status: 'pending' })
-}
-
-// 售后兜底：暂时联系不上发单人时，从冻结提示条直达平台管理员会话，
-// 预填售后案情（金额取自进行中售后记录）。与 store 的
-// hasPendingBoosterAfterSale 同判据：PENDING 即进行中。
-const pendingAfterSale = computed(() => (
-  afterSalesStore.myAfterSales.find((item) => item?.status === 'PENDING') || null
-))
-const afterSaleAssistLoading = ref(false)
-
-async function contactPlatformForAfterSale() {
-  const pending = pendingAfterSale.value
-  if (!pending || afterSaleAssistLoading.value) {
-    return
-  }
-  afterSaleAssistLoading.value = true
-  try {
-    const result = await chatStore.startAdminConversation({
-      presetMessage: buildAfterSaleAssistMessage({ orderId: pending.order_id, amount: pending.amount }),
-    })
-    if (result.success && result.data) {
-      router.push({ name: 'chat-detail', params: { id: result.data.id } })
-    } else if (result.success) {
-      // stale：会话其实已在服务端创建成功，只是本地会话上下文已切换
-      withdrawMessage.value = { type: 'info', text: '会话已创建，请到消息中心查看' }
-    } else {
-      withdrawMessage.value = { type: 'error', text: result.error || '联系平台失败，请稍后重试' }
-    }
-  } catch (err) {
-    withdrawMessage.value = { type: 'error', text: err?.message || '联系平台失败，请稍后重试' }
-  } finally {
-    afterSaleAssistLoading.value = false
-  }
-}
-
-// 统计卡＝白卡同款，仅数字颜色区分语义（文档 5 节：可用余额/提现=ink-1、冻结=warning、收入=success）
-// 老板只下单不接单：没有「订单收入」，冻结的钱就是发单托管，按老板的说法展示
-const statCards = computed(() => [
-  { label: '可用余额', field: 'available_balance', valueClass: 'text-ink-1' },
-  { label: authStore.isBoss ? '托管中' : '冻结金额', field: 'frozen_balance', valueClass: 'text-warning' },
-  ...(authStore.isBoss ? [] : [{ label: '累计收入', field: 'total_income', valueClass: 'text-success' }]),
-  { label: '累计提现', field: 'total_withdrawn', valueClass: 'text-ink-1' },
-])
-
-const transactions = computed(() => walletStore.transactions)
-const transactionsPagination = computed(() => walletStore.transactionsPagination)
-const myWithdrawals = computed(() => walletStore.myWithdrawals)
-const myWithdrawalsPagination = computed(() => walletStore.myWithdrawalsPagination)
-const myRecharges = computed(() => walletStore.myRecharges)
-let paymentPollTimer
-let checkingPayment = false
-let walletMounted = false
-let paymentChecks = 0
-
-async function checkCheckoutPayment() {
-  const draft = checkoutDraft(authStore.user?.id)
-  if (!walletMounted || !draft?.tradeNo || document.hidden || checkingPayment) return
-  checkingPayment = true
-  clearTimeout(paymentPollTimer)
-  try {
-    const { data } = await api.get(`/wallet/recharge/mine/${encodeURIComponent(draft.tradeNo)}`)
-    if (!walletMounted || checkoutDraft(authStore.user?.id)?.tradeNo !== draft.tradeNo) return
-    if (data.status === 'SUCCESS') {
-      setCheckoutTrade(authStore.user.id, null)
-      await walletStore.fetchWallet()
-      if (walletMounted) router.replace({ name: 'boss-checkout', params: { id: draft.productId }, query: { resume: '1' } })
-      return
-    }
-    if (['FAILED', 'CLOSED'].includes(data.status)) {
-      setCheckoutTrade(authStore.user.id, null)
-      return
-    }
-  } catch { /* Temporary failures are retried while the order is pending. */ }
-  finally { checkingPayment = false }
-  if (++paymentChecks < 15 && walletMounted) paymentPollTimer = setTimeout(checkCheckoutPayment, 4000)
-}
-
-function resumePaymentCheck() {
-  if (!document.hidden) {
-    paymentChecks = 0
-    checkCheckoutPayment()
-  }
-}
-const myRechargesPagination = computed(() => walletStore.myRechargesPagination)
-
-function messageClass(type) {
-  if (type === 'success') return 'message-success'
-  if (type === 'error') return 'message-error'
-  return 'message-info'
-}
-
-function transactionDirection(item) {
-  const meta = TRANSACTION_TYPE_META[item.type]
-  const amount = Number(item.amount ?? 0)
-  if (!meta || meta.direction === 'auto') {
-    return amount >= 0 ? 'in' : 'out'
-  }
-  return meta.direction
-}
-
-function transactionAmountText(item) {
-  const amount = Math.abs(Number(item.amount ?? 0))
-  return `${transactionDirection(item) === 'in' ? '+' : '-'}${formatPrice(amount)}`
-}
-
-function transactionAmountClass(item) {
-  return transactionDirection(item) === 'in' ? 'text-success' : 'text-danger'
-}
-
-function validateWithdrawForm() {
-  const errors = {}
-
-  const amountError = validateWithdrawAmount(withdrawForm.value.amount, walletStore.wallet.available_balance)
-  if (amountError) {
-    errors.amount = amountError
-  }
-
-  if (!withdrawForm.value.account_name.trim()) {
-    errors.account_name = '请填写收款人姓名'
-  }
-
-  if (!withdrawForm.value.account_no.trim()) {
-    errors.account_no = '请填写收款账号'
-  }
-
-  formErrors.value = errors
-  return Object.keys(errors).length === 0
-}
-
-const withdrawalDisabled = computed(() => !balanceReady.value || submittingWithdrawal.value ||
-  walletStore.submitting || channelQrcode.value?.uploading || currentChannelDisabled.value || withdrawQuotaNotice.value.blocked)
-
-async function submitWithdrawal() {
-  if (withdrawalDisabled.value) return
-  withdrawMessage.value = { type: '', text: '' }
-  if (!validateWithdrawForm()) {
-    return
-  }
-
-  submittingWithdrawal.value = true
-  const payload = {
-    amount: Number(withdrawForm.value.amount),
-    channel: withdrawForm.value.channel,
-    account_name: withdrawForm.value.account_name.trim(),
-    account_no: withdrawForm.value.account_no.trim(),
-  }
-  const image = channelQrcode.value?.image
-  if (image?.url) {
-    payload.qrcode_url = rawKeyFor(image.url) || image.url
-  }
-  const result = await walletStore.createWithdrawal(payload)
-
-  if (result.success) {
-    const feeText = withdrawalFeeAmount.value > 0
-      ? `，扣除手续费 ${formatPrice(withdrawalFeeAmount.value)} 后预计到账 ${formatPrice(withdrawalNetAmount.value)}`
-      : ''
-    withdrawMessage.value = {
-      type: 'success',
-      text: `提现申请已提交${feeText}，请等待管理员审核打款`,
-    }
-    withdrawForm.value = {
-      amount: '',
-      channel: withdrawForm.value.channel,
-      account_name: withdrawForm.value.account_name,
-      account_no: withdrawForm.value.account_no,
-    }
-    formErrors.value = {}
-    channelQrcodes.ALIPAY = emptyQrcode()
-    channelQrcodes.WECHAT = emptyQrcode()
-    await Promise.all([
-      walletStore.fetchWallet(),
-      walletStore.fetchMyWithdrawals({ page: 1 }),
-      walletStore.fetchTransactions({ page: 1 }),
-      walletStore.fetchQuota(),
-    ])
-  } else {
-    withdrawMessage.value = { type: 'error', text: result.error || '提交失败' }
-    // 后端也以售后文案拒绝时（进行中售后列表还没刷新到的竞态），就地抬起冻结提示
-    if (/售后/.test(result.error || '')) {
-      afterSaleBlockedByServer.value = true
-    }
-  }
-  submittingWithdrawal.value = false
-}
-
-function handleTransactionsPage(page) {
-  if (page < 1 || page > transactionsPagination.value.pages || page === transactionsPagination.value.page) {
-    return
-  }
-  walletStore.fetchTransactions({ page })
-}
-
-function handleWithdrawalsPage(page) {
-  if (page < 1 || page > myWithdrawalsPagination.value.pages || page === myWithdrawalsPagination.value.page) {
-    return
-  }
-  walletStore.fetchMyWithdrawals({ page })
-}
-
-async function refreshAll() {
-  await Promise.all([
-    walletStore.fetchMyRecharges({ page: 1 }),
-    checkCheckoutPayment(),
-    walletStore.fetchWallet(),
-    walletStore.fetchTransactions({ page: 1 }),
-    walletStore.fetchMyWithdrawals({ page: 1 }),
-    walletStore.fetchQuota(),
-  ])
-}
-
-onMounted(() => {
-  walletMounted = true
-  fetchInviteRecovery()
-  document.addEventListener('visibilitychange', resumePaymentCheck)
-  // 从接单失败弹窗「去充值」跳转过来：直接打开充值弹层，并清掉 URL 参数避免重进再弹
-  if (route.query.recharge === '1' && !authStore.isAdmin) {
-    checkoutRecharge.value = resumeCheckout.value?.productId === Number(route.query.checkout)
-    openRecharge()
-    // 老板端下单余额不足时会带上差额（?amount=），直接预填充值金额
-    const amount = Number(route.query.amount)
-    if (Number.isFinite(amount) && amount > 0) rechargeForm.value.amount = String(Math.ceil(amount))
-    router.replace({ query: { ...route.query, recharge: undefined, amount: undefined, checkout: undefined } })
-  }
-  // 并行拉取：钱包数据与审核中报名单互不依赖，串行会放大远程库延迟
-  // 渠道开关单独一路：拉不到（如 403）不阻塞页面，isChannelEnabled 会按默认全开兜底
-  // 售后闸门同样单独一路：拉不到只当无进行中售后，不阻塞钱包页
-  Promise.all([refreshAll(), fetchReviewClaims(), fetchRechargeData(), fetchDepositData(), withdrawalSettings.fetchChannels(), fetchAfterSaleGuard()])
-  countdownTimer = window.setInterval(() => {
-    now.value = serverNow()
-  }, 1000)
-})
-
-onUnmounted(() => {
-  walletMounted = false
-  clearTimeout(paymentPollTimer)
-  document.removeEventListener('visibilitychange', resumePaymentCheck)
-  if (countdownTimer) window.clearInterval(countdownTimer)
-  if (withdrawHighlightTimer) window.clearTimeout(withdrawHighlightTimer)
-})
+  rechargeForm,
+  rechargeError,
+  rechargeMessage,
+  submittingRecharge,
+  showRechargeModal,
+  openRecharge,
+  closeRecharge,
+  getRechargeMethodLabel,
+  submitPayForm,
+  validateRechargeForm,
+  submitRecharge,
+  handleRechargesPage,
+  fetchRechargeData,
+  paymentPollTimer,
+  checkingPayment,
+  walletMounted,
+  paymentChecks,
+  checkCheckoutPayment,
+  resumePaymentCheck,
+  depositOverview,
+  canReturnHistoricalDeposit,
+  depositForm,
+  depositError,
+  depositMessage,
+  submittingDeposit,
+  showDepositCard,
+  depositWaitText,
+  depositSettleText,
+  depositTierText,
+  submitDepositTransfer,
+  fetchDepositData,
+  depositReturnForm,
+  depositReturnError,
+  submittingDepositReturn,
+  hasDepositBalance,
+  submitDepositReturn,
+  afterSaleBlockedByServer,
+  afterSaleWithdrawBlocked,
+  fetchAfterSaleGuard,
+  pendingAfterSale,
+  afterSaleAssistLoading,
+  contactPlatformForAfterSale,
+  withdrawSectionRef,
+  withdrawHighlighted,
+  withdrawHighlightTimer,
+  scrollToWithdraw,
+  withdrawForm,
+  formErrors,
+  withdrawMessage,
+  submittingWithdrawal,
+  channelOptions,
+  currentChannelDisabled,
+  emptyQrcode,
+  channelQrcodes,
+  channelQrcode,
+  QRCODE_TYPES,
+  QRCODE_MAX_SIZE,
+  handleQrcodeChange,
+  withdrawQuotaNotice,
+  withdrawalFeeRate,
+  withdrawalAmountValue,
+  withdrawalFeeAmount,
+  withdrawalNetAmount,
+  validateWithdrawForm,
+  withdrawalDisabled,
+  submitWithdrawal
+} = useWalletPage()
 </script>
 
 <template>
@@ -674,6 +141,7 @@ onUnmounted(() => {
           <p class="eyebrow">资金中心</p>
           <h1 class="section-title">我的钱包</h1>
           <div class="flex flex-wrap items-center gap-2.5">
+            <router-link v-if="canReturnHistoricalDeposit" :to="{ name: 'deposit' }" class="btn-secondary min-h-[44px] !px-6">退回历史保证金</router-link>
             <router-link v-if="resumeCheckout" class="btn-secondary" :to="{ name: 'boss-checkout', params: { id: resumeCheckout.productId }, query: { resume: '1' } }">返回结算</router-link>
             <button
               v-if="rechargeConfig.enabled"
@@ -690,7 +158,6 @@ onUnmounted(() => {
             >
               提现
             </button>
-            <router-link v-if="authStore.isBoss && balanceReady && Number(walletStore.wallet?.deposit_balance) > 0" :to="{ name: 'deposit' }" class="btn-secondary min-h-[44px] !px-6">退回历史保证金</router-link>
           </div>
           <!-- 后台没配置在线充值时给出去路：老板要先有余额才能下单 -->
           <p v-if="!rechargeConfig.enabled && !authStore.isAdmin" class="text-sm text-ink-2">

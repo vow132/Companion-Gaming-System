@@ -1,3 +1,4 @@
+import { contractDeclaration, readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
@@ -13,7 +14,7 @@ import {
   isClaimCancelPending,
 } from '@/utils/order'
 
-const listSource = readFileSync(new URL('../../views/OrderList.vue', import.meta.url), 'utf8')
+const listSource = readPageContractSource(new URL('../../views/OrderList.vue', import.meta.url))
 
 describe('申请取消中（CANCELLING）状态展示', () => {
   it('筛选项包含申请取消中且放在进行中之后', () => {
@@ -58,12 +59,8 @@ describe('售后中（AFTER_SALE）筛选值', () => {
 
   it('接单状态筛选也含售后中，且走后端过滤（fetchClaims 不对它特判）', () => {
     expect(listSource).toMatch(/\{ value: 'AFTER_SALE', label: '售后中' \}/)
-    const fetchStart = listSource.indexOf('async function fetchClaims(')
-    const fetchEnd = listSource.indexOf('function switchTab(')
-    expect(fetchStart).toBeGreaterThan(-1)
-    expect(fetchEnd).toBeGreaterThan(fetchStart)
-    const fetchBody = listSource.slice(fetchStart, fetchEnd)
-    expect(fetchBody).toContain('const serverStatus = claimStatus.value || undefined')
+    const fetchBody = contractDeclaration(listSource, 'async function fetchClaims(')
+    expect(fetchBody).toMatch(/const serverStatus = (?:context\.)?claimStatus\.value \|\| undefined/)
     expect(fetchBody).toContain('fetchMyClaims(serverStatus, page')
     expect(fetchBody).not.toContain("=== 'DISPUTED'")
   })

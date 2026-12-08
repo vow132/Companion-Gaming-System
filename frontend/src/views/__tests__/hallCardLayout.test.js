@@ -1,8 +1,9 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
-const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
+const hallSource = readPageContractSource(new URL('../OrderHallView.vue', import.meta.url))
 
 // Cards are now their own component; inspect that template directly.
 const cardZone = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')

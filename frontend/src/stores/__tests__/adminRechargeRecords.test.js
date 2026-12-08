@@ -1,9 +1,10 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 import { adminModuleGroups, resolveAdminTab } from '@/components/admin/adminModules'
 
-const adminSource = readFileSync(new URL('../../views/AdminView.vue', import.meta.url), 'utf8')
+const adminSource = readPageContractSource(new URL('../../views/AdminView.vue', import.meta.url))
 const recordsSource = readFileSync(
   new URL('../../components/admin/AdminRechargeRecords.vue', import.meta.url),
   'utf8'
@@ -106,10 +107,7 @@ describe('recharge status display metadata', () => {
   })
 
   it('user wallet page reuses the shared status meta instead of a private copy', () => {
-    const walletView = readFileSync(
-      new URL('../../views/WalletView.vue', import.meta.url),
-      'utf8'
-    )
+    const walletView = readPageContractSource(new URL('../../views/WalletView.vue', import.meta.url))
     expect(walletView).toMatch(/getRechargeStatusMeta/)
     // 旧的私有表已移除，避免两处文案不同步
     expect(walletView).not.toMatch(/const RECHARGE_STATUS_META = \{/)

@@ -1,10 +1,11 @@
+import { readPageContractSource } from "../../test/pageContractSource.js"
 import { readFileSync } from 'node:fs'
 const listCardSource = readFileSync(new URL('../../components/order/PublishedOrderCard.vue', import.meta.url), 'utf8')
 const hallCardSource = readFileSync(new URL('../../components/order/OrderHallCard.vue', import.meta.url), 'utf8')
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
 
-const hallSource = readFileSync(new URL('../OrderHallView.vue', import.meta.url), 'utf8')
+const hallSource = readPageContractSource(new URL('../OrderHallView.vue', import.meta.url))
 
 describe('order hall responsive cards', () => {
   it('keeps mobile single-column, tablet two-column, and desktop three-column grids', () => {
