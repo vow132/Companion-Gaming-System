@@ -29,7 +29,7 @@ export function useWalletLifecycle(context) {
         context.now.value = serverNow()
       }, 1000)
     })
-    
+
     onUnmounted(() => {
       context.walletMounted = false
       clearTimeout(context.paymentPollTimer)

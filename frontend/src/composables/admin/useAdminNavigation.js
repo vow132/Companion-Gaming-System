@@ -47,9 +47,9 @@ export function useAdminNavigation(context) {
 
   function installAdminNavigationEffects() {
     onMounted(() => { fetchTodos(); todoTimer = window.setInterval(fetchTodos, 30_000) })
-    
+
     onBeforeUnmount(() => window.clearInterval(todoTimer))
-    
+
     watch(activeTab, (tab) => refreshDashboard(tab), { immediate: true })
   }
 

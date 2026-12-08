@@ -22,7 +22,7 @@ export function useOrderCenterLifecycle(context) {
           page: Math.max(1, Number(route.query.page) || 1),
         })
       }
-    
+
       // 管理员不拉报名列表；若用户信息晚到（false → true），watch 会切到
       // "我的派单"并补拉一次派单列表（初始管理员的首屏请求只在这里发，不重复）。
       // 三个请求互不依赖，全部并行发出：跨境链路上每消掉一个串行 RTT，
@@ -39,7 +39,7 @@ export function useOrderCenterLifecycle(context) {
           : Promise.resolve(),
       ])
     })
-    
+
     onUnmounted(() => {
       window.clearTimeout(context.searchTimeout)
     })

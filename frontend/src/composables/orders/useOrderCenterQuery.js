@@ -188,7 +188,7 @@ export function useOrderCenterQuery(context) {
         applyAdminDefaultTab()
       }
     }, { immediate: true })
-    
+
     watch(() => route.query, (query) => {
       const qTab = query.tab === 'claims' && authStore.isBooster ? 'claims' : query.tab === 'published' ? 'published' : null
       const qGame = String(query.game || '')
@@ -198,7 +198,7 @@ export function useOrderCenterQuery(context) {
       const qClaimSearch = String(query.claim_q || '')
       const qClaimBoss = String(query.claim_boss || '')
       const qPage = Math.max(1, Number(query.page) || 1)
-    
+
       restoringFromQuery = true
       let changed = false
       if (qTab && activeTab.value !== qTab) { activeTab.value = qTab; changed = true }
@@ -216,7 +216,7 @@ export function useOrderCenterQuery(context) {
       }
       if (activeTab.value === 'claims' && context.claimsPagination.value.page !== qPage) changed = true
       nextTick(() => { restoringFromQuery = false })
-    
+
       if (changed) {
         if (activeTab.value === 'claims') {
           context.fetchClaims(qPage)
@@ -225,7 +225,7 @@ export function useOrderCenterQuery(context) {
         }
       }
     })
-    
+
     watch(searchGame, () => {
       window.clearTimeout(searchTimeout)
       // URL 恢复触发的变化已由 restore 流程直接拉取，防抖不必再补一枪
@@ -237,7 +237,7 @@ export function useOrderCenterQuery(context) {
         syncQuery(1)
       }, 300)
     })
-    
+
     watch(claimStatus, () => {
       if (!restoringFromQuery) handleClaimSearch()
     })

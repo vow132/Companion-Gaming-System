@@ -65,6 +65,8 @@ config.md
 !/scripts/offsite-backup.sh
 !/scripts/stream-production-layers.py
 !/scripts/warm-production-layers.py
+!/scripts/production-preflight.py
+!/scripts/cos-signature-preflight.py
 !/scripts/e2e_stack.py
 !/scripts/e2e_role_browser.py
 

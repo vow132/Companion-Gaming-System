@@ -83,7 +83,7 @@ export function useOrderDetailLifecycle(context) {
       },
       { immediate: true }
     )
-    
+
     // 订单状态广播（别人抢单/取消/派单/名额变化）：详情页快照原本只在挂载时
     // 拉一次，停留再久也不会更新，用户就会拿着过期数据点「接手订单」然后吃一个
     // "订单已被抢走"。这里订阅 WS 事件静默刷新（不切全局 loading，避免整页骨架屏）。
@@ -99,7 +99,7 @@ export function useOrderDetailLifecycle(context) {
         }
       }).catch(() => {})
     })
-    
+
     onMounted(() => {
       if (!context.claimCountdownTimer) {
         context.claimCountdownTimer = window.setInterval(() => {
@@ -109,7 +109,7 @@ export function useOrderDetailLifecycle(context) {
       document.addEventListener('visibilitychange', handleDetailVisibility)
       window.addEventListener('focus', handleDetailVisibility)
     })
-    
+
     onBeforeUnmount(() => {
       context.detailLoadSeq += 1
       context.reviewsLoadSeq += 1

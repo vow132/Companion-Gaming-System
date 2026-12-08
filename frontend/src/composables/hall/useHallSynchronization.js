@@ -295,12 +295,12 @@ export function useHallSynchronization(context) {
         startHallLifecycle()
       }
     })
-    
+
     // 新订单通知到达时立即更新可见大厅；若已有刷新在飞，排队补一次。
     watch(() => notificationsStore.newOrderNotificationVersion, () => {
       silentRefresh().catch(() => {})
     })
-    
+
     // 接单、取消、派单、抢单控制等状态变化会广播给所有在线大厅，
     // 避免其他打手继续看到已经失效的订单卡片。
     // 已在大厅当前 orders 缓存里的订单：applyOrderStateChange 已同步
@@ -322,7 +322,7 @@ export function useHallSynchronization(context) {
       if (knownInHall) return
       silentRefresh().catch(() => {})
     })
-    
+
     // 重连成功后补一次同步，覆盖断线期间错过的状态事件。
     // 同时按 WS 状态切换轮询节奏：断了走秒级短兜底（拥塞时自动退避），恢复后回到对账间隔。
     watch(() => chatStore.socketStatus, (status, previousStatus) => {
@@ -332,7 +332,7 @@ export function useHallSynchronization(context) {
       }
       restartHallTimer()
     })
-    
+
     onMounted(() => {
       context.loadMyCommission()
       hallUnmounted = false
@@ -347,7 +347,7 @@ export function useHallSynchronization(context) {
         startHallLifecycle()
       }
     })
-    
+
     onUnmounted(() => {
       hallUnmounted = true
       // 基线一并作废：卸载后不许任何残留状态影响下一次挂载的兜底判断
