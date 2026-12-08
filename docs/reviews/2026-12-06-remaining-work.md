@@ -28,9 +28,11 @@
 | 第二阶段 | `f09ddb4` | GitHub CI 与自动部署成功 |
 | 第三阶段 | `19e4840` | GitHub CI 与自动部署成功 |
 | 第四阶段 | `cd09f9e` | GitHub CI 与自动部署成功 |
-| 第五阶段 | `ff73fcf` 及后续 CI 修正 | 工具本地验收完成；最终 CI 与部署结果需收尾核验 |
+| 第五阶段 | `ff73fcf` → `77ecb21` | GitHub CI、镜像发布与自动部署成功 |
 
-第五阶段首次 CI 中，预检测试的 `asyncio.run()` 清空 pytest 共用循环，导致后续用例未进入业务逻辑。已改为异步测试直接 `await`，保留全部断言；预检、权限、语音资源和签名测试在同一进程连续运行，119 项全部通过，独立预检模式 40 项通过。最终发布结果以 [GitHub Actions](https://github.com/vow132/Companion-Gaming-System/actions) 为准。
+第五阶段首次 CI 中，预检测试的 `asyncio.run()` 清空 pytest 共用循环，导致后续用例未进入业务逻辑。已改为异步测试直接 `await`，保留全部断言；预检、权限、语音资源和签名测试在同一进程连续运行，119 项全部通过，独立预检模式 40 项通过，Redis 模式下预检与权限连续运行 50 项通过。
+
+[最终 GitHub CI 与部署记录](https://github.com/vow132/Companion-Gaming-System/actions/runs/48069522014) 全部成功，自动部署验收的功能版本为 [`77ecb21`](https://github.com/vow132/Companion-Gaming-System/commit/77ecb2117ac073d888feb06bb4e132a04eb540fd)。其后的收尾提交仅更新本文及分阶段记录，不改变已部署的功能代码。
 
 ## 仍需执行的生产事项
 
@@ -49,4 +51,4 @@
 
 ## 本地交接
 
-原工作区已同步已推送的 `main`。全部本轮阶段目录、草稿、辅助文件、测试数据与日志均在 `D:\study\game-boosting-platform-main/tmp` 内。原草稿归档于 `tmp/draft-before-final-sync-20261208`；过时辅助测试、重构脚本和测试报告归档于 `tmp/development-artifacts-20261208`，不会再参与正式测试或提交。用户原有的其他审查资料保留。
+原工作区已同步已推送的 `main`。本轮收尾的阶段目录和归档文件保存在工作区 `tmp` 内，其他测试缓存也限定在 `D:\study\game-boosting-platform-main` 内。原草稿归档于 `tmp/draft-before-final-sync-20261208`；过时辅助测试、重构脚本和测试报告归档于 `tmp/development-artifacts-20261208`，不会再参与正式测试或提交。临时 MySQL（13307）与 Redis（16379）已正常停止。用户原有的其他审查资料保留。
