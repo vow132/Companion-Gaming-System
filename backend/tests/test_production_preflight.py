@@ -1,6 +1,5 @@
 """Standalone read-only operations contract: run with pytest --noconftest."""
 
-import asyncio
 import hashlib
 import importlib.util
 import json
@@ -279,7 +278,8 @@ def test_cos_export_hashes_identity_and_uses_actual_signature_expiry():
     assert all(private not in output for private in (OLD_KEY, "private.invalid", "private-object", "private-signature"))
 
 
-def test_cos_database_commands_are_session_read_only_then_select_only(monkeypatch, capsys):
+@pytest.mark.asyncio
+async def test_cos_database_commands_are_session_read_only_then_select_only(monkeypatch, capsys):
     import sqlalchemy.ext.asyncio
 
     monkeypatch.setenv("DB_URL", "mysql+aiomysql://test@127.0.0.1/preflight_fixture")
@@ -324,7 +324,7 @@ def test_cos_database_commands_are_session_read_only_then_select_only(monkeypatc
 
     monkeypatch.setattr(sqlalchemy.ext.asyncio, "create_async_engine", lambda *args, **kwargs: Engine())
     from app.core import security
-    asyncio.run(signatures.main())
+    await signatures.main()
     assert commands == [
         "SET SESSION TRANSACTION READ ONLY",
         "COMMIT",
@@ -338,6 +338,6 @@ def test_cos_database_commands_are_session_read_only_then_select_only(monkeypatc
     assert result["current_key_id_status"] == "OBSERVED"
     assert OLD_KEY not in json.dumps(result)
     monkeypatch.setattr(security, "decrypt_text", lambda value: None)
-    asyncio.run(signatures.main())
+    await signatures.main()
     unknown = json.loads(capsys.readouterr().out)
     assert unknown["current_key_id_status"] == "UNKNOWN" and unknown["current_key_id_hash"] is None
