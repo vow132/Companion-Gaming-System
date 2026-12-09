@@ -279,7 +279,8 @@ async def _sign_keys(db, keys: list[str]) -> dict[str, str]:
     一次调用只做固定次数的 DB 往返（1 次查缓存行 + 1 次清理过期行 + 1 次
     批量 upsert + 1 次回读），与 key 数量无关；签名本身是本地 HMAC 计算。
     """
-    unique_keys = sorted({key for key in keys if is_public_key(key) or is_private_key(key)})
+    from app.services.media_access import is_voice_key
+    unique_keys = sorted({key for key in keys if (is_public_key(key) or is_private_key(key)) and not is_voice_key(key)})
     if not unique_keys:
         return {}
     private_keys = [key for key in unique_keys if is_private_key(key)]
@@ -475,17 +476,25 @@ async def sign_urls_in_payload(db, obj, viewer: User | None = None):
     urls: list[str] = []
     _collect_managed_urls(obj, urls)
     unique = {url: key_from_url(url) for url in urls}
+    from app.services.media_access import is_voice_key, voice_review_url
+    voice_urls = {}
+    for key in unique.values():
+        if key and is_voice_key(key):
+            owner_id = int(key.split("/")[1])
+            preview = viewer is not None and (_is_admin(viewer) or viewer.id == owner_id)
+            voice_urls[key] = voice_review_url(key) if preview else f"/uploads/{key}"
     keys = []
     order_urls = [url for url, key in unique.items() if key and key.startswith("orders/") and is_private_key(key)]
     if viewer and order_urls:
         allowed = set(order_urls) if _is_admin(viewer) else await _visible_order_attachment_urls(db, viewer, order_urls)
         keys.extend(unique[url] for url in allowed)
     for url, key in unique.items():
-        if not key or key.startswith("orders/"):
+        if not key or key.startswith("orders/") or is_voice_key(key):
             continue
         if is_public_key(key) or (viewer and await authorize_url(db, viewer, url)):
             keys.append(key)
     signed = await _sign_keys(db, keys)
+    signed.update(voice_urls)
     for key in keys:
         if is_private_key(key):
             signed.setdefault(key, local_media_url(key))
@@ -637,6 +646,13 @@ async def authorize_url(db, user: User | None, url: str) -> bool:
     key = key_from_url(url)
     if user is None or key is None:
         return False
+    from app.services.media_access import is_voice_key
+    if is_voice_key(key):
+        from app.services.profile_visibility import public_profile_condition
+        statement = select(User.id).where(User.id == int(key.split("/")[1]), User.voice_url == f"/uploads/{key}")
+        if not _is_admin(user) and user.id != int(key.split("/")[1]):
+            statement = statement.where(User.role == UserRole.BOOSTER, public_profile_condition())
+        return await db.scalar(statement) is not None
     if is_public_key(key):
         return True
     if not is_private_key(key):
@@ -676,5 +692,8 @@ async def resign_for_user(db, user: User | None, raw_url: str) -> str | None:
         return None
 
     key = key_from_url(raw_url)
+    from app.services.media_access import is_voice_key, voice_review_url
+    if is_voice_key(key):
+        return voice_review_url(key) if _is_admin(user) or user.id == int(key.split("/")[1]) else f"/uploads/{key}"
     signed = await sign_url(db, key)
     return signed or (local_media_url(key) if is_private_key(key) else raw_url)

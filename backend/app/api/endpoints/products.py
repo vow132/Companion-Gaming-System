@@ -8,6 +8,7 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Query, Request, UploadFile, status
+from pydantic import StringConstraints
 
 from app.api.chat_utils import send_order_system_message
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser, get_current_booster
@@ -33,6 +34,7 @@ from app.services.product_service import BoosterSort, ProductSort, get_product_s
 from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(tags=["老板端"])
+ProfileFilterTag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
 
 # ── 商品 ─────────────────────────────────────────────────────────────────
@@ -149,6 +151,10 @@ async def list_boosters(
     category_id: Annotated[int | None, Query(ge=1)] = None,
     product_id: Annotated[int | None, Query(ge=1)] = None,
     q: Annotated[str | None, Query(max_length=50)] = None,
+    hero: Annotated[ProfileFilterTag | None, Query(description="精确匹配擅长英雄标签")] = None,
+    rank_tag: Annotated[ProfileFilterTag | None, Query(description="精确匹配段位标签")] = None,
+    has_voice: Annotated[bool | None, Query(description="是否有语音介绍")] = None,
+    available_now: Annotated[bool | None, Query(description="当前是否处于常驻时段（UTC+8）")] = None,
     sort: BoosterSort = "default",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=50)] = 20,
@@ -159,6 +165,10 @@ async def list_boosters(
         category_id=category_id,
         product_id=product_id,
         q=q,
+        hero=hero,
+        rank_tag=rank_tag,
+        has_voice=has_voice,
+        available_now=available_now,
         sort=sort,
         page=page,
         page_size=page_size,
@@ -208,7 +218,7 @@ async def update_my_booster_profile(
         setattr(booster, key, value)
     await db.flush()
     profile = await get_product_service(db).get_booster_profile(booster.id, viewer=booster)
-    return await sign_urls_in_payload(db, profile)
+    return await sign_urls_in_payload(db, profile, booster)
 
 
 @router.post("/boosters/me/voice", summary="上传语音介绍")
@@ -229,4 +239,4 @@ async def delete_my_voice(db: DatabaseSession, booster: Annotated[User, Depends(
 @router.get("/boosters/{booster_id}", response_model=BoosterProfileDetail, summary="达人主页")
 async def get_booster_profile(booster_id: int, db: DatabaseSession, viewer: OptionalCurrentUser) -> BoosterProfileDetail:
     profile = await get_product_service(db).get_booster_profile(booster_id, viewer=viewer)
-    return await sign_urls_in_payload(db, profile)
+    return await sign_urls_in_payload(db, profile, viewer)

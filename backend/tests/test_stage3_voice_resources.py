@@ -386,7 +386,7 @@ async def test_decoder_unavailable_returns_503_without_asset(resource_pool, voic
         async with _request() as db:
             await voice_service.upload_voice(db, await db.get(User, voice_user), _audio())
     assert error.value.status_code == 503
-    assert not list(Path(settings.UPLOAD_DIR).rglob("*.wav"))
+    assert not any(path.is_file() for path in Path(settings.UPLOAD_DIR).rglob("*"))
 
 
 async def test_upload_limiter_bounds_file_reads_and_decoding(monkeypatch):

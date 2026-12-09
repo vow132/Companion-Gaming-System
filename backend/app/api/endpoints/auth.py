@@ -98,9 +98,14 @@ async def _user_response(db: AsyncSession, user: User) -> UserResponse:
     """
     setting = await get_or_create_site_setting(db)
     required = bool(setting.publish_permission_required)
+    from app.services.media_access import is_voice_key, voice_review_url
+    from app.services.url_signing import key_from_url
+    voice_key = key_from_url(user.voice_url)
+    voice_url = voice_review_url(voice_key) if voice_key and is_voice_key(voice_key) and int(voice_key.split("/")[1]) == user.id else user.voice_url
     return UserResponse.model_validate(user).model_copy(
         update={
-            "can_publish_effective": can_publish_effective(user, required=required)
+            "can_publish_effective": can_publish_effective(user, required=required),
+            "voice_url": voice_url,
         }
     )
 

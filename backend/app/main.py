@@ -442,11 +442,14 @@ class UploadCacheControlMiddleware:
         if scope["type"] == "http" and scope.get("path", "").startswith("/uploads/"):
             async def send_with_cache(message) -> None:
                 if message["type"] == "http.response.start":
-                    from app.services.media_access import is_public_key
+                    from app.services.media_access import is_public_key, is_voice_key
 
                     headers = MutableHeaders(scope=message)
-                    public = is_public_key(scope["path"].removeprefix("/uploads/"))
-                    if public and message["status"] in (200, 206, 304):
+                    key = scope["path"].removeprefix("/uploads/")
+                    public = is_public_key(key)
+                    if is_voice_key(key):
+                        headers["Cache-Control"] = "no-store"
+                    elif public and message["status"] in (200, 206, 304):
                         headers["Cache-Control"] = "public, max-age=31536000, immutable"
                     else:
                         headers["Cache-Control"] = "private, no-store"

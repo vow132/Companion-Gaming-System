@@ -1,6 +1,6 @@
 <script setup>
-/** 达人列表：搜索昵称 / ID，按接单状态、等级、分类筛选。 */
-import { onMounted, ref, watch } from 'vue'
+/** 达人列表：搜索昵称 / ID，按服务和结构化资料筛选。 */
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -37,19 +37,31 @@ const categoryId = ref(route.query.category ? Number(route.query.category) : nul
 const q = ref(route.query.q || '')
 const productId = ref(route.query.product || '')
 const productTitle = ref('')
+function queryText(value) { return typeof value === 'string' ? value : '' }
+function booleanQuery(value) { return value === 'true' || value === 'false' ? value : '' }
+function optionalBoolean(value) { return value === 'true' ? true : value === 'false' ? false : undefined }
+const hero = ref(queryText(route.query.hero))
+const rankTag = ref(queryText(route.query.rank_tag))
+const hasVoice = ref(booleanQuery(route.query.has_voice))
+const availableNow = ref(booleanQuery(route.query.available_now))
 
 const listError = ref('')
 const categoryError = ref(false)
 const moreBusy = ref(false)
 let request = 0
+let categoryRequest = 0
+let productRequest = 0
+let disposed = false
 
 async function loadCategories() {
+  const seq = ++categoryRequest
   categoryError.value = false
-  try { categories.value = await bossApi.categories() }
-  catch { categoryError.value = true }
+  try { const data = await bossApi.categories(); if (!disposed && seq === categoryRequest) categories.value = data }
+  catch { if (!disposed && seq === categoryRequest) categoryError.value = true }
 }
 
 async function load(reset = true) {
+  if (disposed) return
   if (!reset && (moreBusy.value || loading.value || page.value >= pages.value)) return
   const seq = ++request
   const next = reset ? 1 : page.value + 1
@@ -69,56 +81,81 @@ async function load(reset = true) {
       category_id: categoryId.value,
       product_id: productId.value,
       q: q.value.trim(),
+      hero: hero.value.trim() || undefined,
+      rank_tag: rankTag.value.trim() || undefined,
+      has_voice: optionalBoolean(hasVoice.value),
+      available_now: optionalBoolean(availableNow.value),
       page: next,
       page_size: 12,
     })
-    if (seq !== request) return
+    if (disposed || seq !== request) return
     page.value = next
     boosters.value = reset ? data.items : [...boosters.value, ...data.items]
     total.value = data.total
     pages.value = data.pages
   } catch {
-    if (seq === request) listError.value = '列表加载失败'
+    if (!disposed && seq === request) listError.value = '列表加载失败'
   } finally {
-    if (seq === request) { loading.value = false; moreBusy.value = false }
+    if (!disposed && seq === request) { loading.value = false; moreBusy.value = false }
   }
 }
 
 async function search() {
-  router.replace({
+  if (q.value.trim().length > 50) { listError.value = '搜索内容不能超过50字'; return }
+  if (Array.from(hero.value.trim()).length > 40 || Array.from(rankTag.value.trim()).length > 40) {
+    listError.value = '英雄和段位标签不能超过40字'
+    return
+  }
+  await router.replace({
     query: {
       status: status.value || undefined,
       level: level.value || undefined,
       category: categoryId.value || undefined,
       product: productId.value || undefined,
       q: q.value.trim() || undefined,
+      hero: hero.value.trim() || undefined,
+      rank_tag: rankTag.value.trim() || undefined,
+      has_voice: hasVoice.value || undefined,
+      available_now: availableNow.value || undefined,
     },
   })
 }
 
 function selectCategory(id) { categoryId.value = id; productId.value = ''; search() }
 function clearProduct() { productId.value = ''; search() }
+function clearFilters() { return router.replace({ query: {} }) }
+async function loadProductTitle() {
+  const seq = ++productRequest
+  const id = productId.value
+  productTitle.value = ''
+  if (!id) return
+  try { const data = await bossApi.product(id); if (!disposed && seq === productRequest) productTitle.value = data.title }
+  catch { if (!disposed && seq === productRequest) productTitle.value = `商品 #${id}` }
+}
 watch(() => route.query, (query) => {
   status.value = query.status || ''
   level.value = query.level || ''
   categoryId.value = query.category ? Number(query.category) : null
   q.value = query.q || ''
   productId.value = query.product || ''
+  hero.value = queryText(query.hero)
+  rankTag.value = queryText(query.rank_tag)
+  hasVoice.value = booleanQuery(query.has_voice)
+  availableNow.value = booleanQuery(query.available_now)
   load(true)
+  loadProductTitle()
 })
 
 function more() {
   load(false)
 }
 
-onMounted(async () => {
+onMounted(() => {
   loadCategories()
   load(true)
-  if (productId.value) {
-    try { productTitle.value = (await bossApi.product(productId.value)).title }
-    catch { productTitle.value = `商品 #${productId.value}` }
-  }
+  loadProductTitle()
 })
+onUnmounted(() => { disposed = true; request += 1; categoryRequest += 1; productRequest += 1 })
 </script>
 
 <template>
@@ -133,12 +170,19 @@ onMounted(async () => {
       <p v-if="listError" role="alert" class="my-3 text-sm bx-muted">{{ listError }} <button type="button" class="underline" @click="load(!boosters.length)">重试</button></p>
       <form class="search md:mt-8" role="search" @submit.prevent="search">
         <BxIcon name="search" :size="18" class="bx-faint" />
-        <input v-model="q" type="search" class="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜索陪玩昵称 / ID" aria-label="搜索达人" />
+        <input v-model="q" type="search" maxlength="50" class="min-w-0 flex-1 bg-transparent outline-none" placeholder="搜索陪玩昵称 / ID" aria-label="搜索达人" />
         <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
       </form>
       <button v-if="productId" type="button" class="bx-chip bx-chip-active mt-3" @click="clearProduct" :aria-label="`清除商品筛选 ${productTitle || productId}`">服务：{{ productTitle || `#${productId}` }} <span aria-hidden="true">×</span></button>
 
       <div class="mt-4 space-y-2.5">
+        <form class="grid gap-3 rounded-xl border bx-hairline p-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="达人资料筛选" @submit.prevent="search">
+          <label><span class="bx-field-label">擅长英雄</span><input v-model="hero" class="bx-input w-full" type="text" maxlength="40" placeholder="输入完整英雄名" /></label>
+          <label><span class="bx-field-label">段位标签</span><input v-model="rankTag" class="bx-input w-full" type="text" maxlength="40" placeholder="输入完整段位标签" /></label>
+          <label><span class="bx-field-label">语音介绍</span><select v-model="hasVoice" class="bx-input w-full" @change="search"><option value="">全部</option><option value="true">有语音介绍</option><option value="false">无语音介绍</option></select></label>
+          <label><span class="bx-field-label">常驻时段（UTC+8）</span><select v-model="availableNow" class="bx-input w-full" @change="search"><option value="">全部时段</option><option value="true">当前在常驻时段</option><option value="false">当前不在常驻时段</option></select></label>
+          <div class="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4"><button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">应用筛选</button><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" @click="clearFilters">清空全部筛选</button></div>
+        </form>
         <div class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
           <button
             v-for="item in STATUSES"

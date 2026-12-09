@@ -19,20 +19,28 @@ def wav(seconds=1):
     return output.getvalue()
 
 
-def test_audio_bounds_and_tag_removal():
+def decoded_mp3(data, tmp_path):
+    path = tmp_path / "normalized.mp3"
+    path.write_bytes(data)
+    result = subprocess.run([settings.FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-xerror",
+                             "-i", str(path), "-f", "s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
+                            capture_output=True, timeout=15, check=False)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    return result.stdout
+
+
+def test_audio_bounds_and_tag_removal(tmp_path):
     clean, ext, mime, duration = normalize_voice(wav(), ".wav")
-    assert (ext, mime, duration) == (".wav", "audio/wav", 1000)
-    with wave.open(BytesIO(clean), "rb") as decoded:
-        assert decoded.getnframes() == 16000
+    assert (ext, mime, duration) == (".mp3", "audio/mpeg", 1000)
+    assert len(decoded_mp3(clean, tmp_path)) == 16000 * 2
     with pytest.raises(ValueError, match="最长60"):
         normalize_voice(wav(61), ".wav")
     frames = (b"\xff\xfb\x90\x00" + b"\0" * 413) * 12
     id3 = b"ID3\x04\x00\x00\x00\x00\x00\x04" + b"test"
     clean, ext, mime, duration = normalize_voice(id3 + frames + b"TAG" + b"private".ljust(125, b"\0"), ".mp3")
-    assert ext == ".wav" and mime == "audio/wav" and duration > 0
+    assert ext == ".mp3" and mime == "audio/mpeg" and duration > 0
     assert b"private" not in clean
-    with wave.open(BytesIO(clean), "rb") as decoded:
-        assert decoded.getnchannels() == 1 and decoded.getframerate() == 16000
+    assert decoded_mp3(clean, tmp_path)
     with pytest.raises(ValueError):
         normalize_voice((b"\xff\xfb\x90\x00" + b"\xff" * 413) * 12, ".mp3")
 
@@ -59,10 +67,10 @@ def test_gapless_sixty_second_mp3_uses_decoded_duration(tmp_path, rate):
                              capture_output=True, timeout=15, check=False)
     assert encoded.returncode == 0, encoded.stderr.decode(errors="replace")
     clean, ext, mime, duration = normalize_voice(path.read_bytes(), ".mp3")
-    assert (ext, mime, duration) == (".wav", "audio/wav", 60000)
+    assert (ext, mime, duration) == (".mp3", "audio/mpeg", 60000)
     assert b"private fixture" not in clean
-    with wave.open(BytesIO(clean), "rb") as decoded:
-        assert decoded.getnframes() == 60 * 16000
+    assert len(clean) < 256 * 1024
+    assert len(decoded_mp3(clean, tmp_path)) == 60 * 16000 * 2
 
 
 async def test_voice_upload_replace_delete_and_profile_update(client, booster_user, registered_user):

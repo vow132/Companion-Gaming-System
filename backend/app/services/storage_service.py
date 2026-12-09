@@ -485,11 +485,14 @@ def _local_read(key: str) -> tuple[bytes, str] | None:
 
 
 def _cos_put(client, bucket: str, key: str, data: bytes, content_type: str) -> None:
+    from app.services.media_access import is_voice_key
+    voice_options = {"ACL": "private", "CacheControl": "no-store"} if is_voice_key(key) else {}
     client.put_object(
         Bucket=bucket,
         Body=data,
         Key=key,
         ContentType=content_type or "application/octet-stream",
+        **voice_options,
     )
 
 
@@ -826,6 +829,8 @@ _STREAM_CHUNK_BYTES = 1024 * 1024
 
 
 def _cos_upload_file(client, bucket: str, key: str, path: str, content_type: str) -> None:
+    from app.services.media_access import is_voice_key
+    voice_options = {"ACL": "private", "CacheControl": "no-store"} if is_voice_key(key) else {}
     client.upload_file(
         Bucket=bucket,
         Key=key,
@@ -833,6 +838,7 @@ def _cos_upload_file(client, bucket: str, key: str, path: str, content_type: str
         PartSize=_MULTIPART_PART_SIZE_MB,
         MAXThread=_MULTIPART_THREADS,
         ContentType=content_type or "application/octet-stream",
+        **voice_options,
     )
 
 

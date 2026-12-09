@@ -1,4 +1,4 @@
-"""Bounded MP3/PCM WAV introductions; preserve audio, strip ancillary tags."""
+"""Bounded MP3/PCM WAV introductions, stored as compact metadata-free MP3."""
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -6,6 +6,7 @@ import wave
 import os
 import subprocess
 import tempfile
+import time
 
 import anyio
 from fastapi import HTTPException, UploadFile
@@ -18,36 +19,42 @@ from app.services import storage_service
 
 MAX_VOICE_BYTES = 5 * 1024 * 1024
 MAX_VOICE_SECONDS = 60
+VOICE_SAMPLE_RATE = 16000
+MAX_ENCODED_VOICE_BYTES = 256 * 1024
+VOICE_TRANSCODE_TIMEOUT = 15
 
 
 class VoiceDecoderUnavailable(RuntimeError):
     pass
 
 
-def _decode_mp3(data: bytes) -> tuple[bytes, str, str, int]:
-    # A seekable input retains Xing/LAME gapless trimming. Decode to bounded raw
-    # PCM, then write a canonical WAV without tags or corrupt source frames.
+def _remaining_time(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError("音频解码超时，请更换文件")
+    return remaining
+
+
+def _decode_audio(data: bytes, format_name: str, deadline: float) -> bytes:
+    # A seekable input retains Xing/LAME gapless trimming. A fixed sample rate,
+    # mono output and a 61-second ceiling bound the decoded buffer below 2 MB.
     path = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".mp3", prefix="voice-decode-", delete=False) as source:
+        with tempfile.NamedTemporaryFile(suffix=f".{format_name}", prefix="voice-decode-", delete=False) as source:
             path = source.name
             source.write(data)
         command = [settings.FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-nostdin",
                    "-xerror", "-err_detect", "explode", "-protocol_whitelist", "file,pipe",
-                   "-f", "mp3", "-threads", "1", "-i", path, "-map", "0:a:0", "-t", "61", "-ac", "1",
-                   "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"]
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15,
+                   "-f", format_name, "-threads", "1", "-i", path, "-map", "0:a:0", "-t", "61", "-ac", "1",
+                   "-ar", str(VOICE_SAMPLE_RATE), "-threads", "1", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"]
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=_remaining_time(deadline),
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
         if result.returncode != 0 or not result.stdout or len(result.stdout) % 2:
-            raise ValueError("MP3内容损坏或无法播放")
+            raise ValueError("音频内容损坏或无法播放")
         sample_count = len(result.stdout) // 2
-        if sample_count > 60 * 16000 + 2:
+        if sample_count > MAX_VOICE_SECONDS * VOICE_SAMPLE_RATE + 2:
             raise ValueError("语音最长60秒")
-        output = BytesIO()
-        with wave.open(output, "wb") as clean:
-            clean.setparams((1, 2, 16000, sample_count, "NONE", "not compressed"))
-            clean.writeframes(result.stdout)
-        return output.getvalue(), ".wav", "audio/wav", round(sample_count / 16)
+        return result.stdout
     except FileNotFoundError as exc:
         raise VoiceDecoderUnavailable("语音解码服务暂不可用") from exc
     except subprocess.TimeoutExpired as exc:
@@ -58,6 +65,48 @@ def _decode_mp3(data: bytes) -> tuple[bytes, str, str, int]:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+
+
+def _encode_pcm(pcm: bytes, deadline: float) -> bytes:
+    # The encoder only sees our validated PCM, so source tags/images/chapters
+    # cannot survive. Seekable output keeps an accurate Xing gapless header.
+    path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp3", prefix="voice-encode-", delete=False) as output:
+            path = output.name
+        command = [settings.FFMPEG_BIN, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                   "-xerror", "-protocol_whitelist", "file,pipe", "-f", "s16le",
+                   "-ar", str(VOICE_SAMPLE_RATE), "-ac", "1", "-threads", "1", "-i", "pipe:0",
+                   "-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-threads", "1",
+                   "-c:a", "libmp3lame", "-b:a", "32k", "-ar", str(VOICE_SAMPLE_RATE), "-ac", "1",
+                   "-id3v2_version", "0", "-write_id3v1", "0", "-write_xing", "1",
+                   "-fs", str(MAX_ENCODED_VOICE_BYTES + 1), "-f", "mp3", path]
+        result = subprocess.run(command, input=pcm, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=_remaining_time(deadline),
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
+        if result.returncode != 0:
+            raise VoiceDecoderUnavailable("语音转码服务暂不可用")
+        with open(path, "rb") as output:
+            encoded = output.read(MAX_ENCODED_VOICE_BYTES + 1)
+        if not encoded or len(encoded) > MAX_ENCODED_VOICE_BYTES:
+            raise VoiceDecoderUnavailable("语音转码服务暂不可用")
+        return encoded
+    except FileNotFoundError as exc:
+        raise VoiceDecoderUnavailable("语音转码服务暂不可用") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("音频解码超时，请更换文件") from exc
+    finally:
+        if path:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+
+def _decode_mp3(data: bytes) -> tuple[bytes, str, str, int]:
+    deadline = time.monotonic() + VOICE_TRANSCODE_TIMEOUT
+    pcm = _decode_audio(data, "mp3", deadline)
+    return _encode_pcm(pcm, deadline), ".mp3", "audio/mpeg", round(len(pcm) * 1000 / (2 * VOICE_SAMPLE_RATE))
 
 
 def normalize_voice(data: bytes, suffix: str) -> tuple[bytes, str, str, int]:
@@ -79,7 +128,9 @@ def normalize_voice(data: bytes, suffix: str) -> tuple[bytes, str, str, int]:
             with wave.open(output, "wb") as clean:
                 clean.setparams((channels, width, rate, count, "NONE", "not compressed"))
                 clean.writeframes(frames)
-            return output.getvalue(), ".wav", "audio/wav", round(duration * 1000)
+            deadline = time.monotonic() + VOICE_TRANSCODE_TIMEOUT
+            pcm = _decode_audio(output.getvalue(), "wav", deadline)
+            return _encode_pcm(pcm, deadline), ".mp3", "audio/mpeg", round(duration * 1000)
         except (wave.Error, EOFError, OSError) as exc:
             raise ValueError("请上传有效的PCM WAV音频") from exc
     if suffix != ".mp3":

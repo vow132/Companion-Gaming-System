@@ -1,8 +1,10 @@
 # 修复进度与剩余工作
 
-最后更新：2026-12-08。复核起点：`b573636`。本文件替代 2026-12-06 的中断快照；原快照保存在本地 `tmp/development-artifacts-20261208/docs/reviews/2026-12-06-remaining-work.snapshot.md`。
+最后更新：2026-12-09。复核起点：`b573636`。本文件替代 2026-12-06 的中断快照；原快照保存在本地 `tmp/development-artifacts-20261208/docs/reviews/2026-12-06-remaining-work.snapshot.md`。
 
 **当前环境**：用户确认现有站点是演示站，尚未正式投入生产。CD 已接入该站点；GitHub 环境 `production` 中已有完整的 `DEPLOY_*` Secrets，部署成功记录已核验。`production` 是配置名称，不表示网站已正式运营。继续部署可直接使用现有 CD，无需重新提供部署 SSH 信息。
+
+2026-12-08 新收到的最终复核补充由[本轮修复与功能待办](2026-12-08-final-followup.md)跟踪，范围为语音巡检、音频体积、广场筛选与试听；下表记录此前五阶段交付。
 
 ## 已完成的代码修复
 

@@ -6,12 +6,13 @@ Boss-side catalog service (老板端，2026-11-29).
 服务费、标题替换都走同一条路径，只是跳过「发单权限」（买商品不是发自定义需求）。
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import json
 from typing import Literal
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import ttl_cache
@@ -64,6 +65,57 @@ BoosterSort = Literal["default", "level"]
 CARD_SERVICE_LIMIT = 4
 # 达人列表排序：可接单 > 忙碌 > 休息
 _WORK_STATUS_ORDER = {"AVAILABLE": 0, "BUSY": 1, "RESTING": 2}
+_PROFILE_TIMEZONE = timezone(timedelta(hours=8))
+
+
+def _booster_local_now() -> datetime:
+    return datetime.now(_PROFILE_TIMEZONE)
+
+
+def _regular_hours_condition(available_now: bool):
+    """Filter the same UTC+8 instant in both count and paginated SQL queries.
+
+    A recurring overnight slot ends on the following weekday, including Sunday
+    to Monday. Missing or null recurring schedules never count as availability.
+    """
+    current = _booster_local_now()
+    weekday = current.weekday()
+    clock = current.strftime("%H:%M")
+    condition = """
+        users.id IN (
+            SELECT profile_owner.id
+            FROM users AS profile_owner
+            JOIN JSON_TABLE(
+                profile_owner.regular_hours,
+                '$[*]' COLUMNS (
+                    weekday INTEGER PATH '$.weekday' NULL ON EMPTY NULL ON ERROR,
+                    start_time VARCHAR(5) PATH '$.start' NULL ON EMPTY NULL ON ERROR,
+                    end_time VARCHAR(5) PATH '$.end' NULL ON EMPTY NULL ON ERROR
+                )
+            ) AS profile_hours
+            WHERE JSON_TYPE(profile_owner.regular_hours) = 'ARRAY'
+              AND profile_hours.weekday BETWEEN 0 AND 6
+              AND profile_hours.start_time REGEXP '^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$'
+              AND profile_hours.end_time REGEXP '^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$'
+              AND (
+                  (profile_hours.start_time < profile_hours.end_time
+                   AND profile_hours.weekday = :profile_weekday
+                   AND profile_hours.start_time <= :profile_clock
+                   AND :profile_clock < profile_hours.end_time)
+                  OR
+                  (profile_hours.start_time > profile_hours.end_time
+                   AND ((profile_hours.weekday = :profile_weekday
+                         AND profile_hours.start_time <= :profile_clock)
+                        OR (profile_hours.weekday = :profile_previous_weekday
+                            AND :profile_clock < profile_hours.end_time)))
+              )
+        )
+    """
+    return text(condition if available_now else "NOT " + condition).bindparams(
+        profile_weekday=weekday,
+        profile_previous_weekday=(weekday - 1) % 7,
+        profile_clock=clock,
+    )
 
 
 def _pages(total: int, page_size: int) -> int:
@@ -595,6 +647,10 @@ class ProductService:
         category_id: int | None = None,
         product_id: int | None = None,
         q: str | None = None,
+        hero: str | None = None,
+        rank_tag: str | None = None,
+        has_voice: bool | None = None,
+        available_now: bool | None = None,
         sort: BoosterSort = "default",
         page: int = 1,
         page_size: int = 20,
@@ -604,6 +660,15 @@ class ProductService:
             filters.append(User.work_status == work_status)
         if level:
             filters.append(User.booster_level == level)
+        if hero is not None:
+            filters.append(func.json_contains(User.heroes, json.dumps(hero.strip(), ensure_ascii=False)) == 1)
+        if rank_tag is not None:
+            filters.append(func.json_contains(User.rank_tags, json.dumps(rank_tag.strip(), ensure_ascii=False)) == 1)
+        if has_voice is not None:
+            voice_present = func.length(func.trim(func.coalesce(User.voice_url, ""))) > 0
+            filters.append(voice_present if has_voice else ~voice_present)
+        if available_now is not None:
+            filters.append(_regular_hours_condition(available_now))
         if q and q.strip():
             keyword = q.strip()
             pattern = f"%{escape_like(keyword)}%"

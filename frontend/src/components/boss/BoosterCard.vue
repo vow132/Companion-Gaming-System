@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import BxIcon from '@/components/boss/BxIcon.vue'
 import { LEVEL_LABEL, WORK_STATUS_LABEL, formatMoney } from '@/api/boss'
@@ -12,7 +12,18 @@ const profile = computed(() => ({ name: 'boss-booster', params: { id: props.boos
 const initial = computed(() => Array.from(props.booster.username?.trim() || '')[0] || '·')
 const isAce = computed(() => props.booster.booster_level === 'ACE')
 const imageFailed = ref(false)
+const voiceElement = ref(null)
+const voiceFailed = ref(false)
 watch(() => props.booster.avatar_url, () => { imageFailed.value = false })
+watch(() => props.booster.voice_url, () => { voiceFailed.value = false })
+function playVoice(event) {
+  const audio = event.currentTarget
+  for (const other of audio.ownerDocument.querySelectorAll('audio[data-booster-voice]')) {
+    if (other !== audio && !other.paused) other.pause()
+  }
+}
+function retryVoice() { voiceFailed.value = false; voiceElement.value?.load() }
+onBeforeUnmount(() => { voiceElement.value?.pause() })
 </script>
 
 <template>
@@ -53,8 +64,15 @@ watch(() => props.booster.avatar_url, () => { imageFailed.value = false })
           <span>完成 {{ booster.completed_orders }} 单</span>
         </div>
         <p v-if="booster.bio" class="mt-2 line-clamp-2 text-[13px] leading-5 bx-muted">{{ booster.bio }}</p>
+        <div v-if="booster.heroes?.length || booster.rank_tags?.length" class="mt-2 flex flex-wrap gap-1 text-xs bx-muted"><span v-for="(label, index) in [...(booster.heroes || []), ...(booster.rank_tags || [])]" :key="index" class="max-w-full break-words rounded border bx-hairline px-1.5 py-0.5">{{ label }}</span></div>
       </div>
     </router-link>
+
+    <div v-if="booster.voice_url" class="booster-card__voice">
+      <p class="mb-2 text-xs bx-muted">语音介绍 <span v-if="booster.voice_duration_seconds">· {{ Math.ceil(booster.voice_duration_seconds) }}秒</span></p>
+      <audio :key="booster.voice_url" ref="voiceElement" :src="booster.voice_url" controls preload="none" data-booster-voice class="w-full min-w-0" :aria-label="`试听 ${booster.username} 的语音介绍`" @play="playVoice" @error="voiceFailed = true" />
+      <p v-if="voiceFailed" role="status" class="mt-2 text-xs bx-muted">语音暂时无法播放 <button type="button" class="underline" @click="retryVoice">重试</button></p>
+    </div>
 
     <div class="booster-card__services">
       <div v-if="booster.services?.length" class="flex flex-wrap items-center justify-between gap-x-2 text-xs bx-muted">
@@ -164,7 +182,8 @@ watch(() => props.booster.avatar_url, () => { imageFailed.value = false })
 .booster-card__status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #c9c8c4; }
 .booster-card__status--AVAILABLE::before { background: #87e1b2; }
 .booster-card__status--BUSY::before { background: #ffd17b; }
-.booster-card__identity, .booster-card__services { padding: 12px; }
+.booster-card__identity, .booster-card__services, .booster-card__voice { padding: 12px; }
+.booster-card__voice { padding-top: 0; }
 .booster-card__services { margin-inline: 12px; padding-inline: 0; border-top: 1px solid var(--card-border); }
 .booster-card__more { display: inline-flex; align-items: center; gap: 2px; min-height: 24px; }
 .booster-card__service {
@@ -194,6 +213,7 @@ watch(() => props.booster.avatar_url, () => { imageFailed.value = false })
 .booster-card .booster-card__profile:focus-visible { outline-offset: -3px; position: relative; z-index: 2; border-radius: 14px 14px 0 0; }
 @media (min-width: 768px) {
   .booster-card__identity { padding: 16px; }
+  .booster-card__voice { padding-inline: 16px; }
   .booster-card__services { margin-inline: 16px; padding-block: 12px 16px; }
   .booster-card__tier { inset: 16px auto auto 16px; }
   .booster-card__cover-meta { inset: auto 16px 16px; }

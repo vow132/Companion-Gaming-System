@@ -2,13 +2,14 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, or_, select
 
 from app.api.deps import DatabaseSession, get_current_admin
 from app.models.booster_service import BoosterService
 from app.models.review import Review
 from app.models.user import User, UserRole
+from app.schemas.booster_profile import ProfilePreferences
 from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/admin/moderation", tags=["admin-moderation"])
@@ -27,6 +28,34 @@ class ReviewModeration(BaseModel):
 class ProfileModeration(BaseModel):
     profile_hidden: bool
     reason: str = Field(default="后台达人资料巡检", max_length=500)
+
+
+class VoiceRemoval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(min_length=1, max_length=500)
+    expected_voice_url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_required(cls, value):
+        if not value.strip():
+            raise ValueError("请填写处理原因")
+        return value.strip()
+
+
+class ProfileDetailsModeration(ProfilePreferences):
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_required(cls, value):
+        return VoiceRemoval.reason_required(value)
+
+    @model_validator(mode="after")
+    def details_required(self):
+        if not self.model_fields_set.intersection({"heroes", "rank_tags", "regular_hours"}):
+            raise ValueError("请选择需要处理的资料字段")
+        return self
 
 
 async def _list(db, model, filters, page, page_size):
@@ -94,7 +123,35 @@ async def list_boosters(db: DatabaseSession, current_admin: Annotated[User, Depe
         filters.append(or_(User.username.contains(q.strip(), autoescape=True), User.bio.contains(q.strip(), autoescape=True)))
     rows, total = await _list(db, User, filters, page, page_size)
     return await sign_urls_in_payload(db, {"items": [{"id": row.id, "username": row.username,
-                "avatar_url": row.avatar_url, "bio": row.bio, "profile_hidden": row.profile_hidden} for row in rows], "total": total}, current_admin)
+                "avatar_url": row.avatar_url, "bio": row.bio, "profile_hidden": row.profile_hidden,
+                "voice_url": row.voice_url, "voice_duration_seconds": row.voice_duration_seconds,
+                "heroes": row.heroes or [], "rank_tags": row.rank_tags or [],
+                "regular_hours": row.regular_hours or []} for row in rows], "total": total}, current_admin)
+
+
+@router.delete("/boosters/{booster_id}/voice")
+async def remove_voice(booster_id: int, payload: VoiceRemoval, db: DatabaseSession,
+                       current_admin: Annotated[User, Depends(get_current_admin)]):
+    from app.services.voice_moderation_service import remove_booster_voice
+    if audit := db.info.get("admin_audit"):
+        audit.reason = payload.reason
+    return await remove_booster_voice(db, booster_id, payload.expected_voice_url)
+
+
+@router.patch("/boosters/{booster_id}/details")
+async def moderate_details(booster_id: int, payload: ProfileDetailsModeration, db: DatabaseSession,
+                           current_admin: Annotated[User, Depends(get_current_admin)]):
+    row = await db.scalar(select(User).where(User.id == booster_id, User.role == UserRole.BOOSTER)
+                          .with_for_update().execution_options(populate_existing=True))
+    if row is None:
+        raise HTTPException(404, "达人不存在")
+    for key, value in payload.model_dump(exclude_unset=True, exclude={"reason"}).items():
+        setattr(row, key, value)
+    if audit := db.info.get("admin_audit"):
+        audit.reason = payload.reason
+    await db.flush()
+    return {"id": row.id, "heroes": row.heroes or [], "rank_tags": row.rank_tags or [],
+            "regular_hours": row.regular_hours or []}
 
 
 @router.patch("/boosters/{booster_id}")
