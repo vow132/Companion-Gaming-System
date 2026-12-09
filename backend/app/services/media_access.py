@@ -65,11 +65,14 @@ def valid_voice_review_signature(key: str, query: bytes) -> bool:
         fields = parse_qs(query.decode("ascii"), max_num_fields=2, strict_parsing=True)
         if set(fields) != {"review_expires", "review_signature"} or any(len(values) != 1 for values in fields.values()):
             return False
+        signature = fields["review_signature"][0]
+        if not re.fullmatch(r"[a-f0-9]{64}", signature):
+            return False
         expiry = int(fields["review_expires"][0])
         message = f"voice-review-v1\n{key}\n{expiry}".encode()
         expected = hmac.new(settings.SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()
-        return time.time() < expiry <= time.time() + 300 and hmac.compare_digest(fields["review_signature"][0], expected)
-    except (KeyError, UnicodeError, ValueError, OverflowError):
+        return time.time() < expiry <= time.time() + 300 and hmac.compare_digest(signature, expected)
+    except (KeyError, TypeError, UnicodeError, ValueError, OverflowError):
         return False
 
 
