@@ -5,16 +5,20 @@
 
 FROM python:3.13-slim-trixie AS python-base
 
-# The Python image can predate Debian's OpenSSL security release. Installing
+# The Python image can predate Debian's OpenSSL/glibc security releases. Installing
 # unrelated packages does not upgrade an already satisfied libssl dependency.
-# Request all three packages explicitly from the image's signed Debian sources,
+# Request the patched packages explicitly from the image's signed Debian sources,
 # and fail the build if a stale mirror cannot supply the patched ABI-compatible
 # version. Both builder and production inherit the updated TLS libraries.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssl libssl3t64 openssl-provider-legacy \
+    && apt-get install -y --no-install-recommends openssl libssl3t64 openssl-provider-legacy libc6 libc-bin \
     && for package in openssl libssl3t64 openssl-provider-legacy; do \
         version="$(dpkg-query -W -f='${Version}' "$package")" || exit 1; \
         dpkg --compare-versions "$version" ge '3.5.10-1~deb13u1' || exit 1; \
+    done \
+    && for package in libc6 libc-bin; do \
+        version="$(dpkg-query -W -f='${Version}' "$package")" || exit 1; \
+        dpkg --compare-versions "$version" ge '2.41-12+deb13u6' || exit 1; \
     done \
     && python -c 'import ssl; assert ssl.OPENSSL_VERSION_INFO >= (3, 5, 0, 10, 0), ssl.OPENSSL_VERSION' \
     && rm -rf /var/lib/apt/lists/*
