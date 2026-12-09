@@ -1,6 +1,6 @@
 # 最终复核补充修复与后续功能
 
-复核基准：`b573636..a2e25ea`。收到报告日期：2026-12-08；本轮验证日期：2026-12-09。当前部署目标为演示站，沿用已有 GitHub CD 环境 `production`。
+复核基准：`b573636..a2e25ea`。收到报告日期：2026-12-08；本地验证日期：2026-12-09；发布收尾日期：2026-12-10。当前部署目标为演示站，沿用已有 GitHub CD 环境 `production`。
 
 ## 本轮代码范围
 
@@ -14,9 +14,13 @@
 
 时段筛选使用显式资料 owner 和 `JSON_TABLE` 连接，再按 ID 子查询筛选，避免 MySQL 8.2 将相关 `EXISTS` 优化为 semijoin 时丢失外层行上下文；不修改数据库全局优化设置。起止、跨午夜、周末、空值和显式false已实际验证。
 
-GitHub CI 与演示站发布结果待此次推送后核验。操作说明见[语音巡检](../operations/voice-moderation.md)和[语音格式](../operations/voice-introductions.md)。旧传播链接和已下载副本的限制详见语音巡检说明。
+本轮最终功能版本为 [`21cae58`](https://github.com/vow132/Companion-Gaming-System/commit/21cae58ed282ad3f2b090341f81314ea5ac2bfad)。[最终GitHub CI与演示站部署](https://github.com/vow132/Companion-Gaming-System/actions/runs/48337533078) 全部成功，包括前端、八组后端分片、迁移、镜像备份恢复、端到端、安全扫描、镜像发布及自动部署。后续收尾提交仅更新验收文档，不改变已部署代码。
 
-首次功能提交 `ab67181` 的 GitHub 端到端业务检查26/26通过，但镜像扫描识别到基础镜像的glibc高危漏洞 `CVE-2026-136270`（`libc6`/`libc-bin`）。补充在Docker基础阶段显式安装两个系统库并要求版本至少 `2.41-12+deb13u6`，构建和运行阶段共同继承，镜像扫描门槛保持不变；后续CI核验实际安装版本与扫描结果。
+此前功能与镜像安全更新 `b2e5a8b` 也通过[完整CI和演示站部署](https://github.com/vow132/Companion-Gaming-System/actions/runs/48329878131)；最终版本进一步包括非法试听签名参数防护。
+
+操作说明见[语音巡检](../operations/voice-moderation.md)和[语音格式](../operations/voice-introductions.md)。旧传播链接和已下载副本的限制详见语音巡检说明。本地临时MySQL、Redis和浏览器预览已停止；原有审查资料、草稿及测试日志保留在指定工作区内。
+
+首次功能提交 `ab67181` 的 GitHub 端到端业务检查26/26通过，但镜像扫描识别到基础镜像的glibc高危漏洞 `CVE-2026-136270`（`libc6`/`libc-bin`）。补充在Docker基础阶段显式安装两个系统库并要求版本至少 `2.41-12+deb13u6`，构建和运行阶段共同继承，镜像扫描门槛保持不变；后续CI已验证实际构建、镜像安全扫描和备份恢复通过。
 
 最后补充拒绝非ASCII、非64位十六进制和重复的试听签名参数，避免伪造参数在HMAC比较时触发HTTP 500；有效试听能力仍绑定文件和期限，七项独立参数回归覆盖非法及合法输入。
 

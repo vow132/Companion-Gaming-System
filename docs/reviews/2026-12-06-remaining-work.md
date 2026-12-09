@@ -1,6 +1,6 @@
 # 修复进度与剩余工作
 
-最后更新：2026-12-09。复核起点：`b573636`。本文件替代 2026-12-06 的中断快照；原快照保存在本地 `tmp/development-artifacts-20261208/docs/reviews/2026-12-06-remaining-work.snapshot.md`。
+最后更新：2026-12-10。复核起点：`b573636`。本文件替代 2026-12-06 的中断快照；原快照保存在本地 `tmp/development-artifacts-20261208/docs/reviews/2026-12-06-remaining-work.snapshot.md`。
 
 **当前环境**：用户确认现有站点是演示站，尚未正式投入生产。CD 已接入该站点；GitHub 环境 `production` 中已有完整的 `DEPLOY_*` Secrets，部署成功记录已核验。`production` 是配置名称，不表示网站已正式运营。继续部署可直接使用现有 CD，无需重新提供部署 SSH 信息。
 
@@ -33,10 +33,13 @@
 | 第三阶段 | `19e4840` | GitHub CI 与自动部署成功 |
 | 第四阶段 | `cd09f9e` | GitHub CI 与自动部署成功 |
 | 第五阶段 | `ff73fcf` → `77ecb21` | GitHub CI、镜像发布与自动部署成功 |
+| 第六阶段 | `ab67181` → `b2e5a8b` → `21cae58` | 全部CI、镜像发布及演示站部署成功 |
 
 第五阶段首次 CI 中，预检测试的 `asyncio.run()` 清空 pytest 共用循环，导致后续用例未进入业务逻辑。已改为异步测试直接 `await`，保留全部断言；预检、权限、语音资源和签名测试在同一进程连续运行，119 项全部通过，独立预检模式 40 项通过，Redis 模式下预检与权限连续运行 50 项通过。
 
-[最终 GitHub CI 与部署记录](https://github.com/vow132/Companion-Gaming-System/actions/runs/48069522014) 全部成功，自动部署验收的功能版本为 [`77ecb21`](https://github.com/vow132/Companion-Gaming-System/commit/77ecb2117ac073d888feb06bb4e132a04eb540fd)。其后的收尾提交仅更新本文及分阶段记录，不改变已部署的功能代码。
+[第五阶段 GitHub CI 与部署记录](https://github.com/vow132/Companion-Gaming-System/actions/runs/48069522014) 全部成功，自动部署验收的功能版本为 [`77ecb21`](https://github.com/vow132/Companion-Gaming-System/commit/77ecb2117ac073d888feb06bb4e132a04eb540fd)。该阶段的文档收尾只更新记录；第六阶段新增功能和验证见上方补充链接。
+
+[第六阶段最终CI与演示站部署](https://github.com/vow132/Companion-Gaming-System/actions/runs/48337533078) 全部成功，已部署功能版本为 `21cae58`。本轮完成语音/标签巡检与逐条删除、紧凑MP3、广场增强筛选与卡片试听，同时修复镜像glibc漏洞和非法签名参数500边界；后续收尾提交仅更新文档。
 
 ## 正式运营前的核验与条件性资金事项
 
