@@ -64,6 +64,9 @@ export const useChatStore = defineStore('chat', () => {
   const conversations = ref([])
   const activeConversationId = ref(null)
   const messagesByConversation = ref({})
+  // Keep review decisions even when a message is not loaded yet or an older
+  // history response is still in flight. They belong to this chat session.
+  const messageRiskUpdates = new Map()
   const unreadTotal = ref(0)
   const unreadByConversation = ref({})
   const socket = ref(null)
@@ -186,6 +189,22 @@ export const useChatStore = defineStore('chat', () => {
     return entry ? Number(entry[0]) : null
   }
 
+  function applyMessageRiskUpdate(conversationId, message) {
+    const key = `${Number(conversationId)}:${Number(message.id)}`
+    let update = messageRiskUpdates.get(key)
+    const revision = Number(message.meta_json?.risk_revision || 0)
+    if (Number.isInteger(revision) && revision > 0 && (!update || revision > update.revision)) {
+      update = { revision, reminder: message.meta_json?.risk_reminder || null }
+      messageRiskUpdates.set(key, update)
+    }
+    if (!update) return message
+    const meta = { ...(message.meta_json || {}) }
+    if (update.reminder) meta.risk_reminder = update.reminder
+    else delete meta.risk_reminder
+    if (update.revision > 0) meta.risk_revision = update.revision
+    return { ...message, meta_json: Object.keys(meta).length ? meta : null }
+  }
+
   function mergeMessages(conversationId, incomingMessages = []) {
     ensureMessageBucket(conversationId)
 
@@ -193,10 +212,10 @@ export const useChatStore = defineStore('chat', () => {
     const mergedMap = new Map(existing.map((message) => [message.id, message]))
 
     incomingMessages.forEach((message) => {
-      mergedMap.set(message.id, {
+      mergedMap.set(message.id, applyMessageRiskUpdate(conversationId, {
         ...mergedMap.get(message.id),
         ...message,
-      })
+      }))
     })
 
     const merged = [...mergedMap.values()].sort((left, right) => left.id - right.id)
@@ -394,6 +413,7 @@ export const useChatStore = defineStore('chat', () => {
     conversations.value = []
     activeConversationId.value = null
     messagesByConversation.value = {}
+    messageRiskUpdates.clear()
     unreadTotal.value = 0
     unreadByConversation.value = {}
     typingUsers.value = {}
@@ -617,7 +637,8 @@ export const useChatStore = defineStore('chat', () => {
       })
 
       if (!isCurrentAuthContext(authContext)) return { success: true, stale: true }
-      const messages = Array.isArray(response.data) ? response.data : []
+      const messages = Array.isArray(response.data)
+        ? response.data.map(message => applyMessageRiskUpdate(conversationId, message)) : []
       if (beforeId) {
         mergeMessages(conversationId, messages)
       } else {
@@ -661,7 +682,7 @@ export const useChatStore = defineStore('chat', () => {
         },
       })
       if (!isCurrentAuthContext(authContext)) return { success: true, stale: true }
-      return { success: true, data: response.data || [] }
+      return { success: true, data: (response.data || []).map(message => applyMessageRiskUpdate(conversationId, message)) }
     } catch (err) {
       if (!isCurrentAuthContext(authContext)) return { success: false, stale: true, error: err.message }
       error.value = err.message
@@ -1310,6 +1331,22 @@ export const useChatStore = defineStore('chat', () => {
             }
           }
         }
+        break
+      }
+
+      case 'message_risk_updated': {
+        const conversationId = Number(data.conversation_id || 0)
+        const messageId = Number(data.message_id || 0)
+        if (!conversationId || !messageId) return
+        const revision = Number(data.risk_revision || 0)
+        if (!Number.isInteger(revision) || revision < 0) return
+        const key = `${conversationId}:${messageId}`
+        const previous = messageRiskUpdates.get(key)
+        if (previous && (revision < previous.revision || (revision > 0 && revision === previous.revision))) return
+        messageRiskUpdates.set(key, { revision, reminder: data.risk_reminder || null })
+        const nextMessages = (messagesByConversation.value[conversationId] || [])
+          .map(message => applyMessageRiskUpdate(conversationId, message))
+        messagesByConversation.value = { ...messagesByConversation.value, [conversationId]: nextMessages }
         break
       }
 

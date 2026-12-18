@@ -12,7 +12,7 @@ from app.models.user import User
 from app.services.operational_alert_service import (
     METRIC_SCOPE,
     alert_payload,
-    collect_user_metrics,
+    cached_user_metrics,
     date_text,
     get_settings,
     handle_alert,
@@ -71,7 +71,7 @@ async def scan_alerts(db: DatabaseSession, admin: Admin):
 @router.get("/metrics")
 async def user_metrics(db: DatabaseSession, admin: Admin, page: int = Query(1, ge=1),
                        page_size: int = Query(20, ge=1, le=100)):
-    items = await collect_user_metrics(db, await get_settings(db))
+    items = await cached_user_metrics(db, await get_settings(db))
     return {"items": items[(page - 1) * page_size:page * page_size], "total": len(items), "metric_scope": METRIC_SCOPE}
 
 

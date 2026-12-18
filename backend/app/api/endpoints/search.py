@@ -3,11 +3,12 @@
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import String, Text, cast, func, or_, select
 
 from app.api.deps import DatabaseSession, OptionalCurrentUser
-from app.api.rate_limit import enforce_hall_list_limit
+from app.api.rate_limit import enforce_hall_list_limit, enforce_key_limit, enforce_user_limit
+from app.core.client_ip import client_ip_from_request
 from app.core.security import escape_like
 from app.models.booster_service import BoosterService
 from app.models.game import Game, GameCategory, GamePlatform
@@ -18,6 +19,7 @@ from app.schemas.order import OrderListResponse, OrderResponse
 from app.schemas.search import SearchResponse, SearchType
 from app.services.orders.common import build_public_hall_scope
 from app.services.profile_visibility import public_profile_condition
+from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/search", tags=["search"])
 
@@ -63,9 +65,10 @@ def _build_service_response(
 
 @router.get("/", response_model=SearchResponse)
 async def search(
+    request: Request,
     db: DatabaseSession,
     current_user: OptionalCurrentUser,
-    q: Annotated[str, Query(description="关键词")] = "",
+    q: Annotated[str, Query(max_length=100, description="关键词")] = "",
     type: Annotated[SearchType, Query(description="搜索类型")] = SearchType.ALL,
     game_id: Annotated[int | None, Query(description="游戏ID")] = None,
     category: Annotated[GameCategory | None, Query(description="游戏分类")] = None,
@@ -134,8 +137,13 @@ async def search(
         order_results = _build_order_response(orders, order_total, page, page_size)
 
     if type in (SearchType.SERVICES, SearchType.ALL):
-        service_filters = [BoosterService.is_available.is_(True), BoosterService.booster_id.in_(
-            select(User.id).where(public_profile_condition())
+        if current_user is None:
+            await enforce_key_limit(f"service_search:ip:{client_ip_from_request(request)}", 30, 60,
+                                    code="search_rate_limited")
+        else:
+            await enforce_user_limit(current_user.id, "service_search", 60, 60, code="search_rate_limited")
+        service_filters = [BoosterService.is_available.is_(True), BoosterService.moderation_hidden.is_(False), BoosterService.booster_id.in_(
+            select(User.id).where(User.role == UserRole.BOOSTER, public_profile_condition())
         )]
         service_stmt = select(BoosterService)
         service_count_stmt = select(func.count(BoosterService.id))
@@ -180,9 +188,9 @@ async def search(
         )
         service_results = _build_service_response(services, service_total, page, page_size)
 
-    return SearchResponse(
+    return await sign_urls_in_payload(db, SearchResponse(
         q=keyword,
         type=type,
         orders=order_results,
         services=service_results,
-    )
+    ), current_user)

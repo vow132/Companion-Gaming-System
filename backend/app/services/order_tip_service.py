@@ -8,6 +8,8 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.orm import aliased, noload
 
+from app.api.notification_utils import notify_user
+from app.models.notification import NotificationType
 from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus
 from app.models.order_after_sale import AfterSaleStatus, OrderAfterSale
 from app.models.order_tip import OrderTip
@@ -211,6 +213,15 @@ async def create_tip(db, order_id: int, viewer: User, payload: CreateOrderTip):
         tip_id=tip.id,
         operator_id=viewer.id,
         remark=f"订单打赏 #{tip.id} ← 用户 {viewer.id}",
+    )
+    await notify_user(
+        db,
+        user_id=payload.recipient_id,
+        type=NotificationType.SYSTEM_ANNOUNCEMENT,
+        title="收到订单打赏",
+        content=f"{viewer.username} 在订单 #{order_id} 打赏了 ¥{payload.amount:.2f}，已转入你的可用余额。",
+        link=f"/orders/{order_id}",
+        ref_id=tip.id,
     )
     return await get_tip(db, tip.id)
 

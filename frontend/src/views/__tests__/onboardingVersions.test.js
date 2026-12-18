@@ -32,6 +32,15 @@ beforeEach(() => {
 afterEach(() => { apps.splice(0).forEach(app => app.unmount()); vi.unstubAllGlobals() })
 
 describe('onboarding snapshots and review versions', () => {
+  it('blocks a pending application from being submitted again, even with a complete form', async () => {
+    fixture.application.mockResolvedValueOnce({ status: 'PENDING' })
+    const view = open(BossApplyView)
+    await nextTick(); await nextTick()
+    Object.assign(view.form, { game_name: '王者荣耀', current_rank: '钻石', target_rank: '王者', heroes: '李白', proof: new File(['image'], 'proof.png'), trial: new File(['voice'], 'trial.mp3') })
+    expect(view.canSubmit).toBeFalsy()
+    await view.submit()
+    expect(fixture.submit).not.toHaveBeenCalled()
+  })
   it('requires proof, heroes and trial; submits normalized labels with the same application FormData', async () => {
     const view = open(BossApplyView)
     view.form.game_name = '王者荣耀'
@@ -86,11 +95,12 @@ describe('onboarding snapshots and review versions', () => {
     view.tab = 'voices'
     await nextTick()
     await nextTick()
+    view.reasons[8] = '审核原因'
     fixture.post.mockRejectedValueOnce({ message: '语音版本已变更，请刷新' })
     await view.reviewVoice({ id: 8, version: 3, status: 'PENDING' }, true)
     expect(fixture.post).toHaveBeenCalledWith('/admin/moderation/voices/8/review', { version: 3, approve: true, reason: '审核原因' })
     expect(view.error).toContain('版本已变更')
-    window.prompt.mockReturnValueOnce('')
+    view.reasons[8] = ''
     fixture.post.mockClear()
     await view.reviewVoice({ id: 8, version: 3, status: 'PENDING' }, false)
     expect(fixture.post).not.toHaveBeenCalled()
@@ -101,8 +111,10 @@ describe('onboarding snapshots and review versions', () => {
     await nextTick()
     await nextTick()
     const voiceUrl = '/uploads/voices/3/trial.mp3?review_expires=123&review_signature=signed'
+    view.reasons[3] = '审核原因'
+    view.confirmations[3] = true
     await view.removeVoice({ id: 3, username: '达人', voice_url: voiceUrl })
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('申请试音保留，仅本人和审核者可见'))
+    expect(window.confirm).not.toHaveBeenCalled()
     expect(fixture.delete).toHaveBeenCalledWith('/admin/moderation/boosters/3/voice', { data: { reason: '审核原因', expected_voice_url: voiceUrl } })
     expect(view.message).toContain('申请试音保留仅本人和审核者可见')
   })

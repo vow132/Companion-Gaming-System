@@ -144,7 +144,7 @@ function closePreview() {
       </div>
 
       <p v-if="message.meta_json?.risk_reminder" class="mt-2 max-w-full text-xs text-warning" role="status">
-        {{ message.meta_json.risk_reminder }}
+        请通过平台完成交易，勿向陌生人转账。此消息已交运营核查。
       </p>
 
       <div

@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
+from app.models.notification import Notification
 from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatus, PaymentStatus
 from app.models.order_after_sale import AfterSaleStatus, OrderAfterSale
 from app.models.order_tip import OrderTip
@@ -85,6 +86,36 @@ async def test_tip_atomic_double_entry_and_wallet_history(client, tip_case, db_s
     history = await client.get("/wallet/transactions", headers=auth_header(booster_user))
     assert history.json()["items"][0]["tip_id"] == data["id"]
     assert history.json()["items"][0]["type"] == "TIP_INCOME"
+
+
+async def test_tip_notifies_recipient_once_and_replay_does_not_repeat(client, tip_case, db_session, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.services.connection_manager import get_connection_manager
+
+    push = AsyncMock()
+    monkeypatch.setattr(get_connection_manager(), "send_notification", push)
+    body = payload(tip_case)
+    first = await post_tip(client, tip_case, body)
+    assert first.status_code == 201
+    await asyncio.sleep(0)
+    assert (await post_tip(client, tip_case, body)).status_code == 201
+    await db_session.rollback()
+    notifications = (await db_session.scalars(select(Notification).where(
+        Notification.user_id == tip_case["recipient"], Notification.ref_id == first.json()["id"],
+        Notification.title == "收到订单打赏",
+    ))).all()
+    assert len(notifications) == 1
+    assert "10.00" in notifications[0].content
+    assert notifications[0].link == f"/orders/{tip_case['order'].id}"
+    assert push.await_count == 1
+
+
+async def test_tip_request_is_user_rate_limited(client, tip_case, rate_limits_enabled):
+    responses = [await post_tip(client, tip_case) for _ in range(11)]
+    assert all(response.status_code == 201 for response in responses[:10])
+    assert responses[-1].status_code == 429
+    assert responses[-1].json()["detail"]["code"] == "tip_rate_limited"
 
 
 async def test_concurrent_same_key_returns_one_tip_and_two_entries(client, tip_case, db_session):

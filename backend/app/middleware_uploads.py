@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -24,6 +25,24 @@ _VOICE_SESSION_API_PATHS = (
     "/users/booster-application", "/boosters/", "/admin/moderation/voices",
     "/admin/moderation/applications", "/admin/moderation/boosters", "/storage/resign",
 )
+
+
+def _single_byte_range(value: str, size: int) -> tuple[int, int]:
+    """Parse a bounded single byte range, including open ends and suffixes."""
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", value.strip())
+    if match is None or size == 0:
+        raise ValueError("Invalid or unsatisfiable byte range")
+    first, last = match.groups()
+    if not first:
+        suffix = int(last) if last else 0
+        if suffix == 0:
+            raise ValueError("Empty suffix range")
+        return max(0, size - suffix), size - 1
+    start = int(first)
+    end = int(last) if last else size - 1
+    if start >= size or end < start:
+        raise ValueError("Unsatisfiable byte range")
+    return start, min(end, size - 1)
 
 
 class UploadsStorageMiddleware:
@@ -128,17 +147,28 @@ class UploadsStorageMiddleware:
 
         data, content_type = payload
         headers = dict(_IMMUTABLE_CACHE_HEADERS)
-        if scope.get("method") == "HEAD":
-            # HEAD 只需头部：给出正确长度但不回传正文，避免多传一遍字节。
-            headers["Content-Type"] = content_type or "application/octet-stream"
-            headers["Content-Length"] = str(len(data))
-            response = Response(content=b"", status_code=200, headers=headers)
-        else:
-            response = Response(
-                content=data,
-                media_type=content_type or "application/octet-stream",
-                headers=headers,
-            )
+        headers["Accept-Ranges"] = "bytes"
+        headers["Content-Type"] = content_type or "application/octet-stream"
+        size = len(data)
+        status_code = 200
+        request_headers = HTTPConnection(scope).headers
+        range_header = request_headers.get("range", "")
+        # Range applies to GET. Without a representation validator, If-Range
+        # cannot be verified, so return the complete current representation.
+        if scope.get("method") == "GET" and range_header.startswith("bytes=") and "if-range" not in request_headers:
+            try:
+                start, end = _single_byte_range(range_header, size)
+            except ValueError:
+                status_code = 416
+                headers["Content-Range"] = f"bytes */{size}"
+                data = b""
+            else:
+                status_code = 206
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+                data = data[start:end + 1]
+        headers["Content-Length"] = str(size if scope.get("method") == "HEAD" else len(data))
+        response = Response(content=b"" if scope.get("method") == "HEAD" else data,
+                            status_code=status_code, headers=headers)
         logger.debug("Served upload from %s: %s (%d bytes)", config.mode, key, len(data))
         await response(scope, receive, send)
 

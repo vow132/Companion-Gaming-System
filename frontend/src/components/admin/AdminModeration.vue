@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import api from '@/utils/api'
 import { errorText } from '@/api/boss'
+import { formatDateTime } from '@/utils/display'
 const tab = ref('services')
 const q = ref('')
 const items = ref([])
@@ -13,6 +14,8 @@ const message = ref('')
 const actionBusy = ref(new Set())
 const voiceErrors = ref(new Set())
 const voiceStatus = ref('PENDING')
+const reasons = ref({})
+const confirmations = ref({})
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 let sequence = 0
 let disposed = false
@@ -29,15 +32,16 @@ async function load(next = 1) {
     const { data } = await api.get(`/admin/moderation/${kind}`, { params: { page: next, page_size: 20, q: q.value.trim() || undefined, ...(kind === 'voices' ? { status: voiceStatus.value } : {}) } })
     if (disposed || request !== sequence) return
     items.value = data.items || []
+    confirmations.value = {}
     page.value = next
     pages.value = data.pages || Math.max(1, Math.ceil((data.total || 0) / 20))
   } catch (e) { if (!disposed && request === sequence) error.value = errorText(e) }
   finally { if (!disposed && request === sequence) busy.value = false }
 }
 function rowBusy(entry) { return actionBusy.value.has(`${tab.value}:${entry.id}`) }
-function reasonFor(message) {
-  const reason = window.prompt(message)?.trim()
-  if (!reason) return null
+function reasonFor(entry) {
+  const reason = reasons.value[entry.id]?.trim()
+  if (!reason) { error.value = '请先填写本条内容的调整或审核原因'; return null }
   if (reason.length > 500) { error.value = '调整原因不能超过500字'; return null }
   return reason
 }
@@ -59,35 +63,35 @@ async function toggle(entry) {
   if (busy.value || rowBusy(entry)) return
   const key = tab.value === 'services' ? 'is_available' : tab.value === 'reviews' ? 'is_hidden' : 'profile_hidden'
   const value = key === 'is_available' ? !(entry.is_available && !entry.moderation_hidden) : !entry[key]
-  const reason = reasonFor('填写调整展示状态的原因')
+  const reason = reasonFor(entry)
   if (!reason) return
   await mutate(entry, kind => api.patch(`/admin/moderation/${kind}/${entry.id}`, { [key]: value, reason }))
 }
 async function removeVoice(entry) {
   if (tab.value !== 'boosters' || !entry.voice_url || busy.value || rowBusy(entry)) return
-  if (!window.confirm(`移除 ${entry.username} 的公开语音？申请试音保留，仅本人和审核者可见；其他语音文件将被删除。`)) return
-  const reason = reasonFor('填写清除违规语音的原因')
+  if (!confirmations.value[entry.id]) { error.value = '请先勾选确认移除语音或清空资料'; return }
+  const reason = reasonFor(entry)
   if (!reason) return
   const expectedVoice = entry.voice_url
   await mutate(entry, () => api.delete(`/admin/moderation/boosters/${entry.id}/voice`, { data: { reason, expected_voice_url: expectedVoice } }))
 }
 async function reviewVoice(entry, approve) {
   if (tab.value !== 'voices' || entry.status !== 'PENDING' || busy.value || rowBusy(entry)) return
-  const reason = reasonFor(approve ? '填写通过语音审核的原因' : '填写拒绝原因，帮助达人修改后重传')
+  const reason = reasonFor(entry)
   if (!reason) return
   await mutate(entry, () => api.post(`/admin/moderation/voices/${entry.id}/review`, { version: entry.version, approve, reason }))
 }
 async function clearDetails(entry, field) {
   const labels = { heroes: '擅长英雄', rank_tags: '段位标签', regular_hours: '常驻时段' }
   if (tab.value !== 'boosters' || !labels[field] || !entry[field]?.length || busy.value || rowBusy(entry)) return
-  if (!window.confirm(`清空 ${entry.username} 的${labels[field]}？此操作无法恢复。`)) return
-  const reason = reasonFor(`填写清空${labels[field]}的原因`)
+  if (!confirmations.value[entry.id]) { error.value = '请先勾选确认移除语音或清空资料'; return }
+  const reason = reasonFor(entry)
   if (!reason) return
   await mutate(entry, () => api.patch(`/admin/moderation/boosters/${entry.id}/details`, { [field]: [], reason }))
 }
 function voiceErrorKey(entry) { return `${entry.id}:${entry.voice_url}` }
 async function retryVoice() { await load(page.value) }
-watch(tab, () => load())
+watch(tab, () => { reasons.value = {}; confirmations.value = {}; load() })
 watch(voiceStatus, () => { if (tab.value === 'voices') load() })
 onMounted(() => load())
 onUnmounted(() => { disposed = true; sequence += 1 })
@@ -105,6 +109,8 @@ onUnmounted(() => { disposed = true; sequence += 1 })
     <ul class="space-y-3">
       <li v-for="entry in items" :key="`${tab}:${entry.id}`" class="info-tile space-y-3" :aria-busy="rowBusy(entry)">
         <div class="flex items-center gap-3"><img v-if="entry.avatar_url || entry.cover_url" :src="entry.avatar_url || entry.cover_url" class="h-14 w-14 rounded-lg object-cover" alt="" /><div class="min-w-0"><p class="break-words font-medium">#{{ entry.id }} · {{ entry.title || entry.username || entry.reviewer?.username || '评价' }}</p><p class="break-words text-sm text-ink-2">{{ entry.content || entry.description || entry.bio }}</p></div></div>
+        <label v-if="tab !== 'voices' || entry.status === 'PENDING'" class="block space-y-2 text-sm"><span>调整或审核原因</span><textarea v-model="reasons[entry.id]" class="input min-h-24" rows="3" maxlength="500" :disabled="busy || rowBusy(entry)" placeholder="填写原因，最多500字；拒绝审核时请说明如何修改" /></label>
+        <label v-if="tab === 'boosters'" class="flex items-start gap-2 text-sm text-ink-2"><input v-model="confirmations[entry.id]" type="checkbox" class="mt-1 h-4 w-4 shrink-0" :disabled="busy || rowBusy(entry)" /><span>我确认移除语音或清空资料。清空资料无法恢复；移除公开语音时，申请试音保留，仅本人和审核者可见，其他语音文件将删除。</span></label>
         <template v-if="tab === 'boosters'">
           <div v-if="entry.voice_url" class="space-y-2" data-voice-preview>
             <p class="text-sm font-medium">语音介绍 <span v-if="entry.voice_duration_seconds" class="text-ink-2">{{ Math.ceil(entry.voice_duration_seconds) }} 秒</span></p>
@@ -120,7 +126,7 @@ onUnmounted(() => { disposed = true; sequence += 1 })
           <p class="text-sm text-ink-2">达人 #{{ entry.user_id }} · 第 {{ entry.version }} 版 · {{ {PENDING:'待审核',APPROVED:'已通过',REJECTED:'未通过',SUPERSEDED:'已替换',DELETED:'已移除'}[entry.status] }} · {{ Math.ceil(entry.duration_seconds) }} 秒</p>
           <audio v-if="entry.url" :key="entry.url" :src="entry.url" controls preload="none" class="w-full max-w-md" :aria-label="`${entry.username} 的第 ${entry.version} 版待审语音`" @error="voiceErrors.add(`${entry.id}:${entry.url}`)" />
           <p v-if="voiceErrors.has(`${entry.id}:${entry.url}`)" class="text-sm text-ink-2" role="status">试听地址暂不可用 <button type="button" class="underline" @click="load(page)">刷新地址</button></p>
-          <p v-if="entry.review_note" class="text-sm text-ink-2">审核原因：{{ entry.review_note }}（审核人 #{{ entry.reviewed_by_admin_id }}，{{ entry.reviewed_at }}）</p>
+          <p v-if="entry.review_note" class="text-sm text-ink-2">审核原因：{{ entry.review_note }}（审核人 #{{ entry.reviewed_by_admin_id }}，{{ formatDateTime(entry.reviewed_at) }}）</p>
           <div v-if="entry.status === 'PENDING'" class="flex gap-3"><button type="button" class="btn-primary" :disabled="busy || rowBusy(entry)" @click="reviewVoice(entry, true)">通过并展示</button><button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="reviewVoice(entry, false)">拒绝</button></div>
         </template>
         <button v-else type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="toggle(entry)">{{ tab === 'services' ? entry.is_available && !entry.moderation_hidden ? '下架' : '上架' : (entry.is_hidden || entry.profile_hidden) ? '恢复展示' : '隐藏' }}</button>

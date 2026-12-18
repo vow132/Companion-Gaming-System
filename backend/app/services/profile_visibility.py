@@ -25,7 +25,7 @@ def public_profile_condition():
 def profile_access_condition(viewer: User | None = None):
     if viewer is not None and viewer.role == UserRole.ADMIN:
         return True
-    public = public_profile_condition()
+    public = and_(User.role == UserRole.BOOSTER, public_profile_condition())
     return or_(public, User.id == viewer.id) if viewer is not None else public
 
 

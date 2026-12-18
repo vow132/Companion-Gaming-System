@@ -25,6 +25,7 @@ class OperationalSettings(Base):
 class RiskAlert(Base):
     __tablename__ = "risk_alerts"
     __table_args__ = (UniqueConstraint("dedup_key", name="uq_risk_alert_dedup"),
+                      Index("ix_risk_alert_active_kind", "is_active", "kind"),
                       Index("ix_risk_alert_status_kind", "status", "kind"))
     id: Mapped[int] = mapped_column(primary_key=True)
     dedup_key: Mapped[str] = mapped_column(String(100), nullable=False)

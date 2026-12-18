@@ -1,12 +1,15 @@
 """User profile and booster-application endpoints."""
 
-from uuid import uuid4
 import json
+from typing import Annotated
+from uuid import uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
+from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser, get_current_admin
+from app.api.rate_limit import enforce_key_limit, enforce_user_limit
+from app.core.client_ip import client_ip_from_request
 from app.models.booster_service import BoosterService
 from app.models.user import BoosterApplicationStatus, User, UserRole
 from app.models.voice_submission import BoosterApplicationHistory
@@ -21,6 +24,20 @@ from app.services.url_signing import sign_urls_in_payload
 from app.services.user_service import get_user_service
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+def _ensure_application_eligible(user: User | None) -> None:
+    if user is None or not user.is_active or user.role != UserRole.USER or user.booster_application_status == BoosterApplicationStatus.APPROVED:
+        raise HTTPException(400, "当前账号不可提交入驻申请")
+    if user.booster_application_status == BoosterApplicationStatus.PENDING:
+        raise HTTPException(409, "入驻申请正在审核，请等待审核结果后再提交")
+
+
+async def _limit_public_profile(request: Request, viewer: User | None) -> None:
+    if viewer is None:
+        await enforce_key_limit(f"public_profile:ip:{client_ip_from_request(request)}", 60, 60, code="profile_rate_limited")
+    else:
+        await enforce_user_limit(viewer.id, "public_profile", 120, 60, code="profile_rate_limited")
 
 
 @router.post("/me/avatar", summary="上传头像")
@@ -92,18 +109,14 @@ async def submit_booster_application(
     rank_tags: str = Form(default="[]", max_length=5000),
     trial_audio: UploadFile = File(...),
 ) -> BoosterApplicationResponse:
-    current_user = await db.scalar(select(User).where(User.id == current_user.id).with_for_update()
-        .execution_options(populate_existing=True))
-    if not current_user.is_active or current_user.role != UserRole.USER or current_user.booster_application_status == BoosterApplicationStatus.APPROVED:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="你的代练申请已通过",
-        )
+    await enforce_user_limit(current_user.id, "booster_application", 3, 3600, code="application_rate_limited")
+    await enforce_user_limit(current_user.id, "booster_application_daily", 10, 86400, code="application_rate_limited")
+    _ensure_application_eligible(current_user)
 
-    from app.schemas.booster_profile import ProfilePreferences
-    from app.services.voice_service import create_voice_submission, prepare_voice
     from app.db.session import register_rollback_asset, wait_for_asset_io
+    from app.schemas.booster_profile import ProfilePreferences
     from app.services.onboarding_service import application_payload, remove_unreferenced_proof
+    from app.services.voice_service import create_voice_submission, prepare_voice, stage_voice_asset
     try:
         preferences = ProfilePreferences(heroes=json.loads(heroes), rank_tags=json.loads(rank_tags))
         if not preferences.heroes:
@@ -124,8 +137,14 @@ async def submit_booster_application(
         await wait_for_asset_io(storage_service.save_bytes_for_config(image_bytes, file_name, content_type, config))
     except storage_service.StorageError as exc:
         raise HTTPException(503, "申请证明保存失败，请稍后重试") from exc
+    stored_voice_url = await stage_voice_asset(db, user_id, prepared)
+    # Validation/transcoding and both uploads finish before the lock. Recheck
+    # eligibility under it so concurrent submissions cannot create two versions.
+    current_user = await db.scalar(select(User).where(User.id == user_id).with_for_update()
+        .execution_options(populate_existing=True))
+    _ensure_application_eligible(current_user)
     voice = await create_voice_submission(db, current_user, prepared, purpose="APPLICATION",
-        application_version=(current_user.booster_application_version or 0) + 1)
+        application_version=(current_user.booster_application_version or 0) + 1, stored_url=stored_voice_url)
 
     user_service = get_user_service(db)
     updated_user = await user_service.submit_booster_application(
@@ -150,10 +169,12 @@ async def submit_booster_application(
 )
 async def get_booster_profile(
     user_id: int,
+    request: Request,
     db: DatabaseSession,
     viewer: OptionalCurrentUser,
 ) -> BoosterProfileResponse:
     """Public endpoint: fetch a booster's profile with reputation data."""
+    await _limit_public_profile(request, viewer)
     result = await db.execute(select(User).where(User.id == user_id, profile_access_condition(viewer)))
     user = result.scalar_one_or_none()
 
@@ -163,7 +184,7 @@ async def get_booster_profile(
             detail="用户不存在",
         )
 
-    return BoosterProfileResponse.model_validate(user)
+    return await sign_urls_in_payload(db, BoosterProfileResponse.model_validate(user), viewer)
 
 
 @router.post(
@@ -174,16 +195,10 @@ async def get_booster_profile(
 )
 async def recalculate_credit(
     user_id: int,
-    current_user: CurrentUser,
+    current_user: Annotated[User, Depends(get_current_admin)],
     db: DatabaseSession,
 ) -> BoosterProfileResponse:
     """Admin-only: recalculate a booster's credit score."""
-    if current_user.role != UserRole.ADMIN:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="只有管理员可以触发重算",
-        )
-
     credit_service = get_credit_service(db)
     user = await credit_service.recalculate(user_id)
     if user is None:
@@ -192,7 +207,7 @@ async def recalculate_credit(
             detail="代练不存在",
         )
 
-    return BoosterProfileResponse.model_validate(user)
+    return await sign_urls_in_payload(db, BoosterProfileResponse.model_validate(user), current_user)
 
 
 @router.get(
@@ -203,16 +218,19 @@ async def recalculate_credit(
 )
 async def get_booster_services(
     user_id: int,
+    request: Request,
     db: DatabaseSession,
     viewer: OptionalCurrentUser,
 ) -> list[BoosterServiceResponse]:
     """Public endpoint: list all available services by a booster."""
+    await _limit_public_profile(request, viewer)
     result = await db.execute(
         select(BoosterService).join(User, User.id == BoosterService.booster_id).where(
             BoosterService.booster_id == user_id,
             BoosterService.is_available.is_(True),
+            BoosterService.moderation_hidden.is_(False),
             profile_access_condition(viewer),
         )
     )
     services = list(result.scalars().all())
-    return [BoosterServiceResponse.model_validate(s) for s in services]
+    return await sign_urls_in_payload(db, [BoosterServiceResponse.model_validate(s) for s in services], viewer)

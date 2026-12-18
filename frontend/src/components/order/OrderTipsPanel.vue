@@ -6,7 +6,7 @@ import { useWalletStore } from '@/stores/wallet'
 const props = defineProps({ order: { type: Object, required: true }, user: { type: Object, required: true } })
 const wallet = useWalletStore()
 const { gate, history, total, page, loading, loadError, error, success, open, confirming, submitting,
-  recipientId, amount, snapshot, uncertain, isOwner, visible, canReview, load, start, review, edit, submit } = useOrderTips(toRef(props, 'order'), toRef(props, 'user'))
+  recipientId, amount, snapshot, uncertain, conflict, isOwner, visible, canReview, load, start, review, edit, cancel, submit } = useOrderTips(toRef(props, 'order'), toRef(props, 'user'))
 async function confirmTip() { if (await submit()) wallet.fetchWallet() }
 </script>
 <template>
@@ -29,7 +29,7 @@ async function confirmTip() { if (await submit()) wallet.fetchWallet() }
       </li></ul>
       <div v-if="total > 20" class="mt-3 flex items-center justify-between gap-2"><button class="btn-secondary min-h-11" :disabled="page <= 1 || loading" @click="load(page - 1)">上一页</button><span class="text-sm text-ink-3">第 {{ page }} 页</span><button class="btn-secondary min-h-11" :disabled="page * 20 >= total || loading" @click="load(page + 1)">下一页</button></div>
     </div>
-    <Teleport to="body"><div v-if="open" class="modal-scrim" @click.self="!submitting && (open = false)" @keydown.esc="!submitting && (open = false)">
+    <Teleport to="body"><div v-if="open" class="modal-scrim" @click.self="cancel" @keydown.esc="cancel">
       <div class="modal-card max-h-[90dvh] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="tip-dialog-title">
         <h3 id="tip-dialog-title" class="text-xl font-semibold text-ink-1">{{ confirming ? '确认余额打赏' : '余额打赏' }}</h3>
         <div v-if="!confirming" class="mt-5 space-y-4">
@@ -44,7 +44,7 @@ async function confirmTip() { if (await submit()) wallet.fetchWallet() }
           <p class="text-sm leading-6 text-ink-2">确认后立即从可用余额扣款并转入达人钱包。打赏独立于原订单退款，原订单退款不会自动退回打赏；不使用优惠券。</p>
         </div>
         <p v-if="error" class="message-error mt-4" role="alert">{{ error }}</p>
-        <div class="mt-6 flex flex-wrap gap-3"><button v-if="confirming" type="button" class="btn-primary min-h-11 flex-1" :disabled="submitting" @click="confirmTip">{{ submitting ? '打赏中…' : uncertain ? '重试同一笔打赏' : '确认打赏' }}</button><button v-else type="button" class="btn-primary min-h-11 flex-1" :disabled="!canReview" @click="review">核对打赏</button><button v-if="confirming && !uncertain" type="button" class="btn-secondary min-h-11" :disabled="submitting" @click="edit">修改</button><button type="button" class="btn-secondary min-h-11" :disabled="submitting" @click="open = false">{{ uncertain ? '稍后查看' : '取消' }}</button></div>
+        <div class="mt-6 flex flex-wrap gap-3"><button v-if="confirming" type="button" class="btn-primary min-h-11 flex-1" :disabled="submitting || conflict" @click="confirmTip">{{ submitting ? '打赏中…' : uncertain ? '重试同一笔打赏' : '确认打赏' }}</button><button v-else type="button" class="btn-primary min-h-11 flex-1" :disabled="!canReview" @click="review">核对打赏</button><button v-if="confirming && !uncertain" type="button" class="btn-secondary min-h-11" :disabled="submitting" @click="edit">{{ conflict ? '重置打赏请求' : '修改' }}</button><button type="button" class="btn-secondary min-h-11" :disabled="submitting" @click="cancel">{{ uncertain ? '稍后查看' : '取消' }}</button></div>
       </div>
     </div></Teleport>
   </section>

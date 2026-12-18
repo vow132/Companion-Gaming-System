@@ -1,6 +1,6 @@
 """岗位权限和与设备会话绑定的短期高危授权。"""
-import time
 import re
+import time
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
@@ -37,6 +37,9 @@ def permitted(user, path: str, method: str = "GET") -> bool:
         return True
     if admin_role(user) not in ("OPERATOR", "FINANCE"):
         return False
+    # Compatibility business URL uses the same job isolation as admin routes.
+    if re.fullmatch(re.escape(settings.API_V1_PREFIX) + r"/users/[0-9]+/recalculate-credit", path):
+        return method == "POST" and admin_role(user) == "OPERATOR"
     suffix = path.split("/admin", 1)[-1]
     if suffix.startswith("/security/reauth") or suffix == "/todos":
         return True

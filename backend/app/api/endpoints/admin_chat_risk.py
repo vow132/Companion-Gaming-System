@@ -3,13 +3,17 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
+from sqlalchemy.orm import noload
 
 from app.api.deps import DatabaseSession, get_current_admin
+from app.core.post_commit import run_after_commit
+from app.models.chat import Message
 from app.models.chat_risk import ChatRiskDecision, ChatRiskEvent, ChatRiskSettings
 from app.models.user import User
 from app.schemas.chat_risk import ChatRiskConfiguration, ChatRiskEventResponse, ChatRiskReview
 from app.schemas.serializers import serialize_datetime_utc
-from app.services.chat_risk_service import get_risk_configuration
+from app.services.chat_risk_service import RISK_REMINDER, get_risk_configuration
+from app.services.connection_manager import get_connection_manager
 
 router = APIRouter(prefix="/admin/moderation/chat-risk", tags=["聊天风控"])
 Admin = Annotated[User, Depends(get_current_admin)]
@@ -66,6 +70,23 @@ async def review_event(event_id: int, payload: ChatRiskReview, db: DatabaseSessi
     row.status = payload.status
     row.revision += 1
     db.add(ChatRiskDecision(event_id=row.id, reviewer_id=admin.id, status=payload.status, reason=payload.reason))
+    if row.message_id is not None:
+        message = await db.scalar(select(Message).options(noload("*")).where(
+            Message.id == row.message_id).with_for_update().execution_options(populate_existing=True))
+        if message is not None:
+            meta = dict(message.meta_json or {})
+            meta["risk_revision"] = row.revision
+            if payload.status == "ALLOWED":
+                meta.pop("risk_reminder", None)
+            elif (await get_risk_configuration(db)).reminder_enabled:
+                meta["risk_reminder"] = RISK_REMINDER
+            message.meta_json = meta or None
+            event = {"event": "message_risk_updated", "data": {
+                "conversation_id": message.conversation_id, "message_id": message.id,
+                "risk_reminder": meta.get("risk_reminder"), "risk_revision": row.revision,
+            }}
+            conversation_id = message.conversation_id
+            await run_after_commit(lambda: get_connection_manager().send_to_conversation(conversation_id, event))
     if audit := db.info.get("admin_audit"):
         audit.reason = payload.reason
     await db.flush()

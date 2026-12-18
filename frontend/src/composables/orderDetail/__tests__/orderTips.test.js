@@ -6,6 +6,7 @@ import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 vi.mock('@/utils/api', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 import { tipAmount, useOrderTips } from '../useOrderTips'
 import { useOrderDetailNavigation } from '../useOrderDetailNavigation'
+import { usePurchaseIntent } from '@/utils/purchaseIntent'
 
 let buyer = 40
 function setup(client) {
@@ -23,6 +24,70 @@ function apiClient() {
 }
 
 describe('balance tip behavior', () => {
+  it('starts a fresh request after a reload leaves an old opaque intent behind', async () => {
+    const { tips, order, user, scope } = setup(apiClient())
+    const old = usePurchaseIntent(user.value.id, 'tip', order.value.id, '10.00', '10.00').intent_id
+    await tips.start(); tips.review()
+    expect(tips.snapshot.value.payload.idempotency_key).not.toBe(old)
+    scope.stop()
+  })
+
+  it('cancels a confirmed request and creates a new key when reopened', async () => {
+    const { tips, scope } = setup(apiClient())
+    await tips.start(); tips.review()
+    const old = tips.snapshot.value.payload.idempotency_key
+    tips.cancel()
+    expect(tips.open.value).toBe(false)
+    expect(tips.snapshot.value).toBeNull()
+    await tips.start(); tips.review()
+    expect(tips.snapshot.value.payload.idempotency_key).not.toBe(old)
+    scope.stop()
+  })
+
+  it('keeps an uncertain request while closing and reopening the dialog', async () => {
+    const client = apiClient()
+    client.post.mockRejectedValue({ status: 500 })
+    const { tips, scope } = setup(client)
+    await tips.start(); tips.review(); await tips.submit()
+    const old = tips.snapshot.value
+    tips.cancel(); await tips.start()
+    expect(tips.snapshot.value).toBe(old)
+    expect(tips.confirming.value).toBe(true)
+    scope.stop()
+  })
+
+  it.each([429, 409])('keeps the same request uncertain after a 500 followed by %s', async status => {
+    const client = apiClient()
+    client.post.mockRejectedValueOnce({ status: 500 }).mockRejectedValueOnce({ status })
+      .mockResolvedValueOnce({ data: { amount: '10.00' } })
+    const { tips, scope } = setup(client)
+    await tips.start(); tips.review()
+    const frozen = tips.snapshot.value
+    await tips.submit(); await tips.submit()
+    expect(tips.uncertain.value).toBe(true)
+    expect(tips.conflict.value).toBe(false)
+    tips.edit(); tips.cancel()
+    expect(tips.snapshot.value).toBe(frozen)
+    await tips.start(); await tips.submit()
+    expect(client.post.mock.calls.map(([, payload]) => payload.idempotency_key))
+      .toEqual([frozen.payload.idempotency_key, frozen.payload.idempotency_key, frozen.payload.idempotency_key])
+    expect(tips.uncertain.value).toBe(false)
+    scope.stop()
+  })
+
+  it('offers a reset after an idempotency conflict and changes the next key', async () => {
+    const client = apiClient()
+    client.post.mockRejectedValue({ status: 409, message: '请求已提交' })
+    const { tips, scope } = setup(client)
+    await tips.start(); tips.review()
+    const old = tips.snapshot.value.payload.idempotency_key
+    await tips.submit()
+    expect(tips.conflict.value).toBe(true)
+    tips.edit(); tips.review()
+    expect(tips.snapshot.value.payload.idempotency_key).not.toBe(old)
+    scope.stop()
+  })
+
   it('routes catalog reorders through current product or service checkout and preserves their source', () => {
     const context = { router: { push: vi.fn() }, ordersStore: {}, errorMessage: ref(''), order: ref({
       id: 12, order_source: 'PRODUCT', product_id: 3, sku_id: 4, booster_id: 5,

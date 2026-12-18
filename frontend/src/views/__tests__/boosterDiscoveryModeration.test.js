@@ -90,6 +90,8 @@ async function openModeration() {
   await settle()
   result.view.tab = 'boosters'
   await settle()
+  result.view.reasons[9] = '  违规内容  '
+  result.view.confirmations[9] = true
   return result
 }
 
@@ -206,7 +208,7 @@ describe('admin booster moderation', () => {
   it('deletes only the reviewed voice with its expected URL and a trimmed reason, then reloads', async () => {
     const { view } = await openModeration()
     await view.removeVoice(view.items[0])
-    expect(fixture.confirm).toHaveBeenCalledOnce()
+    expect(fixture.confirm).not.toHaveBeenCalled()
     expect(fixture.api.delete).toHaveBeenCalledWith('/admin/moderation/boosters/9/voice', { data: { reason: '违规内容', expected_voice_url: booster().voice_url } })
     expect(fixture.api.patch).not.toHaveBeenCalled()
     expect(fixture.api.get).toHaveBeenLastCalledWith('/admin/moderation/boosters', expect.objectContaining({ params: expect.objectContaining({ page: 1 }) }))
@@ -238,9 +240,10 @@ describe('admin booster moderation', () => {
     const updated = { ...booster(), voice_url: '/uploads/voices/9/new.mp3?signature=fresh' }
     fixture.api.get.mockResolvedValueOnce({ data: { items: [updated], total: 1 } })
     await view.retryVoice()
+    view.confirmations[9] = true
     await view.removeVoice(view.items[0])
     expect(fixture.api.delete).toHaveBeenLastCalledWith('/admin/moderation/boosters/9/voice', { data: { reason: '违规内容', expected_voice_url: updated.voice_url } })
-    expect(fixture.confirm).toHaveBeenCalledTimes(2)
+    expect(fixture.confirm).not.toHaveBeenCalled()
   })
   it('does not duplicate an in-flight deletion and ignores its late error after switching tab', async () => {
     const { view } = await openModeration()
@@ -259,12 +262,12 @@ describe('admin booster moderation', () => {
   })
   it('requires explicit confirmation and a valid reason for destructive actions', async () => {
     const { view } = await openModeration()
-    fixture.confirm.mockReturnValue(false)
+    view.confirmations[9] = false
     await view.removeVoice(view.items[0])
-    fixture.confirm.mockReturnValue(true)
-    fixture.prompt.mockReturnValue(' ')
+    view.confirmations[9] = true
+    view.reasons[9] = ' '
     await view.clearDetails(view.items[0], 'heroes')
-    fixture.prompt.mockReturnValue('x'.repeat(501))
+    view.reasons[9] = 'x'.repeat(501)
     await view.removeVoice(view.items[0])
     expect(view.error).toContain('500字')
     expect(fixture.api.delete).not.toHaveBeenCalled()

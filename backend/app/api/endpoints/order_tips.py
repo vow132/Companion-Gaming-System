@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from app.api.deps import CurrentUser, DatabaseSession, get_current_admin
+from app.api.rate_limit import enforce_user_limit
 from app.models.user import User
 from app.schemas.order_tip import CreateOrderTip, OrderTipEligibility, OrderTipItem, OrderTipList
 from app.services import order_tip_service
@@ -19,6 +20,7 @@ async def get_tip_eligibility(order_id: int, current_user: CurrentUser, db: Data
 
 @router.post("/orders/{order_id}/tips", response_model=OrderTipItem, status_code=201)
 async def create_order_tip(order_id: int, payload: CreateOrderTip, current_user: CurrentUser, db: DatabaseSession):
+    await enforce_user_limit(current_user.id, "order_tip", 10, 60, code="tip_rate_limited")
     return await order_tip_service.create_tip(db, order_id, current_user, payload)
 
 

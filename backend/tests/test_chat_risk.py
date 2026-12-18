@@ -1,9 +1,12 @@
+import asyncio
+from unittest.mock import AsyncMock
+
 import pytest
 from sqlalchemy import func, select
 
-from app.models.chat import Conversation, ConversationParticipant, ConversationType
+from app.models.chat import Conversation, ConversationParticipant, ConversationType, Message
 from app.models.chat_risk import ChatRiskDecision, ChatRiskEvent
-from app.models.order import Order, OrderClaim, OrderStatus, ClaimLifecycleStatus, ClaimStatus
+from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
 from app.models.user import User
 from app.schemas.chat_risk import ChatRiskConfiguration
 from app.services.chat_risk_service import match_text_risk
@@ -19,6 +22,11 @@ from tests.conftest import auth_header
     ("不走平台，电话13812345678", True),
     ("加我ＷＸ：abc", True),
     ("加我微\u200b信 abc", True),
+    ("不走平台，电话138-1234-5678", True),
+    ("加.微.信 abc", True),
+    ("微/信 abc，私_下_转_我", True),
+    ("加*微*信 abc", True),
+    ("微·信 abc，私-下-交-易", True),
 ])
 def test_contact_and_steering_required(text, risky):
     assert bool(match_text_risk(text, ChatRiskConfiguration())) is risky
@@ -40,7 +48,9 @@ async def conversation(db_session, first, second):
     return row.id
 
 
-async def test_risk_message_delivered_with_private_event_and_review_history(client, registered_user, booster_user, admin_user, db_session):
+async def test_risk_message_delivered_with_private_event_and_review_history(client, registered_user, booster_user, admin_user, db_session, monkeypatch):
+    from app.services.connection_manager import get_connection_manager
+
     cid = await conversation(db_session, registered_user, booster_user)
     response = await client.post(f"/chat/conversations/{cid}/messages", json={"content": "加我微信abc，私下交易"}, headers=auth_header(registered_user))
     assert response.status_code == 201, response.text
@@ -53,8 +63,20 @@ async def test_risk_message_delivered_with_private_event_and_review_history(clie
     assert events.status_code == 200, events.text
     event = events.json()["items"][0]
     assert event["message_id"] == message["id"] and event["sender_id"] == registered_user["user"]["id"]
+    broadcast = AsyncMock()
+    monkeypatch.setattr(get_connection_manager(), "send_to_conversation", broadcast)
     review = await client.patch(f"/admin/moderation/chat-risk/events/{event['id']}", json={"status": "ALLOWED", "reason": "正常履约信息", "expected_revision": 1}, headers=auth_header(admin_user))
     assert review.status_code == 200 and review.json()["revision"] == 2
+    await asyncio.sleep(0)
+    broadcast.assert_awaited_once_with(cid, {"event": "message_risk_updated", "data": {
+        "conversation_id": cid, "message_id": message["id"], "risk_reminder": None, "risk_revision": 2,
+    }})
+    await db_session.rollback()
+    stored = await db_session.get(Message, message["id"])
+    assert "risk_reminder" not in (stored.meta_json or {})
+    assert stored.meta_json["risk_revision"] == 2
+    stored_event = await db_session.get(ChatRiskEvent, event["id"])
+    assert stored_event.content_snapshot == "加我微信abc，私下交易"
     conflict = await client.patch(f"/admin/moderation/chat-risk/events/{event['id']}", json={"status": "CONFIRMED", "reason": "旧页面重试", "expected_revision": 1}, headers=auth_header(admin_user))
     assert conflict.status_code == 409
     history = await client.get(f"/admin/moderation/chat-risk/events/{event['id']}/decisions", headers=auth_header(admin_user))

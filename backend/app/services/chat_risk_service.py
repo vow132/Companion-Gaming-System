@@ -9,22 +9,24 @@ from app.models.chat import Conversation
 from app.models.chat_risk import ChatRiskEvent, ChatRiskSettings
 from app.schemas.chat_risk import ChatRiskConfiguration
 
-RISK_REMINDER = "请通过平台完成交易，勿向陌生人转账。此消息已交运营核查；正常履约信息可申请放行。"
+RISK_REMINDER = "请通过平台完成交易，勿向陌生人转账。此消息已交运营核查。"
 
 
 def normalize_text(value: str) -> str:
     value = unicodedata.normalize("NFKC", value).casefold()
-    return "".join(char for char in value if not char.isspace() and unicodedata.category(char) != "Cf")
+    return "".join(char for char in value
+                   if not char.isspace() and unicodedata.category(char) != "Cf"
+                   and unicodedata.category(char)[0] not in {"P", "S"})
 
 
 def match_text_risk(content: str, config: ChatRiskConfiguration) -> list[str]:
     if not config.enabled:
         return []
     text = normalize_text(content)
-    contact = [term for term in config.contact_terms if normalize_text(term) in text]
+    contact = [term for term in config.contact_terms if (normalized := normalize_text(term)) and normalized in text]
     if re.search(r"(?<!\d)1[3-9]\d{9}(?!\d)", text):
         contact.append("手机号格式")
-    steering = [term for term in config.steering_terms if normalize_text(term) in text]
+    steering = [term for term in config.steering_terms if (normalized := normalize_text(term)) and normalized in text]
     # 单独的号码、游戏 ID 或履约联系方式不足以判定引流。
     if not contact or not steering:
         return []

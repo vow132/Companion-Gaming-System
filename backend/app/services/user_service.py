@@ -591,6 +591,8 @@ class UserService:
         user = await self._db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
         if user is None or not user.is_active or user.role != UserRole.USER or user.booster_application_status == BoosterApplicationStatus.APPROVED:
             raise HTTPException(400, "当前账号不可提交入驻申请")
+        if user.booster_application_status == BoosterApplicationStatus.PENDING:
+            raise HTTPException(409, "入驻申请正在审核，请等待审核结果后再提交")
         previous = (await self._db.scalars(select(BoosterApplicationHistory).where(
             BoosterApplicationHistory.user_id == user.id, BoosterApplicationHistory.status == "PENDING"))).all()
         for row in previous:

@@ -1,19 +1,19 @@
 """Bounded MP3/PCM WAV introductions, stored as compact metadata-free MP3."""
-from io import BytesIO
-from pathlib import Path
-from uuid import uuid4
-import wave
 import os
 import subprocess
 import tempfile
 import time
+import wave
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
 
 import anyio
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import func, or_, select
 
-from app.core.post_commit import run_after_commit
 from app.core.config import settings
+from app.core.post_commit import run_after_commit
 from app.models.user import User, UserRole
 from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
 from app.services import storage_service
@@ -159,13 +159,11 @@ async def prepare_voice(file: UploadFile):
         return clean, extension, content_type, duration_ms
 
 
-async def create_voice_submission(db, user: User, prepared, *, purpose="PROFILE", application_version=None):
+async def stage_voice_asset(db, user_id: int, prepared) -> str:
+    """Upload an owned asset before taking a user lock; rollbacks clean it up."""
     from app.db.session import register_rollback_asset, wait_for_asset_io
-    clean, extension, content_type, duration_ms = prepared
-    user_id = user.id
-    # Callers hold the user lock, serializing version allocation and review/delete.
-    version = int(await db.scalar(select(func.max(VoiceSubmission.version)).where(VoiceSubmission.user_id == user.id)) or 0) + 1
-    key = f"voices/{user.id}/{uuid4().hex}{extension}"
+    clean, extension, content_type, _duration_ms = prepared
+    key = f"voices/{user_id}/{uuid4().hex}{extension}"
     url = f"/uploads/{key}"
     config = await storage_service.get_storage_config(db)
     register_rollback_asset(db, lambda: remove_old_voice(url, user_id, config))
@@ -173,6 +171,14 @@ async def create_voice_submission(db, user: User, prepared, *, purpose="PROFILE"
         await wait_for_asset_io(storage_service.save_bytes_for_config(clean, key, content_type, config))
     except storage_service.StorageError as exc:
         raise HTTPException(503, "语音保存失败，请稍后重试") from exc
+    return url
+
+
+async def create_voice_submission(db, user: User, prepared, *, purpose="PROFILE", application_version=None, stored_url=None):
+    # Callers hold the user lock, serializing version allocation and review/delete.
+    version = int(await db.scalar(select(func.max(VoiceSubmission.version)).where(VoiceSubmission.user_id == user.id)) or 0) + 1
+    url = stored_url if stored_url is not None else await stage_voice_asset(db, user.id, prepared)
+    duration_ms = prepared[3]
     row = VoiceSubmission(user_id=user.id, version=version, url=url, duration_ms=duration_ms,
                           purpose=purpose, application_version=application_version, status="PENDING")
     db.add(row)

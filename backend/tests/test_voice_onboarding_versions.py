@@ -152,6 +152,9 @@ async def test_application_revisions_keep_proofs_trial_and_review_history_isolat
     assert (await media(client, first["proof_url"])).status_code == 200
     assert (await media(client, urlsplit(first["trial_voice_url"]).path)).status_code == 404
     assert (await media(client, first["trial_voice_url"])).status_code == 200
+    rejected_first = await client.post(f"/admin/moderation/applications/{first['id']}/review", headers=auth_header(admin_user),
+        json={"version": first["version"], "approve": False, "review_note": "请补充最新证明"})
+    assert rejected_first.status_code == 200, rejected_first.text
     second = await apply(client, registered_user, "露娜")
     assert second["version"] == 2 and second["heroes"] == ["露娜"]
     stale = await client.post(f"/admin/moderation/applications/{first['id']}/review", headers=auth_header(admin_user),
@@ -169,13 +172,13 @@ async def test_application_revisions_keep_proofs_trial_and_review_history_isolat
     from app.models.notification import Notification, NotificationType
     notices = (await db_session.scalars(select(Notification).where(Notification.user_id == user.id,
         Notification.type.in_([NotificationType.APPLICATION_APPROVED, NotificationType.APPLICATION_REJECTED])))).all()
-    assert len(notices) == 2
+    assert len(notices) == 3
     assert {notice.type for notice in notices} == {NotificationType.APPLICATION_APPROVED, NotificationType.APPLICATION_REJECTED}
     assert all(notice.link == "/apply" for notice in notices)
     assert user.heroes == ["韩信"] and user.voice_url == urlsplit(third["trial_voice_url"]).path
     assert (await media(client, user.voice_url)).status_code == 200
     history = (await client.get("/users/me/booster-application/history", headers=auth_header(registered_user))).json()["items"]
-    assert [row["status"] for row in history] == ["APPROVED", "REJECTED", "SUPERSEDED"]
+    assert [row["status"] for row in history] == ["APPROVED", "REJECTED", "REJECTED"]
     assert [row["heroes"] for row in history] == [["韩信"], ["露娜"], ["李白"]]
     assert len({urlsplit(row["proof_url"]).path for row in history}) == 3
     assert len({urlsplit(row["trial_voice_url"]).path for row in history}) == 3

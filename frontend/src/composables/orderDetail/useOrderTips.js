@@ -13,7 +13,7 @@ export function tipAmount(value) {
 export function useOrderTips(order, user, client = api) {
   const gate = ref(null), history = ref([]), total = ref(0), page = ref(1), loading = ref(false)
   const loadError = ref(''), error = ref(''), success = ref(''), open = ref(false), confirming = ref(false)
-  const submitting = ref(false), recipientId = ref(''), amount = ref('10.00'), snapshot = ref(null), uncertain = ref(false)
+  const submitting = ref(false), recipientId = ref(''), amount = ref('10.00'), snapshot = ref(null), uncertain = ref(false), conflict = ref(false)
   let generation = 0
   const isOwner = computed(() => Number(order.value?.user_id) === Number(user.value?.id))
   const visible = computed(() => Boolean(order.value && user.value && (isOwner.value || user.value.role === 'ADMIN' ||
@@ -41,6 +41,8 @@ export function useOrderTips(order, user, client = api) {
   async function start() {
     error.value = ''; success.value = ''
     if (snapshot.value && uncertain.value) { open.value = true; confirming.value = true; return }
+    completePurchase(user.value.id, 'tip', order.value.id)
+    conflict.value = false
     await load()
     if (!gate.value?.can_tip) { error.value = gate.value?.reason || loadError.value || '当前不能打赏。'; return }
     recipientId.value = String(gate.value.recipients[0]?.id || '')
@@ -57,7 +59,14 @@ export function useOrderTips(order, user, client = api) {
   function edit() {
     if (submitting.value || uncertain.value) return
     if (snapshot.value) completePurchase(snapshot.value.buyer, 'tip', snapshot.value.orderId)
-    snapshot.value = null; confirming.value = false; error.value = ''
+    snapshot.value = null; confirming.value = false; error.value = ''; conflict.value = false
+  }
+  function cancel() {
+    if (submitting.value) return
+    open.value = false
+    if (uncertain.value) return
+    completePurchase(user.value.id, 'tip', order.value.id)
+    snapshot.value = null; confirming.value = false; error.value = ''; conflict.value = false
   }
   async function submit() {
     if (submitting.value || !snapshot.value) return
@@ -73,20 +82,22 @@ export function useOrderTips(order, user, client = api) {
       return data
     } catch (failure) {
       if (snapshot.value !== frozen) return
-      uncertain.value = !failure.status || failure.status >= 500
+      uncertain.value = uncertain.value || !failure.status || failure.status >= 500
+      conflict.value = !uncertain.value && failure.status === 409
       error.value = uncertain.value ? '打赏结果暂未确认，请重试同一笔打赏；重复请求不会重复扣款。' :
-        (failure.message || '打赏失败，请重新核对订单和余额。')
+        (conflict.value ? `${failure.message || '该请求已提交。'} 请先核对打赏记录，再重置请求发起新打赏。` :
+          (failure.message || '打赏失败，请重新核对订单和余额。'))
     } finally {
       if (snapshot.value === frozen || !snapshot.value) submitting.value = false
     }
   }
   watch(() => [order.value?.id, user.value?.id], () => {
     generation += 1; gate.value = null; history.value = []; total.value = 0; page.value = 1
-    open.value = false; confirming.value = false; submitting.value = false; uncertain.value = false; snapshot.value = null
+    open.value = false; confirming.value = false; submitting.value = false; uncertain.value = false; conflict.value = false; snapshot.value = null
     error.value = ''; success.value = ''; loadError.value = ''; loading.value = false
     if (visible.value) load(1)
   }, { immediate: true })
   watch(() => [order.value?.status, order.value?.after_sale_pending, order.value?.my_claim?.status], () => load())
   return { gate, history, total, page, loading, loadError, error, success, open, confirming, submitting,
-    recipientId, amount, snapshot, uncertain, isOwner, visible, canReview, load, start, review, edit, submit }
+    recipientId, amount, snapshot, uncertain, conflict, isOwner, visible, canReview, load, start, review, edit, cancel, submit }
 }

@@ -233,7 +233,9 @@ async def test_metrics_use_distinct_order_denominators_actual_refunds_and_record
     assert publisher_metric["dispute_count"] == 3
     assert set(publisher_metric["reasons"]) == {"CANCELLATION_RATE", "REFUND_RATE", "DISPUTE_COUNT"}
     booster_metric = next(row for row in metrics if row["subject_role"] == "BOOSTER" and row["subject_id"] == booster)
-    assert booster_metric["refunded_count"] == 1  # Another booster refund is not attributed here.
+    # A settled booster is not blamed for the order-level financial result.
+    assert booster_metric["refunded_count"] == 0
+    assert booster_metric["cancelled_count"] == 0
     low = next(row for row in metrics if row["subject_role"] == "BOOSTER" and row["subject_id"] == another.id)
     assert low["low_sample"] and low["refund_rate"] == 100 and "REFUND_RATE" not in low["reasons"]
     result = await scan_operational_alerts(db_session, now=now)

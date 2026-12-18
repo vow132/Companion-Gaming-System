@@ -9,6 +9,7 @@ import { bossApi, errorText } from '@/api/boss'
 import { useAuthStore } from '@/stores/auth'
 import api from '@/utils/api'
 import SignedImage from '@/components/SignedImage.vue'
+import { formatDateTime } from '@/utils/display'
 
 const route = useRoute()
 const authStore = useAuthStore()
@@ -26,7 +27,7 @@ let disposed = false
 
 const status = computed(() => application.value?.status || 'NONE')
 const fromHall = computed(() => !!route.query.from)
-const canSubmit = computed(() => form.game_name.trim() && form.current_rank.trim() && form.target_rank.trim() && form.heroes.trim() && form.proof && form.trial && !submitting.value)
+const canSubmit = computed(() => !authStore.isBooster && !['PENDING', 'APPROVED'].includes(status.value) && form.game_name.trim() && form.current_rank.trim() && form.target_rank.trim() && form.heroes.trim() && form.proof && form.trial && !submitting.value)
 
 const STEPS = [
   { title: '提交资料', text: '填写擅长的游戏和段位，上传战绩截图' },
@@ -148,6 +149,7 @@ onBeforeUnmount(() => { disposed = true; if (preview.value) URL.revokeObjectURL(
         <p class="bx-display mt-3 text-3xl">申请已提交，等待审核</p>
         <p class="mt-2 text-sm bx-muted">申请游戏：{{ application.game_name }} · {{ application.current_rank }} → {{ application.target_rank }}</p>
         <p class="mt-2 text-sm bx-muted">本次证明和试音仅供本人及运营审核者查看，审核通过后才展示试音。</p>
+        <p class="mt-2 text-sm bx-muted">待审核期间不能重复提交；如审核未通过，可按审核意见修改后重新申请。</p>
       </section>
 
       <form v-else class="form mt-8 space-y-5" @submit.prevent="submit">
@@ -196,7 +198,7 @@ onBeforeUnmount(() => { disposed = true; if (preview.value) URL.revokeObjectURL(
         <article v-for="item in history" :key="item.version" class="space-y-2 border-t bx-hairline pt-4">
           <p class="font-medium">{{ item.version > 0 ? `第 ${item.version} 次申请` : '历史申请' }} · {{ {PENDING:'待审核',APPROVED:'已通过',REJECTED:'未通过',SUPERSEDED:'已替换'}[item.status] }}</p>
           <p class="text-sm bx-muted">{{ item.game_name }} · {{ item.current_rank }} / {{ item.target_rank }} · {{ item.heroes?.join('、') }}</p>
-          <p class="text-xs bx-faint">提交于 {{ item.created_at }}<template v-if="item.reviewed_at"> · 审核于 {{ item.reviewed_at }} · 审核人 #{{ item.reviewed_by_admin_id }}</template></p>
+          <p class="text-xs bx-faint">提交于 {{ formatDateTime(item.created_at) }}<template v-if="item.reviewed_at"> · 审核于 {{ formatDateTime(item.reviewed_at) }} · 审核人 #{{ item.reviewed_by_admin_id }}</template></p>
           <p v-if="item.review_note" class="text-sm bx-muted">审核原因：{{ item.review_note }}</p>
           <SignedImage v-if="item.proof_url" :raw-url="item.proof_url" alt="本次申请证明" class="max-h-48 max-w-full rounded-xl object-contain" />
           <audio v-if="item.trial_voice_url" :src="item.trial_voice_url" controls preload="none" class="w-full" :aria-label="`第 ${item.version} 次申请试音`" />
