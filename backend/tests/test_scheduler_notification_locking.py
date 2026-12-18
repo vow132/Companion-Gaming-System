@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.notification import Notification
+from app.models.notification import Notification, NotificationType
 from app.models.order import Order, OrderStatus
 from app.models.user import User
 from app.services import fund_lock_service, order_tip_service, payout_scheduler
@@ -57,7 +57,8 @@ async def test_committed_payout_notification_cannot_deadlock_the_next_order_agai
                 await funding_db.rollback()
                 return failure
 
-        tip = asyncio.create_task(test_order_tips.post_tip(client, tip_case))
+        tip_payload = test_order_tips.payload(tip_case)
+        tip = asyncio.create_task(test_order_tips.post_tip(client, tip_case, tip_payload))
         await asyncio.wait_for(lower_locked.wait(), 3)
         next_funding = asyncio.create_task(next_order())
         try:
@@ -68,8 +69,24 @@ async def test_committed_payout_notification_cannot_deadlock_the_next_order_agai
         assert result[0] == followup.id, result
         assert getattr(result[1], "status_code", None) == 201, result
         assert not notification_started_funding_transaction
+    replay = await test_order_tips.post_tip(client, tip_case, tip_payload)
+    assert replay.status_code == 201 and replay.json() == result[1].json()
     await db_session.rollback()
-    assert (await db_session.scalars(select(Notification).where(Notification.ref_id == tip_case["order"].id))).one()
+    # ref_id is scoped by notification type: order and tip sequences can both
+    # contain ID 1. Both notices are valid, independently persisted events.
+    payout_notice = (await db_session.scalars(select(Notification).where(
+        Notification.user_id == tip_case["recipient"],
+        Notification.type == NotificationType.ORDER_CONFIRMED,
+        Notification.ref_id == tip_case["order"].id,
+    ))).one()
+    assert payout_notice.title == "订单已自动结算"
+    tip_notice = (await db_session.scalars(select(Notification).where(
+        Notification.user_id == tip_case["recipient"],
+        Notification.type == NotificationType.SYSTEM_ANNOUNCEMENT,
+        Notification.title == "收到订单打赏",
+        Notification.ref_id == result[1].json()["id"],
+    ))).one()
+    assert payout_notice.id != tip_notice.id
     assert await test_order_tips.ledger_counts(db_session) == (1, 2)
 
 

@@ -24,11 +24,12 @@
 - 后端 CI 阻断项 `ruff check app scripts --select E9,F` 与 `git diff --check` 通过。
 - 指标明细读取使用 `groups.get` 判空，非重复读隔离下新出现的主体不会导致 KeyError；模拟 READ COMMITTED 的迟到主体验证通过。
 - 独立测试库执行 Alembic 升级到 head、模型索引一致性检查、回滚一个版本和再次升级，全部成功。
+- 自动结算通知并发回归：3 项通过。首轮 GitHub CI 暴露旧测试只按 `ref_id` 查询通知，订单 ID 与打赏 ID 同为 1 时误将两类通知合并；改为按收款人、类型和对应实体 ID 精确断言，并验证同键回放不重复通知或账本。
 
-相关后端共 254 项不同测试通过，重复验证次数不计入总数。
+相关后端共 257 项不同测试通过，重复验证次数不计入总数。
 
 测试数据库数据目录、临时文件、上传样本和构建产物均位于本仓库内；原有未提交审查文档保留。临时验证产物归入 Git 已忽略的 `tmp/review-fixes/`。
 
 ## 上线与范围
 
-上线需执行 `alembic upgrade head`，应用新增迁移 `110_operational_alert_indexes`。审核历史证明和试音继续保留供追溯，通过待审重提限制和用户限流阻断单账号刷存储；没有批量删除历史审核材料。Range 已验证 HTTP 协议和权限边界，未使用实体 iOS/macOS Safari 设备验收。以上为相关后端回归与全量前端验证，未运行完整后端测试集。
+上线需执行 `alembic upgrade head`，应用新增迁移 `110_operational_alert_indexes`。审核历史证明和试音继续保留供追溯，通过待审重提限制和用户限流阻断单账号刷存储；没有批量删除历史审核材料。Range 已验证 HTTP 协议和权限边界，未使用实体 iOS/macOS Safari 设备验收。以上为本地相关后端回归与全量前端验证，未在本地运行完整后端测试集；内存及 Redis 模式的完整后端验证由 `main` 的 GitHub CI 执行。
