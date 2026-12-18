@@ -25,9 +25,9 @@ describe('admin second verification', () => {
   })
 })
 describe('admin module permissions', () => {
-  it('has fourteen top-level modules while preserving storage and payment deep links for super admins', () => {
+  it('preserves deep links and exposes the new risk and tip modules to super admins', () => {
     const groups = adminModuleGroups('SUPER_ADMIN')
-    expect(groups.flatMap(group => group.items)).toHaveLength(14)
+    expect(groups.flatMap(group => group.items).map(item => item.key)).toEqual(expect.arrayContaining(['chat-risk', 'operational-alerts', 'order-tips']))
     expect(resolveAdminTab('storage', groups)).toBe('storage')
     expect(resolveAdminTab('payment', groups)).toBe('payment')
     expect(resolveAdminTab('afterSales', groups)).toBe('afterSales')

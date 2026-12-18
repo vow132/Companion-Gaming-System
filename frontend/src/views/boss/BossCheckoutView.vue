@@ -3,10 +3,13 @@
  * 确认下单：规格 / 数量 / 指定达人（可选）/ 联系方式与游戏信息 / 余额支付。
  * 余额不足时引导去钱包充值；下单成功跳订单详情。
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { usePurchaseIntent, completePurchase } from '@/utils/purchaseIntent'
 import { checkoutDraft, saveCheckoutDraft, clearCheckoutDraft } from '@/utils/checkoutDraft'
+import { applyOrderMemory, readOrderMemory, saveOrderMemory } from '@/utils/orderMemory'
+import OrderMemoryControls from '@/components/order/OrderMemoryControls.vue'
+import api from '@/utils/api'
 import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -30,6 +33,11 @@ const submitting = ref(false)
 const error = ref('')
 const pickerOpen = ref(false)
 const couponRevision = ref(0)
+const sourceOrderId = ref(null)
+const sourceLoading = ref(false)
+const sourceError = ref('')
+const memoryEnabled = ref(readOrderMemory(auth.user?.id).enabled)
+const memoryFilled = ref(false)
 
 const form = reactive({
   sku_id: route.query.sku ? Number(route.query.sku) : null,
@@ -64,6 +72,8 @@ const eligible = computed(() =>
 )
 const designated = computed(() => candidates.value.find((b) => b.id === form.designated_booster_id) || null)
 const paymentIssue = computed(() => {
+  if (sourceLoading.value) return { text: '正在核对原订单', target: 'checkout-product' }
+  if (sourceError.value) return { text: sourceError.value, target: 'checkout-product' }
   if (productLoading.value || !product.value) return { text: '等待读取商品', target: 'checkout-product' }
   if (!sku.value) return { text: '暂无可购买的规格', target: 'checkout-product' }
   if (!maxQuantity.value) return { text: '今日已达限购', target: 'checkout-quantity' }
@@ -100,7 +110,7 @@ function showPaymentIssue() {
 }
 
 function goRecharge() {
-  saveCheckoutDraft(auth.user.id, product.value.id, form, coupon.value?.id)
+  saveCheckoutDraft(auth.user.id, product.value.id, form, coupon.value?.id, sourceOrderId.value)
   router.push({ name: 'wallet', query: { recharge: '1', amount: Math.ceil(shortfall.value), checkout: String(product.value.id) } })
 }
 
@@ -108,9 +118,12 @@ async function submit() {
   if (!canSubmit.value) return
   submitting.value = true
   error.value = ''
+  const buyerId = auth.user.id
+  const session = auth.getSessionContext()
   try {
     const order = await bossApi.orderProduct(product.value.id, {
       checkout: usePurchaseIntent(auth.user.id, 'product', product.value.id, sku.value.price, payable.value),
+      source_order_id: sourceOrderId.value,
       sku_id: form.sku_id,
       quantity: form.quantity,
       designated_booster_id: form.designated_booster_id || undefined,
@@ -121,12 +134,13 @@ async function submit() {
       notes: form.notes || undefined,
       coupon_id: coupon.value?.id || undefined,
     })
-    if (!activePage) return
+    if (!activePage || !auth.isCurrentSession(session)) return
+    saveOrderMemory(buyerId, form)
     completePurchase(auth.user.id, 'product', product.value.id)
     clearCheckoutDraft()
     router.replace({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
-    if (!activePage) return
+    if (!activePage || !auth.isCurrentSession(session)) return
     const detail = e.original?.response?.data?.detail
     if (detail?.code === 'checkout_changed' && detail.order_id) {
       completePurchase(auth.user.id, 'product', product.value.id)
@@ -201,13 +215,49 @@ async function loadBoosters() {
 
 onMounted(() => {
   const draft = checkoutDraft(auth.user?.id)
+  let pendingSource = route.query.source_order_id
   if (route.query.resume === '1' && draft?.productId === Number(route.params.id)) {
     Object.assign(form, draft.form)
     if (draft.couponId) coupon.value = { id: draft.couponId }
+    pendingSource ||= draft.sourceOrderId
+  } else {
+    memoryFilled.value = applyOrderMemory(auth.user?.id, form)
   }
+  if (pendingSource) loadSourceOrder(pendingSource)
   loadProduct()
   loadWallet()
   loadBoosters()
+})
+
+async function loadSourceOrder(pendingSource) {
+  sourceLoading.value = true
+  sourceError.value = ''
+  const session = auth.getSessionContext()
+  try {
+    const id = Number(pendingSource)
+    if (!Number.isSafeInteger(id) || id <= 0) throw Error('原订单编号无效')
+    const { data } = await api.get(`/orders/${id}`)
+    if (!activePage || !auth.isCurrentSession(session)) return
+    if (Number(data.user_id) !== Number(auth.user?.id) || Number(data.product_id) !== Number(route.params.id)) throw Error('原订单与当前商品不匹配')
+    sourceOrderId.value = data.id
+    if (route.query.resume !== '1') {
+      if (!form.boss_contact || memoryFilled.value) form.boss_contact = data.boss_contact || form.boss_contact
+      if (!form.server || memoryFilled.value) form.server = data.server || form.server
+      if (!form.notes) form.notes = data.notes || ''
+    }
+    memoryFilled.value = false
+  } catch (e) { if (activePage && auth.isCurrentSession(session)) sourceError.value = e.message || '无法读取原订单' }
+  finally { sourceLoading.value = false }
+}
+
+function clearRememberedFields() {
+  if (memoryFilled.value) { form.boss_contact = ''; form.server = '' }
+  memoryFilled.value = false
+}
+watch(() => auth.user?.id, () => {
+  form.boss_contact = ''; form.server = ''; form.game_account = ''; form.game_password = ''; form.notes = ''
+  sourceOrderId.value = null
+  memoryEnabled.value = readOrderMemory(auth.user?.id).enabled
 })
 </script>
 
@@ -223,6 +273,7 @@ onMounted(() => {
       <template v-else-if="product">
         <!-- 商品 -->
         <section id="checkout-product" class="checkout-section mt-0 md:mt-8" tabindex="-1">
+          <p v-if="sourceOrderId" class="mb-3 text-xs bx-muted">续单来自订单 #{{ sourceOrderId }}，本次按当前商品价格和优惠重新计算。</p>
           <p class="bx-eyebrow">服务</p>
           <p class="mt-2 text-[17px] font-semibold leading-snug">{{ product.title }}</p>
           <div class="mt-4 grid grid-cols-2 gap-2">
@@ -308,6 +359,7 @@ onMounted(() => {
             <span class="bx-field-label">备注</span>
             <textarea v-model="form.notes" class="bx-input min-h-[96px] resize-none" maxlength="1000" placeholder="想打的地图、时间安排等" />
           </label>
+          <OrderMemoryControls v-model="memoryEnabled" :user-id="auth.user?.id || 0" @cleared="clearRememberedFields" />
         </section>
 
         <!-- 支付 -->

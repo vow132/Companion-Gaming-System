@@ -223,28 +223,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index(op.f("ix_message_deletions_user_id"), table_name="message_deletions")
-    op.drop_index(op.f("ix_message_deletions_message_id"), table_name="message_deletions")
-    op.drop_index(op.f("ix_message_deletions_id"), table_name="message_deletions")
     op.drop_table("message_deletions")
 
-    op.drop_index("ix_messages_conversation_id_id", table_name="messages")
-    op.drop_index("ix_messages_conversation_created_at", table_name="messages")
-    op.drop_index(op.f("ix_messages_message_type"), table_name="messages")
-    op.drop_index(op.f("ix_messages_sender_id"), table_name="messages")
-    op.drop_index(op.f("ix_messages_conversation_id"), table_name="messages")
-    op.drop_index(op.f("ix_messages_id"), table_name="messages")
     op.drop_table("messages")
 
-    op.drop_index(op.f("ix_conversation_participants_user_id"), table_name="conversation_participants")
-    op.drop_index(op.f("ix_conversation_participants_conversation_id"), table_name="conversation_participants")
-    op.drop_index(op.f("ix_conversation_participants_id"), table_name="conversation_participants")
     op.drop_table("conversation_participants")
 
-    op.drop_index(op.f("ix_conversations_last_message_at"), table_name="conversations")
-    op.drop_index(op.f("ix_conversations_order_id"), table_name="conversations")
-    op.drop_index(op.f("ix_conversations_type"), table_name="conversations")
-    op.drop_index(op.f("ix_conversations_id"), table_name="conversations")
     op.drop_table("conversations")
 
     sa.Enum(name="message_type_enum").drop(op.get_bind(), checkfirst=True)

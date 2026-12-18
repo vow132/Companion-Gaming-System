@@ -218,10 +218,8 @@ async def intervene_order(
 
     # Lock the order row so this intervention cannot race with
     # complete_order / other interventions and double-increment order_count.
-    order_result = await db.execute(
-        select(Order).where(Order.id == order_id).with_for_update()
-    )
-    order = order_result.scalar_one_or_none()
+    from app.services.fund_lock_service import lock_fund_order
+    order = await lock_fund_order(db, order_id)
     if order is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

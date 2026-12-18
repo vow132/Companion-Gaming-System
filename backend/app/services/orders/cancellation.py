@@ -5,6 +5,7 @@
 
 from html import escape
 
+from app.services.fund_lock_service import lock_fund_order, lock_fund_order_users
 from app.services.orders.common import *  # noqa: F401,F403
 
 
@@ -12,9 +13,8 @@ class OrderCancellationMixin:
     """取消、协商取消、争议。"""
 
     async def reject_designation(self, order_id: int, user: User, *, reason: str, block_publisher: bool = False) -> Order:
-        await self._db.execute(select(User.id).where(User.id == user.id).with_for_update())
-        order = await self._db.scalar(select(Order).where(Order.id == order_id).with_for_update()
-                                      .execution_options(populate_existing=True))
+        await lock_fund_order_users(self._db, order_id, [user.id])
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(404, "订单不存在")
         if user.role != UserRole.BOOSTER or order.designated_booster_id != user.id:
@@ -44,16 +44,7 @@ class OrderCancellationMixin:
         Raises:
             HTTPException: If order cannot be cancelled.
         """
-        result = await self._db.execute(
-            select(Order)
-            .options(
-                selectinload(Order.user),
-                selectinload(Order.booster),
-            )
-            .where(Order.id == order_id)
-            .with_for_update()
-        )
-        order = result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -94,16 +85,7 @@ class OrderCancellationMixin:
         cancellation. The cleanup is deliberately idempotent so retrying an
         intervention cannot release a hold or escrow balance twice.
         """
-        result = await self._db.execute(
-            select(Order)
-            .options(
-                selectinload(Order.user),
-                selectinload(Order.booster),
-            )
-            .where(Order.id == order_id)
-            .with_for_update()
-        )
-        order = result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -440,10 +422,7 @@ class OrderCancellationMixin:
         compensation_amount: Decimal,
     ) -> OrderCancelRequest:
         """Create a pending cancellation proposal for exactly one active claim."""
-        order_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = order_result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="订单不存在")
         if order.status not in (OrderStatus.LOCKED, OrderStatus.DELIVERED):
@@ -562,10 +541,7 @@ class OrderCancellationMixin:
         decision_reason: str | None = None,
     ) -> OrderCancelRequest:
         """Only the request recipient may accept/reject; approval cancels one claim."""
-        order_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = order_result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="订单不存在")
 
@@ -744,8 +720,7 @@ class OrderCancellationMixin:
     async def claim_dispute(
         self, order_id: int, claim_id: int, user: User, *, reason: str, resolution: str | None = None,
     ) -> tuple[Order, OrderClaim]:
-        order = await self._db.scalar(select(Order).where(Order.id == order_id).with_for_update()
-            .execution_options(populate_existing=True))
+        order = await lock_fund_order(self._db, order_id)
         claim = await self._db.scalar(select(OrderClaim).where(
             OrderClaim.id == claim_id, OrderClaim.order_id == order_id).with_for_update()
             .execution_options(populate_existing=True))
@@ -883,10 +858,7 @@ class OrderCancellationMixin:
         # Serialize dispute against create_cancel_request using the same parent
         # order lock. If cancellation wins first, its pending row is visible here;
         # if dispute wins first, the later cancellation request sees DISPUTED.
-        locked_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = locked_result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -946,10 +918,7 @@ class OrderCancellationMixin:
         撤销历史整单争议时保留已有交付及审核结果，恢复争议前状态及到账计时，
         并剥掉争议期间写入 notes 首行的「争议原因: 」。
         """
-        locked_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = locked_result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

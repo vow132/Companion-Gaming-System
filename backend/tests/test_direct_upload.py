@@ -545,26 +545,36 @@ async def test_delivery_presigns_and_accept_follow_user_target_order_lock_order(
     b_has_order = asyncio.Event()
     b_may_continue = asyncio.Event()
     a_presign_attempts_user = asyncio.Event()
+    b_presign_attempts_user = asyncio.Event()
     locks = {"a_presign": [], "b_presign": []}
     original_execute = AsyncSession.execute
+    original_scalar = AsyncSession.scalar
     original_load_claim = uploads._load_claim_for_delivery
 
-    async def execute(session, statement, *args, **kwargs):
+    async def observe(session, statement, operation, *args, **kwargs):
         name = actor.get()
         locking = getattr(statement, "_for_update_arg", None) is not None
         sql = str(statement) if locking else ""
         table = next((t for t in ("users", "upload_targets", "orders") if f"FROM {t}" in sql), None)
         if name == "a_presign" and table == "users":
             a_presign_attempts_user.set()
+        if name == "b_presign" and table == "users":
+            b_presign_attempts_user.set()
         if name == "accept" and table == "orders":
             accept_attempts_order.set()
-        result = await original_execute(session, statement, *args, **kwargs)
+        result = await operation(session, statement, *args, **kwargs)
         if name in locks and table:
             locks[name].append(table)
         if name == "accept" and table == "users":
             accept_has_user.set()
             await accept_may_continue.wait()
         return result
+
+    async def execute(session, statement, *args, **kwargs):
+        return await observe(session, statement, original_execute, *args, **kwargs)
+
+    async def scalar(session, statement, *args, **kwargs):
+        return await observe(session, statement, original_scalar, *args, **kwargs)
 
     async def load_claim(*args, **kwargs):
         result = await original_load_claim(*args, **kwargs)
@@ -585,6 +595,7 @@ async def test_delivery_presigns_and_accept_follow_user_target_order_lock_order(
                 "filename": "a.png", "content_type": _PNG, "size": len(fake_cos["head"])}
 
     monkeypatch.setattr(AsyncSession, "execute", execute)
+    monkeypatch.setattr(AsyncSession, "scalar", scalar)
     monkeypatch.setattr(uploads, "_load_claim_for_delivery", load_claim)
     tasks = []
     try:
@@ -593,16 +604,19 @@ async def test_delivery_presigns_and_accept_follow_user_target_order_lock_order(
         await asyncio.wait_for(accept_has_user.wait(), 10)
         tasks.append(asyncio.create_task(request("b_presign", "POST", "/uploads/presign",
                                                  json=body(shared), headers=auth_header(registered_user))))
-        await asyncio.wait_for(b_has_order.wait(), 10)
+        await asyncio.wait_for(b_presign_attempts_user.wait(), 10)
         tasks.append(asyncio.create_task(request("a_presign", "POST", "/uploads/presign",
                                                  json=body(other), headers=auth_header(booster_user))))
         await asyncio.wait_for(a_presign_attempts_user.wait(), 10)
         accept_may_continue.set()
         await asyncio.wait_for(accept_attempts_order.wait(), 10)
+        await asyncio.wait_for(b_has_order.wait(), 10)
         b_may_continue.set()
         responses = await asyncio.wait_for(asyncio.gather(*tasks), 15)
         assert [r.status_code for r in responses] == [200, 200, 200], [r.text for r in responses]
-        assert all(trace[:3] == ["users", "upload_targets", "orders"] for trace in locks.values()), locks
+        phases = {name: [table for index, table in enumerate(trace) if index == 0 or table != trace[index - 1]]
+                  for name, trace in locks.items()}
+        assert all(trace[:3] == ["users", "upload_targets", "orders"] for trace in phases.values()), phases
         reservations = (await db_session.scalars(select(DirectUpload))).all()
         assert {(r.order_id, r.user_id, r.scope) for r in reservations} == {
             (shared["id"], registered_user["user"]["id"], "delivery_attachment"),
@@ -646,21 +660,35 @@ async def test_delivery_commits_and_accept_preserve_each_multi_slot_claim(
     first_may_continue = asyncio.Event()
     second_attempts_order = asyncio.Event()
     accept_attempts_order = asyncio.Event()
+    second_attempts_user = asyncio.Event()
+    accept_attempts_user = asyncio.Event()
     original_execute = AsyncSession.execute
+    original_scalar = AsyncSession.scalar
     original_load_claim = uploads._load_claim_for_delivery
 
-    async def execute(session, statement, *args, **kwargs):
+    async def observe(session, statement, operation, *args, **kwargs):
         name = actor.get()
         if getattr(statement, "_for_update_arg", None) is not None:
             sql = str(statement)
+            if "FROM users" in sql:
+                if name == "second":
+                    second_attempts_user.set()
+                if name == "accept":
+                    accept_attempts_user.set()
             if "FROM orders" in sql:
                 if name == "second":
                     second_attempts_order.set()
                 if name == "accept":
                     accept_attempts_order.set()
             if name in ("first", "second"):
-                assert "FROM users" not in sql and "FROM upload_targets" not in sql
-        return await original_execute(session, statement, *args, **kwargs)
+                assert "FROM upload_targets" not in sql
+        return await operation(session, statement, *args, **kwargs)
+
+    async def execute(session, statement, *args, **kwargs):
+        return await observe(session, statement, original_execute, *args, **kwargs)
+
+    async def scalar(session, statement, *args, **kwargs):
+        return await observe(session, statement, original_scalar, *args, **kwargs)
 
     async def load_claim(*args, **kwargs):
         result = await original_load_claim(*args, **kwargs)
@@ -681,6 +709,7 @@ async def test_delivery_commits_and_accept_preserve_each_multi_slot_claim(
                 "key": key, "name": "a.png", "content_type": _PNG}
 
     monkeypatch.setattr(AsyncSession, "execute", execute)
+    monkeypatch.setattr(AsyncSession, "scalar", scalar)
     monkeypatch.setattr(uploads, "_load_claim_for_delivery", load_claim)
     tasks = []
     try:
@@ -691,10 +720,11 @@ async def test_delivery_commits_and_accept_preserve_each_multi_slot_claim(
                                                  json=commit_body(keys[1]), headers=auth_header(booster_user))))
         tasks.append(asyncio.create_task(request("accept", "PUT", f"/orders/{order['id']}/accept",
                                                  headers=auth_header(registered_user))))
-        await asyncio.wait_for(second_attempts_order.wait(), 10)
-        await asyncio.wait_for(accept_attempts_order.wait(), 10)
+        await asyncio.wait_for(second_attempts_user.wait(), 10)
+        await asyncio.wait_for(accept_attempts_user.wait(), 10)
         first_may_continue.set()
         responses = await asyncio.wait_for(asyncio.gather(*tasks), 15)
+        assert second_attempts_order.is_set() and accept_attempts_order.is_set()
         assert [r.status_code for r in responses] == [200, 200, 200], [r.text for r in responses]
         claims = (await db_session.scalars(select(OrderClaim).where(OrderClaim.order_id == order["id"]))).all()
         by_user = {claim.booster_id: claim for claim in claims}

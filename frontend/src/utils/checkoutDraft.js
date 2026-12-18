@@ -2,11 +2,11 @@
 const key = 'product-checkout-draft'
 const lifetime = 30 * 60 * 1000
 
-export function saveCheckoutDraft(userId, productId, form, couponId) {
+export function saveCheckoutDraft(userId, productId, form, couponId, sourceOrderId = null) {
   const { sku_id, quantity, designated_booster_id, boss_contact, server, notes } = form
   try {
     sessionStorage.setItem(key, JSON.stringify({
-      userId, productId, couponId, expiresAt: Date.now() + lifetime,
+      userId, productId, couponId, sourceOrderId, expiresAt: Date.now() + lifetime,
       form: { sku_id, quantity, designated_booster_id, boss_contact, server, notes },
     }))
   } catch { /* 浏览器禁用存储时，仍能充值 */ }

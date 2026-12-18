@@ -48,17 +48,18 @@ def voice_key_from_review_url(value: str) -> str | None:
         return None
 
 
-def voice_review_url(key: str) -> str:
-    """Short-lived preview for a profile owner or authorized moderator."""
+def voice_review_url(key: str, *, history: bool = False) -> str:
+    """Short-lived, separate profile/history capabilities for authorized viewers."""
     if not is_voice_key(key):
         raise ValueError("无效的语音路径")
     expiry = (int(time.time()) // 150 + 2) * 150
-    message = f"voice-review-v1\n{key}\n{expiry}".encode()
+    purpose = "voice-history-v1" if history else "voice-review-v1"
+    message = f"{purpose}\n{key}\n{expiry}".encode()
     signature = hmac.new(settings.SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()
     return f"/uploads/{key}?review_expires={expiry}&review_signature={signature}"
 
 
-def valid_voice_review_signature(key: str, query: bytes) -> bool:
+def valid_voice_review_signature(key: str, query: bytes, *, history: bool = False) -> bool:
     if not is_voice_key(key) or len(query) > 180:
         return False
     try:
@@ -69,7 +70,8 @@ def valid_voice_review_signature(key: str, query: bytes) -> bool:
         if not re.fullmatch(r"[a-f0-9]{64}", signature):
             return False
         expiry = int(fields["review_expires"][0])
-        message = f"voice-review-v1\n{key}\n{expiry}".encode()
+        purpose = "voice-history-v1" if history else "voice-review-v1"
+        message = f"{purpose}\n{key}\n{expiry}".encode()
         expected = hmac.new(settings.SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()
         return time.time() < expiry <= time.time() + 300 and hmac.compare_digest(signature, expected)
     except (KeyError, TypeError, UnicodeError, ValueError, OverflowError):

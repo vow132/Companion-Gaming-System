@@ -15,7 +15,7 @@
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -32,6 +32,7 @@ from app.models.notification import NotificationType
 from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
 from app.models.wallet import Wallet
 from app.services.deposit_service import order_payout_delay_hours
+from app.services.fund_lock_service import lock_fund_order, lock_fund_orders_users
 from app.services.order_service import get_order_service
 
 logger = logging.getLogger(__name__)
@@ -47,8 +48,8 @@ def order_settlement_hours(order: Order) -> int:
 def _as_utc(value: datetime) -> datetime:
     """Interpret naive database/application datetimes as UTC."""
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _order_delay_due(claim: OrderClaim, order: Order) -> datetime | None:
@@ -155,7 +156,7 @@ async def scan_due_payouts(
     每个名额独立 savepoint 结算（全额、deduction=0，走与 review_claim 相同的
     结算函数），失败只 log 不影响其他名额；结算成功后给打手发到账通知。
     """
-    now = _as_utc(now or datetime.now(timezone.utc))
+    now = _as_utc(now or datetime.now(UTC))
     settled: list[int] = []
     after_id = 0
     while True:
@@ -201,9 +202,9 @@ async def close_expired_claim_intake(db: AsyncSession, *, now: datetime) -> None
             return
         for oid in ids:
             try:
-                order = await db.scalar(select(Order).where(Order.id == oid, *conditions)
-                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
-                if order is not None:
+                order = await lock_fund_order(db, oid, skip_locked=True)
+                still_eligible = await db.scalar(select(Order.id).where(Order.id == oid, *conditions)) if order is not None else None
+                if still_eligible is not None:
                     await service._auto_complete_if_done(order, now=now)
                 await db.commit()
             except Exception:
@@ -219,7 +220,7 @@ async def scan_due_payouts_batched() -> list[int]:
     async with async_session_factory() as session:
         settled = await scan_due_payouts(session)
         await session.commit()
-        await close_expired_claim_intake(session, now=datetime.now(timezone.utc))
+        await close_expired_claim_intake(session, now=datetime.now(UTC))
     return settled
 
 
@@ -266,6 +267,9 @@ async def _scan_due_payouts_page(
             for user_id, balance in balance_result.all()
         }
 
+    # Keep one page's user acquisition globally sorted before any nested
+    # settlement locks. Later membership changes produce a retryable conflict.
+    await lock_fund_orders_users(db, {order.id for _, order in rows})
     settled_claim_ids: list[int] = []
     for claim, order in rows:
         candidate_tier = (
@@ -323,11 +327,7 @@ async def _scan_due_payouts_page(
                 # due time changed after the initial scan. Lock both rows,
                 # then recompute legacy mode/tier and due time from current
                 # database state before settling.
-                locked_order = (
-                    await db.execute(
-                        select(Order).where(Order.id == order.id).with_for_update().execution_options(populate_existing=True)
-                    )
-                ).scalar_one_or_none()
+                locked_order = await lock_fund_order(db, order.id)
                 locked_claim = (
                     await db.execute(
                         select(OrderClaim)
@@ -433,16 +433,30 @@ async def _scan_due_payouts_page(
 async def _notify_auto_settled(
     db: AsyncSession, order: Order, claim: OrderClaim
 ) -> Any:
-    """结算成功后通知打手报酬已到账。"""
+    """Commit the notice separately before starting another funding operation."""
     # 延迟导入避免 service -> api 的循环依赖
     from app.api.notification_utils import notify_user
+    from app.core.post_commit import drain_registry, start_registry, stop_registry
+    from app.db.session import async_session_factory
 
-    return await notify_user(
-        db,
-        user_id=claim.booster_id,
-        type=NotificationType.ORDER_CONFIRMED,
-        title="订单已自动结算",
-        content=f"订单「{order.game_name}」已到账时效自动结算，报酬已入账",
-        link=f"/orders/{order.id}",
-        ref_id=order.id,
-    )
+    registry = start_registry()
+    try:
+        async with async_session_factory() as notification_db:
+            try:
+                result = await notify_user(
+                    notification_db,
+                    user_id=claim.booster_id,
+                    type=NotificationType.ORDER_CONFIRMED,
+                    title="订单已自动结算",
+                    content=f"订单「{order.game_name}」已到账时效自动结算，报酬已入账",
+                    link=f"/orders/{order.id}",
+                    ref_id=order.id,
+                )
+                await notification_db.commit()
+            except Exception:
+                await notification_db.rollback()
+                raise
+        await drain_registry()
+        return result
+    finally:
+        stop_registry(registry)

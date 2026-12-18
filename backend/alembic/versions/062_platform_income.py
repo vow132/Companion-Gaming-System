@@ -53,7 +53,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_platform_income_created_at", table_name="platform_income")
-    op.drop_index("ix_platform_income_booster_id", table_name="platform_income")
-    op.drop_index("ix_platform_income_order_id", table_name="platform_income")
+    # MySQL keeps foreign-key supporting indexes until their constraint or
+    # table is removed. Dropping the table also removes all three indexes.
     op.drop_table("platform_income")

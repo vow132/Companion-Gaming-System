@@ -111,7 +111,6 @@ def downgrade() -> None:
         "ALTER TABLE notifications MODIFY COLUMN `type` "
         f"ENUM({_PREVIOUS_NOTIFICATION_TYPES}) NOT NULL"
     )
-    op.drop_index("ix_after_sales_status_created", table_name="order_after_sales")
-    op.drop_index("ix_after_sales_booster_status", table_name="order_after_sales")
-    op.drop_index("ix_after_sales_order_status", table_name="order_after_sales")
+    # DROP TABLE releases its indexes and foreign keys together. Dropping a
+    # supporting index first is rejected by MySQL while its FK still exists.
     op.drop_table("order_after_sales")

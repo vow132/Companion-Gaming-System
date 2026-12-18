@@ -3,12 +3,13 @@ import json
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import noload
 
 from app.models.order import Order, OrderClaim
 from app.schemas.order import OrderAttachment
 from app.services.media_access import is_private_key
 from app.services import storage_service
+from app.services.fund_lock_service import lock_claim_media_order
 
 
 async def owned_attachments(db, items, publisher_id: int):
@@ -20,7 +21,7 @@ async def owned_attachments(db, items, publisher_id: int):
         if not key.startswith("orders/") or not is_private_key(key):
             raise HTTPException(422, "订单附件地址无效")
         attached = func.json_contains(Order.attachments, json.dumps({"url": url}))
-        sources = (await db.scalars(select(Order).where(attached).order_by(Order.id)
+        sources = (await db.scalars(select(Order).options(noload("*")).where(attached).order_by(Order.id)
                                    .with_for_update().execution_options(populate_existing=True))).all()
         if not sources or any(order.user_id != publisher_id for order in sources):
             raise HTTPException(403, "只能复用本人已上传的订单附件")
@@ -32,8 +33,7 @@ async def owned_attachments(db, items, publisher_id: int):
 async def lock_order_for_attachment(db, order_id: int, user):
     from app.models.user import UserRole
 
-    order = await db.scalar(select(Order).options(selectinload(Order.user), selectinload(Order.booster)).where(Order.id == order_id).with_for_update()
-                            .execution_options(populate_existing=True))
+    order = await lock_claim_media_order(db, order_id, user.id)
     if order is None:
         raise HTTPException(404, "订单不存在")
     if user.role != UserRole.ADMIN and order.user_id != user.id:

@@ -38,6 +38,8 @@ from app.services.after_sale_service import (
     withdraw_after_sale,
 )
 from app.services.file_service import save_image_bytes, validate_image_upload
+from app.services.fund_lock_service import lock_fund_order, lock_fund_order_users
+
 # COS 托管图片的预签名改写（LOCAL 模式零行为变化）
 from app.services.url_signing import sign_urls_in_payload
 
@@ -45,6 +47,10 @@ logger = logging.getLogger(__name__)
 
 after_sales_router = APIRouter(tags=["售后"])
 admin_after_sales_router = APIRouter(prefix="/admin/after-sales", tags=["售后管理"])
+
+
+async def _lock_after_sale_users(db, order_id):
+    await lock_fund_order_users(db, order_id)
 
 
 async def _sign_item_image(db, viewer: User, item: AfterSaleItem) -> AfterSaleItem:
@@ -92,11 +98,12 @@ async def create_order_after_sale(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> AfterSaleItem:
-    # 锁订单行：与「已完成」状态变更、并发重复发起互斥
-    result = await db.execute(select(Order).where(Order.id == order_id).with_for_update())
-    order = result.scalar_one_or_none()
-    if order is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="订单不存在")
+    # Match tip/accept/checkout: sorted users before the bare order and wallets.
+    await _lock_after_sale_users(db, order_id)
+    await lock_fund_order(db, order_id)
+    # Ordinary entity read retains existing publisher/funding relationships,
+    # without adding game/service/users to the SELECT FOR UPDATE join.
+    order = await _get_order_or_404(db, order_id)
     after_sale = await create_after_sale(
         db,
         order=order,
@@ -294,7 +301,8 @@ async def accept_order_after_sale(
 ) -> AfterSaleItem:
     """打手认栽秒结：行锁售后单、校验订单归属后交给 service 判身份与状态
     （仅该订单的打手、仅 PENDING），回显结构与撤诉端点一致。"""
-    await db.execute(select(Order.id).where(Order.id == order_id).with_for_update())
+    await _lock_after_sale_users(db, order_id)
+    await lock_fund_order(db, order_id)
     result = await db.execute(
         select(OrderAfterSale).where(OrderAfterSale.id == after_sale_id).with_for_update()
     )
@@ -329,8 +337,11 @@ async def review_after_sale_record(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AfterSaleItem:
-    case_order = select(OrderAfterSale.order_id).where(OrderAfterSale.id == after_sale_id).scalar_subquery()
-    await db.execute(select(Order.id).where(Order.id == case_order).with_for_update())
+    with db.no_autoflush:
+        order_id = await db.scalar(select(OrderAfterSale.order_id).where(OrderAfterSale.id == after_sale_id))
+    if order_id is not None:
+        await _lock_after_sale_users(db, order_id)
+        await lock_fund_order(db, order_id)
     result = await db.execute(
         select(OrderAfterSale).where(OrderAfterSale.id == after_sale_id).with_for_update()
     )

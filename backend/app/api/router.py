@@ -76,8 +76,17 @@ from app.api.endpoints.uploads import router as direct_uploads_router
 api_router = APIRouter()
 from app.api.endpoints.admin_security import router as admin_security_router
 from app.api.endpoints.admin_moderation import router as admin_moderation_router
+from app.api.endpoints.admin_chat_risk import router as admin_chat_risk_router
+from app.api.endpoints.order_tips import router as order_tips_router, admin_router as admin_order_tips_router
+from app.api.endpoints.work_availability import router as work_availability_router
+from app.api.endpoints.operational_alerts import router as operational_alerts_router
 api_router.include_router(admin_security_router)
 api_router.include_router(admin_moderation_router)
+api_router.include_router(admin_chat_risk_router)
+api_router.include_router(order_tips_router)
+api_router.include_router(admin_order_tips_router)
+api_router.include_router(work_availability_router)
+api_router.include_router(operational_alerts_router)
 from app.api.endpoints.favorites import router as favorites_router
 api_router.include_router(favorites_router)
 

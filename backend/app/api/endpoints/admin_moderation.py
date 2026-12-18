@@ -9,6 +9,7 @@ from app.api.deps import DatabaseSession, get_current_admin
 from app.models.booster_service import BoosterService
 from app.models.review import Review
 from app.models.user import User, UserRole
+from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
 from app.schemas.booster_profile import ProfilePreferences
 from app.services.url_signing import sign_urls_in_payload
 
@@ -43,6 +44,27 @@ class VoiceRemoval(BaseModel):
         return value.strip()
 
 
+class VoiceReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+    approve: bool
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_required(cls, value):
+        return VoiceRemoval.reason_required(value)
+
+
+class ApplicationReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Applications predating migration 094 have version zero; their immutable
+    # migrated snapshot must remain reviewable through the enhanced endpoint.
+    version: int = Field(ge=0)
+    approve: bool
+    review_note: str | None = Field(default=None, max_length=500)
+
+
 class ProfileDetailsModeration(ProfilePreferences):
     reason: str = Field(min_length=1, max_length=500)
 
@@ -63,6 +85,70 @@ async def _list(db, model, filters, page, page_size):
     rows = (await db.scalars(select(model).where(*filters).order_by(model.id.desc())
                            .offset((page - 1) * page_size).limit(page_size))).unique().all()
     return rows, total
+
+
+@router.get("/voices")
+async def list_voice_reviews(db: DatabaseSession, current_admin: Annotated[User, Depends(get_current_admin)],
+    q: str = Query("", max_length=100), status: str = Query("PENDING", pattern="^(PENDING|APPROVED|REJECTED|SUPERSEDED|DELETED|)$"),
+    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
+    from app.services.voice_service import voice_submission_payload
+    filters = [VoiceSubmission.purpose == "PROFILE"]
+    if status:
+        filters.append(VoiceSubmission.status == status)
+    if q.strip():
+        filters.append(VoiceSubmission.user_id.in_(select(User.id).where(User.username.contains(q.strip(), autoescape=True))))
+    rows, total = await _list(db, VoiceSubmission, filters, page, page_size)
+    users = {row.id: row for row in (await db.scalars(select(User).where(User.id.in_({row.user_id for row in rows})))).all()}
+    items = [{**voice_submission_payload(row), "user_id": row.user_id, "username": users[row.user_id].username} for row in rows]
+    return await sign_urls_in_payload(db, {"items": items, "total": total}, current_admin)
+
+
+@router.post("/voices/{submission_id}/review")
+async def moderate_voice(submission_id: int, payload: VoiceReview, db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)]):
+    from app.services.voice_moderation_service import review_voice
+    result = await review_voice(db, current_admin, submission_id, payload.version, payload.approve, payload.reason)
+    return await sign_urls_in_payload(db, result, current_admin)
+
+
+@router.get("/applications")
+async def application_history(db: DatabaseSession, current_admin: Annotated[User, Depends(get_current_admin)],
+    q: str = Query("", max_length=100), status: str = Query("PENDING", pattern="^(PENDING|APPROVED|REJECTED|SUPERSEDED|)$"),
+    user_id: int | None = Query(None, ge=1), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
+    from app.services.onboarding_service import application_payload
+    filters = []
+    if status:
+        filters.append(BoosterApplicationHistory.status == status)
+    if user_id:
+        filters.append(BoosterApplicationHistory.user_id == user_id)
+    if q.strip():
+        filters.append(BoosterApplicationHistory.user_id.in_(select(User.id).where(User.username.contains(q.strip(), autoescape=True))))
+    rows, total = await _list(db, BoosterApplicationHistory, filters, page, page_size)
+    users = {row.id: row for row in (await db.scalars(select(User).where(User.id.in_({row.user_id for row in rows})))).all()}
+    return await sign_urls_in_payload(db, {"items": [await application_payload(db, row, users[row.user_id]) for row in rows], "total": total}, current_admin)
+
+
+@router.post("/applications/{application_id}/review")
+async def review_application_history(application_id: int, payload: ApplicationReview, db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)]):
+    from app.services.user_service import get_user_service
+    from app.services.onboarding_service import application_payload
+    row = await db.get(BoosterApplicationHistory, application_id)
+    if row is None:
+        raise HTTPException(404, "申请不存在")
+    if row.version != payload.version:
+        raise HTTPException(409, "申请版本已变更，请刷新列表")
+    user = await get_user_service(db).review_booster_application(current_admin, row.user_id, payload.approve,
+        payload.version, payload.review_note)
+    from app.models.notification import NotificationType
+    from app.api.notification_utils import notify_user
+    await notify_user(db, user_id=row.user_id,
+        type=NotificationType.APPLICATION_APPROVED if payload.approve else NotificationType.APPLICATION_REJECTED,
+        title="达人入驻审核结果",
+        content="您的达人入驻申请已通过" if payload.approve else f"您的达人入驻申请未通过：{payload.review_note or '请查看申请记录'}",
+        link="/apply", ref_id=row.user_id)
+    await db.refresh(row)
+    return await sign_urls_in_payload(db, await application_payload(db, row, user), current_admin)
 
 
 @router.get("/services")

@@ -19,6 +19,9 @@ import { getGameCategoryMeta, getGamePlatformLabel } from '@/utils/gameCatalog'
 
 
 const AdminModeration = defineAsyncComponent(() => import('@/components/admin/AdminModeration.vue'))
+const AdminChatRisk = defineAsyncComponent(() => import('@/components/admin/AdminChatRisk.vue'))
+const AdminOperationalAlerts = defineAsyncComponent(() => import('@/components/admin/AdminOperationalAlerts.vue'))
+const AdminOrderTips = defineAsyncComponent(() => import('@/components/admin/AdminOrderTips.vue'))
 const AdminDatabaseBackup = defineAsyncComponent(() => import('@/components/admin/AdminDatabaseBackup.vue'))
 const AdminOrdersPanel = defineAsyncComponent(() => import('@/components/admin/AdminOrdersPanel.vue'))
 const AdminWithdrawalsPanel = defineAsyncComponent(() => import('@/components/admin/AdminWithdrawalsPanel.vue'))
@@ -248,6 +251,9 @@ provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_
     <div :key="dashboardRefresh" class="contents">
     <AdminDashboard v-if="activeTab === 'dashboard'" />
     <AdminModeration v-else-if="activeTab === 'moderation'" />
+    <AdminChatRisk v-else-if="activeTab === 'chat-risk'" />
+    <AdminOperationalAlerts v-else-if="activeTab === 'operational-alerts'" />
+    <AdminOrderTips v-else-if="activeTab === 'order-tips'" />
     <AdminDatabaseBackup v-else-if="activeTab === 'backup'" />
     <AdminProducts v-else-if="activeTab === 'products'" />
     <AdminBoosterApplications v-else-if="activeTab === 'boosterApplications'" />

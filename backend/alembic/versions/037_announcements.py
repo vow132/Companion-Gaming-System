@@ -56,12 +56,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_announcement_views_user_id", table_name="announcement_views")
-    op.drop_index("ix_announcement_views_announcement_id", table_name="announcement_views")
     op.drop_table("announcement_views")
-    op.drop_index("ix_announcements_end_at", table_name="announcements")
-    op.drop_index("ix_announcements_start_at", table_name="announcements")
-    op.drop_index("ix_announcements_priority", table_name="announcements")
-    op.drop_index("ix_announcements_is_enabled", table_name="announcements")
-    op.drop_index("ix_announcements_id", table_name="announcements")
     op.drop_table("announcements")

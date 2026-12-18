@@ -143,6 +143,10 @@ function closePreview() {
         </p>
       </div>
 
+      <p v-if="message.meta_json?.risk_reminder" class="mt-2 max-w-full text-xs text-warning" role="status">
+        {{ message.meta_json.risk_reminder }}
+      </p>
+
       <div
         class="mt-2 flex items-center gap-2 text-[11px] text-ink-3"
         :class="isSelf ? 'justify-end' : 'justify-start'"

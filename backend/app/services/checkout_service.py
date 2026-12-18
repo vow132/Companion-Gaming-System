@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.models.checkout import CheckoutIntent
 from app.models.order import Order
 from app.schemas.checkout import CheckoutConfirmation
+from app.services.fund_lock_service import lock_fund_users
 
 
 async def reserve_checkout(db: AsyncSession, buyer_id: int, kind: str, item_id: int, payload):
@@ -19,6 +20,15 @@ async def reserve_checkout(db: AsyncSession, buyer_id: int, kind: str, item_id: 
     if confirmation is None:
         raise HTTPException(409, detail={"code": "checkout_upgrade_required",
                                          "message": "请刷新页面，核对最新价格后重新下单。"})
+    recipient_id = getattr(payload, "designated_booster_id", None)
+    if kind == "service":
+        from app.models.booster_service import BoosterService
+
+        with db.no_autoflush:
+            recipient_id = await db.scalar(select(BoosterService.booster_id).where(BoosterService.id == item_id))
+    # Intent INSERT also takes a shared buyer FK lock. Lock participants first,
+    # rather than making concurrent intent inserts upgrade shared user locks.
+    await lock_fund_users(db, [buyer_id, recipient_id])
     request = [kind, item_id, payload.model_dump(mode="json", exclude={"checkout"})]
     raw = json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     fingerprint = hmac.digest(settings.SECRET_KEY.encode(), raw, "sha256").hex()

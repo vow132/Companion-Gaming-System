@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import VoiceProfileEditor from '../VoiceProfileEditor.vue'
 const fixture = vi.hoisted(() => ({
   auth: { user: { id: 1, heroes: ['李白'], rank_tags: ['王者'], regular_hours: [], bio: '其他表单未保存简介', work_status: 'AVAILABLE' }, fetchCurrentUser: vi.fn() },
-  patch: vi.fn(), post: vi.fn(), delete: vi.fn(), duration: 8,
+  get: vi.fn(), patch: vi.fn(), post: vi.fn(), delete: vi.fn(), duration: 8,
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => fixture.auth }))
-vi.mock('@/utils/api', () => ({ default: { patch: fixture.patch, post: fixture.post, delete: fixture.delete } }))
+vi.mock('@/utils/api', () => ({ default: { get: fixture.get, patch: fixture.patch, post: fixture.post, delete: fixture.delete } }))
 let app
 function open() {
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
@@ -22,7 +22,8 @@ beforeEach(() => {
   fixture.auth.getSessionContext = () => ({ userId: fixture.auth.user?.id, generation: fixture.auth.sessionGeneration, token: fixture.auth.accessToken })
   fixture.auth.isCurrentSession = context => context.userId === fixture.auth.user?.id && context.generation === fixture.auth.sessionGeneration && context.token === fixture.auth.accessToken
   fixture.patch.mockReset().mockResolvedValue({ data: {} })
-  fixture.post.mockReset().mockResolvedValue({ data: { url: '/new.wav', duration_seconds: 8 } })
+  fixture.get.mockReset().mockImplementation(() => Promise.resolve({ data: { url: fixture.auth.user.voice_url, duration_seconds: fixture.auth.user.voice_duration_seconds, submission: null } }))
+  fixture.post.mockReset().mockResolvedValue({ data: { url: '/old.wav', duration_seconds: 4, submission: { id: 2, version: 2, url: '/pending.mp3?review_signature=preview', status: 'PENDING', duration_seconds: 8 } } })
   fixture.delete.mockReset().mockResolvedValue({ status: 204 })
   fixture.duration = 8
   vi.stubGlobal('window', globalThis)
@@ -67,7 +68,7 @@ describe('structured booster details', () => {
     await view.save()
     expect(fixture.patch).toHaveBeenCalledOnce()
   })
-  it('uploads actual FormData and replaces voice without relying on a user refresh or losing drafts', async () => {
+  it('uploads actual FormData while retaining the approved voice and showing the pending replacement without losing drafts', async () => {
     const view = open()
     view.form.heroes = '尚未保存的英雄'
     view.form.regular_hours = [{ weekday: 1, start: '20:00', end: '01:00' }]
@@ -79,8 +80,11 @@ describe('structured booster details', () => {
     expect(path).toBe('/boosters/me/voice')
     expect(payload).toBeInstanceOf(FormData)
     expect(payload.get('audio').size).toBe(3)
-    expect(fixture.auth.user.voice_url).toBe('/new.wav')
-    expect(fixture.auth.user.voice_duration_seconds).toBe(8)
+    expect(fixture.auth.user.voice_url).toBe('/old.wav')
+    expect(fixture.auth.user.voice_duration_seconds).toBe(4)
+    expect(view.voiceSubmission.status).toBe('PENDING')
+    expect(view.voiceSubmission.url).toContain('review_signature')
+    expect(view.audioMessage).toContain('原已通过语音继续展示')
     expect(fixture.auth.user.bio).toBe('其他表单未保存简介')
     expect(view.form.heroes).toBe('尚未保存的英雄')
     expect(view.form.regular_hours).toEqual([{ weekday: 1, start: '20:00', end: '01:00' }])
@@ -121,6 +125,17 @@ describe('structured booster details', () => {
     }
     expect(fixture.post).not.toHaveBeenCalled()
     expect(view.audioError).toContain('5MB以内')
+  })
+  it('keeps a first upload private and displays rejection reasons returned by the review state endpoint', async () => {
+    const view = open()
+    fixture.post.mockResolvedValueOnce({ data: { url: null, duration_seconds: null, submission: { id: 1, version: 1, url: '/pending.mp3?review_signature=preview', status: 'PENDING', duration_seconds: 8 } } })
+    await view.uploadVoice({ target: { files: [new File(['sample'], 'intro.mp3')], value: 'intro.mp3' } })
+    expect(fixture.auth.user.voice_url).toBeNull()
+    expect(view.voiceSubmission.status).toBe('PENDING')
+    expect(view.audioMessage).toContain('通过后')
+    fixture.get.mockResolvedValueOnce({ data: { url: null, duration_seconds: null, submission: { status: 'REJECTED', review_note: '去除联系方式' } } })
+    await view.loadVoiceState()
+    expect(view.voiceSubmission.review_note).toBe('去除联系方式')
   })
   it('does not upload a selected file after the signed-in account switches during metadata loading', async () => {
     const view = open()

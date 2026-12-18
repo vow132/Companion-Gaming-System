@@ -3,7 +3,9 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from app.services.fund_lock_service import lock_fund_order, lock_fund_order_users
 from app.services.orders.common import *  # noqa: F401,F403
+from app.services.work_availability_service import ensure_accepting_now
 
 
 class OrderAcceptanceMixin:
@@ -344,9 +346,10 @@ class OrderAcceptanceMixin:
         # 延迟导入，避免 service -> service 的模块级循环依赖（同其它方法）。
         from app.services import deposit_service
 
-        # Lock booster row first to serialize quota checks.
+        # Lock publisher/claimants/target in ID order before the quota gate.
         # Concurrent accepts without this lock can both pass the count check
         # and exceed the quota.
+        await lock_fund_order_users(self._db, order_id, [booster.id])
         locked_booster_result = await self._db.execute(
             select(User).where(User.id == booster.id).with_for_update().execution_options(populate_existing=True)
         )
@@ -356,11 +359,7 @@ class OrderAcceptanceMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="代练账号不可用",
             )
-        if not locked_booster.can_accept or locked_booster.work_status == "RESTING":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="您已被禁止接单",
-            )
+        await ensure_accepting_now(self._db, locked_booster, status_code=403, restricted_detail="您已被禁止接单")
 
         active_orders_count = await self._active_claim_count(booster.id)
         limit = await self._global_quota_limit()
@@ -484,12 +483,7 @@ class OrderAcceptanceMixin:
         # 预检只是节流手段，不是权威判定：并发窗口内状态可能已被别人改掉，
         # 所以拿到行锁后必须用同一份判据再判一次。判据复用
         # _accept_blocked_reason，两条路径不可能给出不同结论。
-        result = await self._db.execute(
-            select(Order)
-            .where(Order.id == order_id)
-            .with_for_update().execution_options(populate_existing=True)
-        )
-        order = result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
 
         if order is None:
             raise HTTPException(
@@ -590,7 +584,8 @@ class OrderAcceptanceMixin:
                 detail="只有管理员才能派单",
             )
 
-        # Lock booster row first to serialize quota checks.
+        # Use the same participant order as tips and order funding operations.
+        await lock_fund_order_users(self._db, order_id, [booster_id])
         locked_booster_result = await self._db.execute(
             select(User).where(User.id == booster_id).with_for_update().execution_options(populate_existing=True)
         )
@@ -615,11 +610,7 @@ class OrderAcceptanceMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="代练账号不可用",
             )
-        if not locked_booster.can_accept:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="该用户已被禁止接单",
-            )
+        await ensure_accepting_now(self._db, locked_booster, status_code=400, restricted_detail="该用户已被禁止接单")
 
         active_orders_count = await self._active_claim_count(locked_booster.id)
         limit = await self._global_quota_limit()
@@ -629,12 +620,7 @@ class OrderAcceptanceMixin:
                 detail=f"当前同时接单数已达上限（{active_orders_count}/{limit}），请先完成现有订单",
             )
 
-        result = await self._db.execute(
-            select(Order)
-            .where(Order.id == order_id)
-            .with_for_update().execution_options(populate_existing=True)
-        )
-        order = result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
 
         if order is None:
             raise HTTPException(

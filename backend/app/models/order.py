@@ -115,6 +115,13 @@ class Order(Base):
     )
 
     # Foreign keys
+    # Only an order's publisher can associate a new purchase with it.
+    source_order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("orders.id", ondelete="NO ACTION", name="fk_orders_source_order"),
+        nullable=True,
+        index=True,
+    )
+
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,

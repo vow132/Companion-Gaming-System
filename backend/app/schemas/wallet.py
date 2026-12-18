@@ -43,6 +43,7 @@ class WalletTransactionResponse(BaseModel):
     balance_before: Decimal = Field(description="变动前可用余额")
     balance_after: Decimal = Field(description="变动后可用余额")
     order_id: int | None = Field(default=None, description="关联订单ID")
+    tip_id: int | None = Field(default=None, description="独立订单打赏 ID")
     withdrawal_id: int | None = Field(default=None, description="关联提现ID")
     remark: str | None = Field(default=None, description="备注")
     created_at: datetime = Field(description="创建时间")

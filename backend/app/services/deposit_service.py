@@ -33,6 +33,7 @@ from app.models.order import ClaimLifecycleStatus, Order, OrderClaim
 from app.models.user import User, UserRole
 from app.models.wallet import Wallet
 from app.services.wallet_service import get_wallet_service
+from app.services.fund_lock_service import lock_fund_users
 
 logger = logging.getLogger(__name__)
 
@@ -742,6 +743,7 @@ async def transfer_in(db: AsyncSession, user: User, amount: Decimal) -> None:
     """
     if user.role != UserRole.BOOSTER:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "保证金仅对打手开放")
+    await lock_fund_users(db, [user.id])
     if not await is_deposit_enabled(db):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

@@ -576,6 +576,9 @@ class UserService:
         target_rank: str,
         proof_url: str,
         note: str | None = None,
+        heroes: list[str] | None = None,
+        rank_tags: list[str] | None = None,
+        trial_voice=None,
     ) -> User:
         """Submit or update a user's booster application."""
         if user.role == UserRole.ADMIN:
@@ -584,6 +587,18 @@ class UserService:
                 detail="管理员账号无需申请成为代练",
             )
 
+        from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
+        user = await self._db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+        if user is None or not user.is_active or user.role != UserRole.USER or user.booster_application_status == BoosterApplicationStatus.APPROVED:
+            raise HTTPException(400, "当前账号不可提交入驻申请")
+        previous = (await self._db.scalars(select(BoosterApplicationHistory).where(
+            BoosterApplicationHistory.user_id == user.id, BoosterApplicationHistory.status == "PENDING"))).all()
+        for row in previous:
+            row.status = "SUPERSEDED"
+            if row.voice_submission_id:
+                voice = await self._db.get(VoiceSubmission, row.voice_submission_id)
+                if voice and voice.status == "PENDING":
+                    voice.status = "SUPERSEDED"
         user.booster_application_version = (user.booster_application_version or 0) + 1
         user.booster_application_status = BoosterApplicationStatus.PENDING
         user.booster_application_game = game_name
@@ -594,6 +609,11 @@ class UserService:
         user.reviewed_by_admin_id = None
         user.reviewed_at = None
         user.review_note = None
+        self._db.add(BoosterApplicationHistory(user_id=user.id, version=user.booster_application_version,
+            status="PENDING", proof_url=proof_url, voice_submission_id=trial_voice.id if trial_voice else None,
+            snapshot={"username": user.username, "email": user.email, "game_name": game_name,
+                "current_rank": current_rank, "target_rank": target_rank, "note": note,
+                "heroes": heroes or [], "rank_tags": rank_tags or []}))
 
         await self._db.flush()
         await self._db.refresh(user)
@@ -636,6 +656,9 @@ class UserService:
                 detail="只有管理员可以审核申请",
             )
 
+        from app.services.voice_moderation_service import is_voice_moderator
+        if not is_voice_moderator(admin):
+            raise HTTPException(403, "只有运营审核者可以审核入驻")
         user = await self._db.scalar(select(User).where(User.id == target_user_id).with_for_update()
             .execution_options(populate_existing=True))
         if user is None:
@@ -653,15 +676,45 @@ class UserService:
             (version is not None and version != user.booster_application_version) or
             (version is None and user.booster_application_version > 1)):
             raise HTTPException(409, "申请已变更，请刷新待审列表")
+        if not user.is_active:
+            raise HTTPException(409, "账号状态已变更，当前不可通过申请")
+        if not approve and (not review_note or not review_note.strip()):
+            raise HTTPException(400, "驳回申请必须填写审核原因")
+        from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
+        history = await self._db.scalar(select(BoosterApplicationHistory).where(
+            BoosterApplicationHistory.user_id == user.id, BoosterApplicationHistory.version == user.booster_application_version).with_for_update())
+        if history is None:
+            # Compatibility for an application created before migration/import.
+            history = BoosterApplicationHistory(user_id=user.id, version=user.booster_application_version,
+                proof_url=user.booster_application_proof_url, status="PENDING", snapshot={
+                    "username": user.username, "email": user.email, "game_name": user.booster_application_game,
+                    "current_rank": user.booster_application_current_rank, "target_rank": user.booster_application_target_rank,
+                    "note": user.booster_application_note, "heroes": [], "rank_tags": []})
+            self._db.add(history)
+        if history.status != "PENDING":
+            raise HTTPException(409, "申请版本已处理，请刷新待审列表")
+        voice = await self._db.get(VoiceSubmission, history.voice_submission_id) if history.voice_submission_id else None
+        if history.voice_submission_id and (voice is None or voice.purpose != "APPLICATION" or
+                voice.application_version != history.version or voice.user_id != user.id or voice.status != "PENDING"):
+            raise HTTPException(409, "申请试音版本已变更，请刷新待审列表")
         user.reviewed_by_admin_id = admin.id
-        user.reviewed_at = datetime.now(timezone.utc)
-        user.review_note = review_note
+        user.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        user.review_note = review_note.strip() if review_note else None
+        history.status = "APPROVED" if approve else "REJECTED"
+        history.reviewed_by_admin_id, history.reviewed_at, history.review_note = admin.id, user.reviewed_at, user.review_note
+        if voice:
+            voice.status = history.status
+            voice.reviewed_by_admin_id, voice.reviewed_at, voice.review_note = admin.id, user.reviewed_at, user.review_note
         old_role = user.role
 
         if approve:
             user.role = UserRole.BOOSTER
             user.booster_application_status = BoosterApplicationStatus.APPROVED
             user.is_verified = True
+            user.heroes = history.snapshot.get("heroes") or []
+            user.rank_tags = history.snapshot.get("rank_tags") or []
+            if voice:
+                user.voice_url, user.voice_duration_ms = voice.url, voice.duration_ms
         else:
             user.role = UserRole.USER
             user.booster_quota = 0
@@ -675,6 +728,8 @@ class UserService:
             await run_after_commit(lambda: get_connection_manager().invalidate_user_connections(user.id, reason="role changed"))
 
         await self._db.flush()
+        if audit := self._db.info.get("admin_audit"):
+            audit.reason = user.review_note or "通过达人入驻申请"
         await self._db.refresh(user)
         return user
 

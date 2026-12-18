@@ -8,11 +8,13 @@ import SignedImage from '@/components/SignedImage.vue'
 import { onMounted, reactive, ref } from 'vue'
 
 import { LEVEL_LABEL, WORK_STATUS_LABEL, adminCatalogApi, bossApi, errorText } from '@/api/boss'
+import api from '@/utils/api'
 
 const STATUS_OPTIONS = [
   { value: 'PENDING', label: '待审核' },
   { value: 'APPROVED', label: '已通过' },
   { value: 'REJECTED', label: '已驳回' },
+  { value: 'SUPERSEDED', label: '已替换' },
   { value: '', label: '全部' },
 ]
 
@@ -22,6 +24,11 @@ const boosters = ref([])
 const loading = ref(false)
 const notice = reactive({ type: '', text: '' })
 const boosterQuery = ref('')
+const applicationPage = ref(1)
+const applicationTotal = ref(0)
+const applicationUserId = ref(null)
+const reviewing = ref(new Set())
+let applicationSequence = 0
 
 function flash(type, text) {
   notice.type = type
@@ -29,14 +36,19 @@ function flash(type, text) {
   setTimeout(() => { if (notice.text === text) notice.text = '' }, 3000)
 }
 
-async function loadApplications() {
+async function loadApplications(next = 1) {
+  const sequence = ++applicationSequence
   loading.value = true
   try {
-    applications.value = await adminCatalogApi.applications(status.value || undefined)
+    const { data } = await api.get('/admin/moderation/applications', { params: { status: status.value, user_id: applicationUserId.value || undefined, page: next, page_size: 20 } })
+    if (sequence !== applicationSequence) return
+    applications.value = data.items || []
+    applicationTotal.value = data.total || 0
+    applicationPage.value = next
   } catch (e) {
-    flash('error', errorText(e))
+    if (sequence === applicationSequence) flash('error', errorText(e))
   } finally {
-    loading.value = false
+    if (sequence === applicationSequence) loading.value = false
   }
 }
 
@@ -46,19 +58,24 @@ async function loadBoosters() {
 }
 
 async function review(item, approve) {
+  if (reviewing.value.has(item.id) || loading.value) return
   let note = ''
   if (!approve) {
     note = window.prompt(`驳回 ${item.username} 的入驻申请，请填写原因：`, '') || ''
     if (!note.trim()) return
   }
+  reviewing.value.add(item.id)
   try {
-    await adminCatalogApi.reviewApplication(item.user_id, { approve, version: item.version, review_note: note || undefined })
+    await api.post(`/admin/moderation/applications/${item.id}/review`, { approve, version: item.version, review_note: note || undefined })
     flash('success', approve ? `已通过，${item.username} 现在是打手` : '已驳回')
     await Promise.all([loadApplications(), loadBoosters()])
   } catch (e) {
     flash('error', errorText(e))
-  }
+  } finally { reviewing.value.delete(item.id) }
 }
+
+function showHistory(item) { applicationUserId.value = item.user_id; status.value = ''; loadApplications() }
+function clearHistory() { applicationUserId.value = null; loadApplications() }
 
 async function setLevel(booster, level) {
   try {
@@ -106,27 +123,37 @@ onMounted(() => {
         :class="status === option.value ? 'filter-pill-active' : 'filter-pill'"
         @click="status = option.value; loadApplications()"
       >{{ option.label }}</button>
+      <button v-if="applicationUserId" type="button" class="filter-pill" @click="clearHistory">查看全部申请</button>
     </div>
+    <p v-if="applicationUserId" class="mt-2 text-sm text-ink-2">正在查看用户 #{{ applicationUserId }} 的历次申请</p>
     <div v-if="loading" class="mt-4 space-y-3"><div v-for="n in 2" :key="n" class="skeleton h-24 !rounded-card" /></div>
     <p v-else-if="!applications.length" class="mt-4 text-sm text-ink-3">暂无申请</p>
     <div v-else class="mt-4 space-y-3">
-      <article v-for="item in applications" :key="item.user_id" class="catalog-card flex flex-wrap items-start gap-4">
+      <article v-for="item in applications" :key="item.id" class="catalog-card flex flex-wrap items-start gap-4">
         <a v-if="item.proof_url" :href="item.proof_url" target="_blank" rel="noopener" class="block h-20 w-20 shrink-0 overflow-hidden rounded-tile border border-line-1">
           <SignedImage :raw-url="item.proof_url" alt="证明截图" class="h-full w-full object-cover" />
         </a>
         <div class="min-w-0 flex-1">
           <p class="font-semibold text-ink-1">{{ item.username }} <span class="text-xs font-normal text-ink-3">#{{ item.user_id }} · {{ item.email }}</span></p>
           <p class="mt-1 text-sm text-ink-2">{{ item.game_name }} · 当前 {{ item.current_rank }} · 最高 {{ item.target_rank }}</p>
+          <p class="mt-1 text-xs text-ink-3">{{ item.version > 0 ? `第 ${item.version} 次申请` : '历史申请' }} · 提交于 {{ item.created_at }}</p>
+          <p v-if="item.heroes?.length" class="mt-1 text-sm text-ink-2">擅长英雄：{{ item.heroes.join('、') }}</p>
+          <p v-if="item.rank_tags?.length" class="mt-1 text-sm text-ink-2">段位标签：{{ item.rank_tags.join('、') }}</p>
           <p v-if="item.note" class="mt-1 text-sm text-ink-2">{{ item.note }}</p>
-          <p v-if="item.review_note" class="mt-1 text-xs text-ink-3">审核备注：{{ item.review_note }}</p>
+          <audio v-if="item.trial_voice_url" :src="item.trial_voice_url" controls preload="none" class="mt-3 w-full max-w-md" :aria-label="`${item.username} 第 ${item.version} 次申请试音`" />
+          <p v-else class="mt-2 text-xs text-ink-3">历史申请未提供试音</p>
+          <p v-if="item.reviewed_at" class="mt-1 text-xs text-ink-3">审核人 #{{ item.reviewed_by_admin_id }} · {{ item.reviewed_at }}</p>
+          <p v-if="item.review_note" class="mt-1 text-xs text-ink-3">审核原因：{{ item.review_note }}</p>
+          <button type="button" class="mt-2 text-sm underline" @click="showHistory(item)">查看历次申请</button>
         </div>
         <div v-if="item.status === 'PENDING'" class="flex gap-2">
-          <button type="button" class="btn-primary min-h-[40px] !px-4" @click="review(item, true)">通过</button>
-          <button type="button" class="btn-secondary min-h-[40px] !px-4" @click="review(item, false)">驳回</button>
+          <button type="button" class="btn-primary min-h-[40px] !px-4" :disabled="reviewing.has(item.id)" @click="review(item, true)">通过</button>
+          <button type="button" class="btn-secondary min-h-[40px] !px-4" :disabled="reviewing.has(item.id)" @click="review(item, false)">驳回</button>
         </div>
-        <span v-else class="tag">{{ item.status === 'APPROVED' ? '已通过' : '已驳回' }}</span>
+        <span v-else class="tag">{{ {APPROVED:'已通过',REJECTED:'已驳回',SUPERSEDED:'已替换'}[item.status] }}</span>
       </article>
     </div>
+    <div v-if="applicationTotal > 20" class="mt-4 flex items-center justify-between"><button class="btn-secondary" type="button" :disabled="loading || applicationPage <= 1" @click="loadApplications(applicationPage - 1)">上一页</button><span>{{ applicationPage }} / {{ Math.ceil(applicationTotal / 20) }}</span><button class="btn-secondary" type="button" :disabled="loading || applicationPage * 20 >= applicationTotal" @click="loadApplications(applicationPage + 1)">下一页</button></div>
 
     <!-- 打手 -->
     <div class="mt-10 flex flex-wrap items-center gap-3">

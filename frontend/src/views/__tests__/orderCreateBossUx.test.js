@@ -49,7 +49,8 @@ describe('发单页（老板视角）', () => {
   })
 
   it('remembers the boss ID per account and only after a successful publish', () => {
-    expect(source).toMatch(/publish_boss_contact:\$\{authStore\.user\?\.id \?\? 'anon'\}/)
+    expect(source).toMatch(/saveOrderMemory\(authStore\.user\?\.id/)
+    expect(source).toContain('OrderMemoryControls')
     const publish = slice('async function publishOrder(', '\nwatch(')
     const createdIndex = publish.indexOf('createdOrderId.value = result.data.id')
     const saveIndex = publish.indexOf('saveBossContact(bossContact)')

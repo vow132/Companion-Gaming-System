@@ -10,6 +10,7 @@ from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatu
 from app.models.review import Review
 from app.models.user import User
 from app.schemas.review import ReviewCreate, ReviewUpdate
+from app.services.fund_lock_service import lock_fund_order
 
 
 class ReviewService:
@@ -108,10 +109,7 @@ class ReviewService:
         return reviews, average_rating
 
     async def _get_completed_order(self, order_id: int) -> Order:
-        result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

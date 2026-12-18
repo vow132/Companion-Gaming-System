@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
+from starlette.requests import HTTPConnection
 from starlette.responses import RedirectResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -14,6 +17,13 @@ logger = logging.getLogger(__name__)
 
 _UPLOADS_PREFIX = "/uploads/"
 _IMMUTABLE_CACHE_HEADERS = {"Cache-Control": "public, max-age=31536000, immutable"}
+_VOICE_SESSION_COOKIE = "voice_session"
+_VOICE_COOKIE_PATH = "/uploads/voices/"
+_VOICE_SESSION_API_PATHS = (
+    "/auth/me", "/users/me/voice-review", "/users/me/booster-application",
+    "/users/booster-application", "/boosters/", "/admin/moderation/voices",
+    "/admin/moderation/applications", "/admin/moderation/boosters", "/storage/resign",
+)
 
 
 class UploadsStorageMiddleware:
@@ -28,6 +38,34 @@ class UploadsStorageMiddleware:
             return
 
         path = scope.get("path", "")
+        # Native audio requests cannot add an Authorization header. An API
+        # response establishes only a voice-path cookie; every private audio
+        # read still validates the current device session and account in SQL.
+        from app.core.config import settings
+        if path.startswith(settings.API_V1_PREFIX + "/"):
+            connection = HTTPConnection(scope)
+            authorization = connection.headers.get("authorization", "")
+            scheme, _, token = authorization.partition(" ")
+            voice_api = path.removeprefix(settings.API_V1_PREFIX).startswith(_VOICE_SESSION_API_PATHS)
+            api_token = token if voice_api and scheme.lower() == "bearer" else None
+            original_send = send
+
+            async def send_with_voice_session(message):
+                if message.get("type") == "http.response.start" and 200 <= message["status"] < 300:
+                    from app.core.security import verify_token
+                    response_token = getattr(connection.state, "voice_session_token", None) or api_token
+                    payload = verify_token(response_token, token_type="access") if response_token else None
+                    if payload and payload.get("sid"):
+                        secure = connection.url.scheme == "https" or connection.headers.get("x-forwarded-proto", "").lower() == "https"
+                        secure = secure or (not settings.DEBUG and connection.url.hostname not in ("localhost", "127.0.0.1", "::1", "test"))
+                        cookie = Response()
+                        cookie.set_cookie(_VOICE_SESSION_COOKIE, response_token, max_age=300, httponly=True,
+                                          secure=secure, samesite="lax", path=_VOICE_COOKIE_PATH)
+                        message = {**message, "headers": [*message.get("headers", []),
+                                                          *[(key, value) for key, value in cookie.raw_headers if key == b"set-cookie"]]}
+                await original_send(message)
+
+            send = send_with_voice_session
         if not path.startswith(_UPLOADS_PREFIX) or scope.get("method") not in ("GET", "HEAD"):
             await self.app(scope, receive, send)
             return
@@ -46,7 +84,7 @@ class UploadsStorageMiddleware:
         send = safe_send
 
         key = path[len(_UPLOADS_PREFIX):]
-        if is_voice_key(key) and not await self._voice_is_visible(key, scope.get("query_string", b"")):
+        if is_voice_key(key) and not await self._voice_is_visible(key, scope):
             await self._send_simple(scope, receive, send, 404, b"Not Found")
             return
         if not is_public_key(key):
@@ -78,9 +116,9 @@ class UploadsStorageMiddleware:
             logger.warning("COS uploads fetch failed, falling back to local: %s", key)
             try:
                 payload = await storage_service.read_local_bytes(key)
-            except Exception:  # noqa: BLE001 - 兜底失败按不存在处理
+            except Exception:  # 兜底失败按不存在处理
                 payload = None
-        except Exception:  # noqa: BLE001 - key 已校验，其余都是存储侧异常
+        except Exception:  # key 已校验，其余都是存储侧异常
             logger.exception("Unexpected uploads fetch failure: %s", key)
             payload = None
 
@@ -104,18 +142,52 @@ class UploadsStorageMiddleware:
         logger.debug("Served upload from %s: %s (%d bytes)", config.mode, key, len(data))
         await response(scope, receive, send)
 
-    async def _voice_is_visible(self, key: str, query: bytes) -> bool:
+    async def _voice_is_visible(self, key: str, scope: Scope) -> bool:
         from sqlalchemy import select
+
         from app.db.session import async_session_factory
         from app.models.user import User, UserRole
         from app.services.profile_visibility import public_profile_condition
 
-        statement = select(User.id).where(User.id == int(key.split("/")[1]), User.voice_url == f"/uploads/{key}")
-        if not valid_voice_review_signature(key, query):
-            statement = statement.where(User.role == UserRole.BOOSTER, public_profile_condition())
+        owner_id = int(key.split("/")[1])
+        current_voice = select(User.id).where(User.id == owner_id, User.voice_url == f"/uploads/{key}")
+        statement = current_voice.where(User.role == UserRole.BOOSTER, public_profile_condition())
+        query = scope.get("query_string", b"")
+        preview = valid_voice_review_signature(key, query)
+        history_preview = valid_voice_review_signature(key, query, history=True)
         try:
             async with async_session_factory() as session:
-                return await session.scalar(statement) is not None
+                if await session.scalar(statement) is not None:
+                    return True
+                if preview or history_preview:
+                    from app.api.deps import get_current_user
+                    from app.services.voice_moderation_service import is_voice_moderator
+                    connection = HTTPConnection(scope)
+                    authorization = connection.headers.get("authorization")
+                    if authorization is not None:
+                        scheme, _, token = authorization.partition(" ")
+                        if scheme.lower() != "bearer" or not token:
+                            return False
+                    else:
+                        token = connection.cookies.get(_VOICE_SESSION_COOKIE)
+                    if not token:
+                        return False
+                    try:
+                        viewer = await get_current_user(connection, HTTPAuthorizationCredentials(scheme="Bearer", credentials=token), session)
+                    except HTTPException:
+                        return False
+                    if viewer.id != owner_id and not is_voice_moderator(viewer):
+                        return False
+                    if preview and await session.scalar(current_voice) is not None:
+                        return True
+                    from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
+                    reference = (VoiceSubmission.purpose == "APPLICATION") & VoiceSubmission.id.in_(select(BoosterApplicationHistory.voice_submission_id)) if history_preview else (VoiceSubmission.purpose == "PROFILE") & (VoiceSubmission.status == "PENDING")
+                    return await session.scalar(select(VoiceSubmission.id).where(
+                        VoiceSubmission.user_id == owner_id, VoiceSubmission.url == f"/uploads/{key}",
+                        VoiceSubmission.status != "DELETED",
+                        reference,
+                    ).limit(1)) is not None
+                return False
         except Exception:
             logger.warning("Voice visibility lookup failed", exc_info=True)
             return False
@@ -131,7 +203,7 @@ class UploadsStorageMiddleware:
         try:
             async with async_session_factory() as session:
                 return await storage_service.get_storage_config(session)
-        except Exception:  # noqa: BLE001 - DB 故障时退回 StaticFiles
+        except Exception:  # DB 故障时退回 StaticFiles
             logger.warning("Storage config lookup failed for /uploads", exc_info=True)
             return None
 

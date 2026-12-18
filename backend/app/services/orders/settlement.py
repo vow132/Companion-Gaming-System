@@ -3,6 +3,7 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from app.services.fund_lock_service import lock_fund_order, lock_claim_media_order
 from app.services.orders.common import *  # noqa: F401,F403
 
 
@@ -25,10 +26,7 @@ class OrderSettlementMixin:
 
         Returns (order, claim) so the response can embed my_claim.
         """
-        locked_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = locked_result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -132,10 +130,7 @@ class OrderSettlementMixin:
         # Match deliver_order/create_cancel_request lock ordering: acquire the
         # parent order before its claim so attachment mutations serialize with
         # delivery and cancellation operations.
-        order_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = order_result.scalar_one_or_none()
+        order = await lock_claim_media_order(self._db, order_id, user.id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -701,10 +696,7 @@ class OrderSettlementMixin:
                 detail="不支持的审核操作",
             )
 
-        locked_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = locked_result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -885,10 +877,7 @@ class OrderSettlementMixin:
         Returns:
             Updated Order instance.
         """
-        locked_result = await self._db.execute(
-            select(Order).where(Order.id == order_id).with_for_update()
-        )
-        order = locked_result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

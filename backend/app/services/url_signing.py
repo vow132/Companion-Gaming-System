@@ -470,19 +470,32 @@ def _rewrite_managed_urls(value: Any, signed: dict[str, str]) -> Any:
     return value
 
 
+async def _voice_preview_url(db, key):
+    """Public profile capabilities cannot become private history capabilities."""
+    from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
+    from app.services.media_access import voice_review_url
+    url = f"/uploads/{key}"
+    current = await db.scalar(select(User.id).where(User.id == int(key.split("/")[1]), User.voice_url == url))
+    history = current is None and await db.scalar(select(VoiceSubmission.id).where(
+        VoiceSubmission.url == url, VoiceSubmission.purpose == "APPLICATION", VoiceSubmission.status != "DELETED",
+        VoiceSubmission.id.in_(select(BoosterApplicationHistory.voice_submission_id))).limit(1)) is not None
+    return voice_review_url(key, history=history)
+
+
 async def sign_urls_in_payload(db, obj, viewer: User | None = None):
     """Issue private capabilities only after checking the actual recipient."""
     obj = _filter_avatar_fields(obj)
     urls: list[str] = []
     _collect_managed_urls(obj, urls)
     unique = {url: key_from_url(url) for url in urls}
-    from app.services.media_access import is_voice_key, voice_review_url
+    from app.services.media_access import is_voice_key
+    from app.services.voice_moderation_service import is_voice_moderator
     voice_urls = {}
     for key in unique.values():
         if key and is_voice_key(key):
             owner_id = int(key.split("/")[1])
-            preview = viewer is not None and (_is_admin(viewer) or viewer.id == owner_id)
-            voice_urls[key] = voice_review_url(key) if preview else f"/uploads/{key}"
+            preview = viewer is not None and (is_voice_moderator(viewer) or viewer.id == owner_id) and await authorize_url(db, viewer, f"/uploads/{key}")
+            voice_urls[key] = await _voice_preview_url(db, key) if preview else f"/uploads/{key}"
     keys = []
     order_urls = [url for url, key in unique.items() if key and key.startswith("orders/") and is_private_key(key)]
     if viewer and order_urls:
@@ -648,15 +661,33 @@ async def authorize_url(db, user: User | None, url: str) -> bool:
         return False
     from app.services.media_access import is_voice_key
     if is_voice_key(key):
+        from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
+        from app.services.voice_moderation_service import is_voice_moderator
         from app.services.profile_visibility import public_profile_condition
         statement = select(User.id).where(User.id == int(key.split("/")[1]), User.voice_url == f"/uploads/{key}")
-        if not _is_admin(user) and user.id != int(key.split("/")[1]):
+        if not is_voice_moderator(user) and user.id != int(key.split("/")[1]):
             statement = statement.where(User.role == UserRole.BOOSTER, public_profile_condition())
-        return await db.scalar(statement) is not None
+        if await db.scalar(statement) is not None:
+            return True
+        if is_voice_moderator(user) or user.id == int(key.split("/")[1]):
+            return await db.scalar(select(VoiceSubmission.id).where(VoiceSubmission.url == url,
+                VoiceSubmission.status != "DELETED", (VoiceSubmission.status == "PENDING") |
+                VoiceSubmission.id.in_(select(BoosterApplicationHistory.voice_submission_id))).limit(1)) is not None
+        return False
     if is_public_key(key):
         return True
     if not is_private_key(key):
         return False
+    if key.startswith("booster-proof-"):
+        from app.models.voice_submission import BoosterApplicationHistory
+        from app.services.voice_moderation_service import is_voice_moderator
+        if is_voice_moderator(user):
+            return True
+        if _is_admin(user):
+            return False
+        return await db.scalar(select(BoosterApplicationHistory.id).where(
+            BoosterApplicationHistory.user_id == user.id, BoosterApplicationHistory.proof_url == url).limit(1)) is not None or (
+            await db.scalar(select(User.id).where(User.id == user.id, User.booster_application_proof_url == url)) is not None)
     if _is_admin(user):
         return True
     kind, owner_id = _owner_from_path(url)
@@ -692,8 +723,9 @@ async def resign_for_user(db, user: User | None, raw_url: str) -> str | None:
         return None
 
     key = key_from_url(raw_url)
-    from app.services.media_access import is_voice_key, voice_review_url
+    from app.services.media_access import is_voice_key
     if is_voice_key(key):
-        return voice_review_url(key) if _is_admin(user) or user.id == int(key.split("/")[1]) else f"/uploads/{key}"
+        from app.services.voice_moderation_service import is_voice_moderator
+        return await _voice_preview_url(db, key) if is_voice_moderator(user) or user.id == int(key.split("/")[1]) else f"/uploads/{key}"
     signed = await sign_url(db, key)
     return signed or (local_media_url(key) if is_private_key(key) else raw_url)

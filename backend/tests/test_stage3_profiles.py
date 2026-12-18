@@ -73,13 +73,26 @@ def test_gapless_sixty_second_mp3_uses_decoded_duration(tmp_path, rate):
     assert len(decoded_mp3(clean, tmp_path)) == 60 * 16000 * 2
 
 
-async def test_voice_upload_replace_delete_and_profile_update(client, booster_user, registered_user):
+async def test_voice_upload_replace_delete_and_profile_update(client, booster_user, registered_user, admin_user):
     headers = auth_header(booster_user)
     first = await client.post("/boosters/me/voice", headers=headers, files={"audio": ("intro.wav", wav(), "audio/wav")})
     assert first.status_code == 200, first.text
-    assert first.json()["duration_seconds"] == 1
+    assert first.json()["duration_seconds"] is None and first.json()["url"] is None
+    first_submission = first.json()["submission"]
+    assert first_submission["duration_seconds"] == 1 and first_submission["status"] == "PENDING"
+    public = await client.get(f"/boosters/{booster_user['user']['id']}")
+    assert public.json()["voice_url"] is None
+    approved = await client.post(f"/admin/moderation/voices/{first_submission['id']}/review", headers=auth_header(admin_user),
+                                 json={"version": first_submission["version"], "approve": True, "reason": "首次语音通过"})
+    assert approved.status_code == 200, approved.text
     second = await client.post("/boosters/me/voice", headers=headers, files={"audio": ("replacement.wav", wav(2), "audio/wav")})
-    assert second.status_code == 200 and second.json()["url"] != first.json()["url"]
+    assert second.status_code == 200
+    assert second.json()["url"] and second.json()["duration_seconds"] == 1
+    second_submission = second.json()["submission"]
+    assert second_submission["status"] == "PENDING" and second_submission["duration_seconds"] == 2
+    approved = await client.post(f"/admin/moderation/voices/{second_submission['id']}/review", headers=auth_header(admin_user),
+                                 json={"version": second_submission["version"], "approve": True, "reason": "替换语音通过"})
+    assert approved.status_code == 200, approved.text
     updated = await client.patch("/boosters/me/profile", headers=headers, json={"heroes": ["阿狸"], "rank_tags": ["钻石"],
                                 "regular_hours": [{"weekday": 1, "start": "20:00", "end": "23:00"}]})
     assert updated.status_code == 200, updated.text

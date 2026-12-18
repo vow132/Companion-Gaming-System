@@ -173,7 +173,6 @@ def downgrade() -> None:
         "ALTER TABLE notifications MODIFY COLUMN `type` "
         f"ENUM({_OLD_NOTIFICATION_TYPES}) NOT NULL"
     )
-    op.drop_index("ix_cancel_requests_recipient_status", table_name="order_cancel_requests")
-    op.drop_index("ix_cancel_requests_claim_status", table_name="order_cancel_requests")
-    op.drop_index("ix_cancel_requests_order_status", table_name="order_cancel_requests")
+    # The composite indexes also support this table's foreign keys. Let
+    # DROP TABLE remove them atomically with the constraints.
     op.drop_table("order_cancel_requests")

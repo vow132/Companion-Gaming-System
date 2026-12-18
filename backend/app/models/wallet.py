@@ -70,6 +70,8 @@ class WalletTransactionType(str, PyEnum):
     COUPON_SUBSIDY_REVERSAL = "COUPON_SUBSIDY_REVERSAL"
     ADMIN_DEPOSIT_IN = "ADMIN_DEPOSIT_IN"
     ADMIN_DEPOSIT_OUT = "ADMIN_DEPOSIT_OUT"
+    TIP_PAYMENT = "TIP_PAYMENT"
+    TIP_INCOME = "TIP_INCOME"
 
 
 class Wallet(Base):
@@ -204,6 +206,12 @@ class WalletTransaction(Base):
         UniqueConstraint("order_id", "booster_id", "type", name="uq_wallet_tx_order_booster_type"),
         # 充值入账幂等：同一充值订单只允许一条流水（MySQL 唯一索引不把 NULL 视为重复）
         UniqueConstraint("recharge_order_id", name="uq_wallet_tx_recharge_order"),
+        UniqueConstraint("tip_id", "type", name="uq_wallet_tx_tip_type"),
+        CheckConstraint(
+            "(tip_id IS NULL AND type NOT IN ('TIP_PAYMENT', 'TIP_INCOME')) OR "
+            "(tip_id IS NOT NULL AND type IN ('TIP_PAYMENT', 'TIP_INCOME'))",
+            name="ck_wallet_tx_tip_context",
+        ),
         Index("ix_wallet_tx_wallet_created", "wallet_id", "created_at"),
     )
     # Primary key
@@ -248,6 +256,10 @@ class WalletTransaction(Base):
         ForeignKey("orders.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+
+    tip_id: Mapped[int | None] = mapped_column(
+        ForeignKey("order_tips.id", ondelete="NO ACTION", name="fk_wallet_tx_tip"), nullable=True,
     )
 
     # Which booster the settlement belongs to (multi-claim orders settle

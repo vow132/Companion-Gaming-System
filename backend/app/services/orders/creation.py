@@ -3,14 +3,42 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from sqlalchemy.exc import IntegrityError
+
 from app.schemas.checkout import CheckoutConfirmation
 from app.services.checkout_service import verify_quote
+from app.services.fund_lock_service import lock_fund_users
 from app.services.order_attachments import owned_attachments
 from app.services.orders.common import *  # noqa: F401,F403
+from app.services.work_availability_service import ensure_accepting_now
 
 
 class OrderCreationMixin:
     """发单：自定义订单、服务卡订单、AI 需求解析与字段归一化。"""
+
+    async def _validate_source_order(self, source_order_id: int | None, user: User, checkout, order_source="CUSTOM") -> None:
+        if source_order_id is None:
+            return
+        # Ownership/source are immutable; the new order's FK handles a concurrent
+        # physical deletion. Do not invert the user -> wallet -> FK parent locks.
+        with self._db.no_autoflush:
+            source = (await self._db.execute(select(Order.user_id, Order.order_source).where(Order.id == source_order_id))).one_or_none()
+        if source is None:
+            raise HTTPException(404, detail={"code": "reorder_source_not_found", "message": "原订单不存在，请重新选择订单。"})
+        if source.user_id != user.id:
+            raise HTTPException(403, detail={"code": "reorder_source_forbidden", "message": "只能关联自己发布的原订单。"})
+        if checkout is None:
+            raise HTTPException(409, detail={"code": "reorder_confirmation_required", "message": "请核对当前价格与接单达人，再确认发布续单。"})
+        if source.order_source in ("PRODUCT", "SERVICE") and source.order_source != order_source:
+            raise HTTPException(409, detail={"code": "reorder_source_type_changed", "message": "请进入原商品或达人服务页面，按当前报价重新确认续单。"})
+
+    async def _flush_created_order(self, source_order_id: int | None) -> None:
+        try:
+            await self._db.flush()
+        except IntegrityError as error:
+            if source_order_id is not None and getattr(error.orig, "args", [None])[0] == 1452 and "fk_orders_source_order" in str(error.orig):
+                raise HTTPException(409, detail={"code": "reorder_source_deleted", "message": "原订单已删除，请重新选择订单并确认下单。"}) from error
+            raise
 
     async def analyze_requirement(
         self,
@@ -108,11 +136,7 @@ class OrderCreationMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="标题指定的用户已被停用",
             )
-        if not candidate.can_accept:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="标题指定的用户当前不可接单",
-            )
+        await ensure_accepting_now(self._db, candidate, status_code=400, restricted_detail="标题指定的用户当前不可接单")
         if await is_user_blacklisted(self._db, publisher.id, candidate.id):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -158,6 +182,15 @@ class OrderCreationMixin:
             - 服务费费率（百分比）仅 ADMIN 可设置，非管理员传入也被忽略
               （按平台默认费率结算，打手入账 = price × (1 - 有效费率)）。
         """
+        funding_users = [user.id, order_data.designated_booster_id]
+        if order_data.designated_booster_id is None and order_data.checkout is None and checkout is None:
+            title = (order_data.title or "").strip()
+            if title.startswith("指定") and title[2:].strip():
+                with self._db.no_autoflush:
+                    funding_users.append(await self._db.scalar(select(User.id).where(User.username == title[2:].strip())))
+        await lock_fund_users(self._db, funding_users)
+        await self._validate_source_order(order_data.source_order_id, user, order_data.checkout or checkout,
+                                          (source_fields or {}).get("order_source", "CUSTOM"))
         # 站点设置只读一次：既用于发单权限总开关，也用于后面的标题替换规则。
         setting = await get_or_create_site_setting(self._db)
         required = bool(setting.publish_permission_required)
@@ -211,16 +244,18 @@ class OrderCreationMixin:
         # 任何一条不满足都直接 400，不产生订单与资金流水残留。
         designated_booster_id = order_data.designated_booster_id
         inferred_designation = False
-        if designated_booster_id is None and order_data.checkout is None:
+        if designated_booster_id is None and order_data.checkout is None and checkout is None:
             designated_booster_id = await self._infer_designated_from_title(
                 order_data.title, user
             )
             # 标题推断出来的指定单一律按单人名额处理：旧客户端可能把
             # max_claims 填成多人，而 orders 表有 CHECK 约束保证指定单只有 1 人。
             inferred_designation = designated_booster_id is not None
+        await lock_fund_users(self._db, [user.id, designated_booster_id])
         if designated_booster_id is not None:
             designated_result = await self._db.execute(
-                select(User).where(User.id == designated_booster_id)
+                select(User).where(User.id == designated_booster_id).with_for_update()
+                .execution_options(populate_existing=True)
             )
             designated_booster = designated_result.scalar_one_or_none()
             if designated_booster is None:
@@ -248,11 +283,7 @@ class OrderCreationMixin:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="该用户已被停用",
                 )
-            if not designated_booster.can_accept or designated_booster.work_status == "RESTING":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="该用户当前不可接单",
-                )
+            await ensure_accepting_now(self._db, designated_booster, status_code=400, restricted_detail="该用户当前不可接单")
             if await is_user_blacklisted(
                 self._db, user.id, designated_booster.id
             ):
@@ -310,6 +341,7 @@ class OrderCreationMixin:
         title_rules = normalize_rules(setting.order_title_replacements)
         order = Order(
             user_id=user.id,
+            source_order_id=order_data.source_order_id,
             requires_escrow=user.role != UserRole.ADMIN,
             game_id=game.id if game is not None else order_data.game_id,
             game_name=game.name if game is not None else game_name,
@@ -363,7 +395,7 @@ class OrderCreationMixin:
             setattr(order, field_name, field_value)
 
         self._db.add(order)
-        await self._db.flush()
+        await self._flush_created_order(order_data.source_order_id)
 
         # 托管冻结（非管理员发布人）；hold_escrow 内部带行锁二次校验。
         # 用券时老板只冻结差价，优惠部分由平台补贴进同一单的托管。
@@ -398,6 +430,7 @@ class OrderCreationMixin:
         余额托管扣款；管理员下单沿用原逻辑（可改价、不托管）。
         """
 
+        await self._validate_source_order(payload.source_order_id, current_user, payload.checkout, "SERVICE")
         if current_user.id == service.booster_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -409,6 +442,8 @@ class OrderCreationMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="该服务已下架",
             )
+
+        await lock_fund_users(self._db, [current_user.id, service.booster_id])
 
         # Check present availability before charging the buyer. No quota is
         # consumed until the booster confirms through accept_order.
@@ -423,8 +458,7 @@ class OrderCreationMixin:
                 detail="该服务的代练已不可用",
             )
 
-        if not booster.can_accept or booster.work_status == "RESTING":
-            raise HTTPException(400, "该打手当前不可接单")
+        await ensure_accepting_now(self._db, booster, status_code=400, restricted_detail="该打手当前不可接单")
         if await is_user_blacklisted(self._db, current_user.id, booster.id, for_update=True):
             raise HTTPException(403, ACCEPT_BLOCKED_DETAIL)
         await self._daily_accept_gate(booster.id)
@@ -505,6 +539,7 @@ class OrderCreationMixin:
         )
         order = Order(
             user_id=current_user.id,
+            source_order_id=payload.source_order_id,
             requires_escrow=not is_admin_buyer,
             designated_booster_id=service.booster_id,
             game_id=service.game_id,
@@ -540,7 +575,7 @@ class OrderCreationMixin:
         )
 
         self._db.add(order)
-        await self._db.flush()
+        await self._flush_created_order(payload.source_order_id)
 
         if buyer_wallet is not None:
             await wallet_service.hold_escrow(

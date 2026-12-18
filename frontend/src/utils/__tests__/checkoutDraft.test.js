@@ -29,6 +29,14 @@ describe('商品结算充值草稿', () => {
     expect(checkoutDraft(8)).toBeNull()
   })
 
+  it('充值和主动查单后保留续单来源，切换用户不会恢复该来源', () => {
+    saveCheckoutDraft(8, 31, { sku_id: 14, quantity: 2, game_password: 'secret' }, null, 72)
+    setCheckoutTrade(8, 'payment-repeat')
+    expect(checkoutDraft(8)).toMatchObject({ sourceOrderId: 72, productId: 31, tradeNo: 'payment-repeat' })
+    expect(checkoutDraft(8).form).not.toHaveProperty('game_password')
+    expect(checkoutDraft(9)).toBeNull()
+  })
+
   it('30 分钟后的旧订单和无效商品 ID 不能用于回跳', () => {
     saveCheckoutDraft(8, 31, {}, null)
     vi.advanceTimersByTime(30 * 60 * 1000)

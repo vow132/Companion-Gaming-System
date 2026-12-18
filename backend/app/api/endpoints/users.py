@@ -1,6 +1,7 @@
 """User profile and booster-application endpoints."""
 
 from uuid import uuid4
+import json
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import select
@@ -8,6 +9,7 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
 from app.models.booster_service import BoosterService
 from app.models.user import BoosterApplicationStatus, User, UserRole
+from app.models.voice_submission import BoosterApplicationHistory
 from app.schemas.admin import BoosterApplicationResponse
 from app.schemas.booster_service import BoosterServiceResponse
 from app.schemas.user import BoosterProfileResponse
@@ -55,7 +57,26 @@ def _map_application_response(user: User) -> BoosterApplicationResponse:
 
 @router.get("/me/booster-application", response_model=BoosterApplicationResponse)
 async def get_my_booster_application(current_user: CurrentUser, db: DatabaseSession) -> BoosterApplicationResponse:
+    from app.services.onboarding_service import application_payload
+    history = await db.scalar(select(BoosterApplicationHistory).where(BoosterApplicationHistory.user_id == current_user.id,
+        BoosterApplicationHistory.version == current_user.booster_application_version))
+    if history:
+        return await sign_urls_in_payload(db, await application_payload(db, history, current_user), current_user)
     return await sign_urls_in_payload(db, _map_application_response(current_user), current_user)
+
+
+@router.get("/me/booster-application/history")
+async def my_application_history(current_user: CurrentUser, db: DatabaseSession):
+    from app.services.onboarding_service import application_payload
+    rows = (await db.scalars(select(BoosterApplicationHistory).where(BoosterApplicationHistory.user_id == current_user.id)
+        .order_by(BoosterApplicationHistory.version.desc()))).all()
+    return await sign_urls_in_payload(db, {"items": [await application_payload(db, row, current_user) for row in rows]}, current_user)
+
+
+@router.get("/me/voice-review")
+async def my_voice_review(current_user: CurrentUser, db: DatabaseSession):
+    from app.services.voice_service import get_voice_state
+    return await sign_urls_in_payload(db, await get_voice_state(db, current_user), current_user)
 
 
 @router.post("/booster-application", response_model=BoosterApplicationResponse)
@@ -67,19 +88,44 @@ async def submit_booster_application(
     target_rank: str = Form(..., min_length=1, max_length=50),
     note: str | None = Form(default=None, max_length=500),
     proof_image: UploadFile = File(...),
+    heroes: str = Form(..., max_length=5000),
+    rank_tags: str = Form(default="[]", max_length=5000),
+    trial_audio: UploadFile = File(...),
 ) -> BoosterApplicationResponse:
     current_user = await db.scalar(select(User).where(User.id == current_user.id).with_for_update()
         .execution_options(populate_existing=True))
-    if current_user.role == UserRole.BOOSTER or current_user.booster_application_status == BoosterApplicationStatus.APPROVED:
+    if not current_user.is_active or current_user.role != UserRole.USER or current_user.booster_application_status == BoosterApplicationStatus.APPROVED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="你的代练申请已通过",
         )
 
+    from app.schemas.booster_profile import ProfilePreferences
+    from app.services.voice_service import create_voice_submission, prepare_voice
+    from app.db.session import register_rollback_asset, wait_for_asset_io
+    from app.services.onboarding_service import application_payload, remove_unreferenced_proof
+    try:
+        preferences = ProfilePreferences(heroes=json.loads(heroes), rank_tags=json.loads(rank_tags))
+        if not preferences.heroes:
+            raise ValueError("请填写擅长英雄")
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, "英雄与段位须为有效标签列表，英雄至少填写一项") from exc
+    game_name, current_rank, target_rank = game_name.strip(), current_rank.strip(), target_rank.strip()
+    if not game_name or not current_rank or not target_rank:
+        raise HTTPException(400, "游戏与段位不能为空")
+    prepared = await prepare_voice(trial_audio)
     image_bytes, suffix, content_type = await validate_image_upload(proof_image, allow_gif=True)
     file_name = f"booster-proof-{current_user.id}-{uuid4().hex}{suffix}"
-    await storage_service.save_bytes(image_bytes, file_name, content_type, db)
     proof_url = f"/uploads/{file_name}"
+    config = await storage_service.get_storage_config(db)
+    user_id = current_user.id
+    register_rollback_asset(db, lambda: remove_unreferenced_proof(proof_url, user_id, config))
+    try:
+        await wait_for_asset_io(storage_service.save_bytes_for_config(image_bytes, file_name, content_type, config))
+    except storage_service.StorageError as exc:
+        raise HTTPException(503, "申请证明保存失败，请稍后重试") from exc
+    voice = await create_voice_submission(db, current_user, prepared, purpose="APPLICATION",
+        application_version=(current_user.booster_application_version or 0) + 1)
 
     user_service = get_user_service(db)
     updated_user = await user_service.submit_booster_application(
@@ -89,8 +135,11 @@ async def submit_booster_application(
         target_rank=target_rank,
         proof_url=proof_url,
         note=note,
+        heroes=preferences.heroes, rank_tags=preferences.rank_tags, trial_voice=voice,
     )
-    return await sign_urls_in_payload(db, _map_application_response(updated_user), current_user)
+    history = await db.scalar(select(BoosterApplicationHistory).where(BoosterApplicationHistory.user_id == updated_user.id,
+        BoosterApplicationHistory.version == updated_user.booster_application_version))
+    return await sign_urls_in_payload(db, await application_payload(db, history, updated_user), current_user)
 
 
 @router.get(

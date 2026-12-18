@@ -561,6 +561,9 @@ class ChatService:
         self._db.add(message)
         await self._db.flush()
 
+        from app.services.chat_risk_service import record_message_risk
+        await record_message_risk(self._db, message)
+
         await self._update_conversation_last_message(
             conversation_id=conversation_id,
             message=message,

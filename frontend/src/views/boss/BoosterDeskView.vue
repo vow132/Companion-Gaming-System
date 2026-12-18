@@ -3,6 +3,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import ServiceCardManager from '@/components/booster/ServiceCardManager.vue'
+import WorkAvailabilityPanel from '@/components/booster/WorkAvailabilityPanel.vue'
 import VoiceProfileEditor from '@/components/booster/VoiceProfileEditor.vue'
 import api from '@/utils/api'
 import BossShell from '@/components/boss/BossShell.vue'
@@ -12,13 +13,7 @@ import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 
-const STATUSES = [
-  { value: 'AVAILABLE', label: '可接单', hint: '展示在达人列表前排' },
-  { value: 'BUSY', label: '忙碌中', hint: '仍可被指定，但老板会看到你在忙' },
-  { value: 'RESTING', label: '休息', hint: '不接受新的指定单' },
-]
-
-const profile = reactive({ work_status: 'AVAILABLE', gender: null, bio: '' })
+const profile = reactive({ gender: null, bio: '' })
 const products = ref([])
 const categories = ref([])
 const categoryId = ref('')
@@ -48,7 +43,6 @@ async function saveProfile(patch = {}) {
   error.value = ''
   try {
     await bossApi.updateMyBoosterProfile(Object.keys(patch).length ? patch : { gender: profile.gender || null, bio: profile.bio })
-    if (patch.work_status) profile.work_status = patch.work_status
     await authStore.fetchCurrentUser()
     flash('资料已保存')
   } catch (e) {
@@ -105,7 +99,6 @@ async function uploadAvatar(event) {
 onMounted(async () => {
   const user = authStore.user
   if (user) {
-    profile.work_status = user.work_status || 'AVAILABLE'
     profile.gender = user.gender
     profile.bio = user.bio || ''
   }
@@ -134,23 +127,7 @@ onMounted(async () => {
       <p v-if="message" class="mt-4 text-sm" style="color: var(--bx-ok)" role="status">{{ message }}</p>
       <p v-if="error" class="mt-4 text-sm" style="color: var(--bx-danger)" role="alert">{{ error }}</p>
 
-      <section class="panel mt-6">
-        <h2 class="font-semibold">接单状态</h2>
-        <div class="mt-4 grid gap-2 md:grid-cols-3">
-          <button
-            v-for="item in STATUSES"
-            :key="item.value"
-            type="button"
-            class="opt"
-            :class="{ 'opt--on': profile.work_status === item.value }"
-            :disabled="saving"
-            @click="saveProfile({ work_status: item.value })"
-          >
-            <span class="bx-status" :class="`bx-status-${item.value}`">{{ item.label }}</span>
-            <span class="mt-2 text-xs bx-faint">{{ item.hint }}</span>
-          </button>
-        </div>
-      </section>
+      <WorkAvailabilityPanel class="mt-6" />
 
       <section class="panel mt-3 space-y-4">
         <h2 class="font-semibold">基本资料</h2>

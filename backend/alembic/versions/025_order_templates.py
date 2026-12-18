@@ -26,5 +26,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_order_templates_user_id", table_name="order_templates")
     op.drop_table("order_templates")

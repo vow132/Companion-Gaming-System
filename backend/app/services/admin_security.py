@@ -13,7 +13,7 @@ REAUTH_SECONDS = 600
 _reauth: dict[str, float] = {}
 _OPERATOR_PREFIXES = (
     "/orders", "/games", "/products", "/product-categories", "/boosters", "/announcements", "/moderation",
-    "/publish-permission", "/dashboard", "/order-analytics", "/marketing", "/after-sales",
+    "/publish-permission", "/dashboard", "/order-analytics", "/marketing", "/after-sales", "/operational-alerts",
 )
 _FINANCE_PREFIXES = (
     "/withdrawals", "/withdrawal", "/wallets", "/finance", "/service-fee",

@@ -12,6 +12,7 @@ from app.schemas.serializers import serialize_datetime_utc
 
 
 class BoosterApplicationResponse(BaseModel):
+    id: int | None = None
     version: int = 0
     user_id: int
     username: str
@@ -27,8 +28,14 @@ class BoosterApplicationResponse(BaseModel):
     reviewed_by_admin_id: int | None = None
     reviewed_at: datetime | None = None
     review_note: str | None = None
+    heroes: list[str] = Field(default_factory=list)
+    rank_tags: list[str] = Field(default_factory=list)
+    trial_voice_url: str | None = None
+    trial_voice_duration_seconds: float | None = None
+    snapshot: dict | None = None
+    created_at: datetime | None = None
 
-    @field_serializer("reviewed_at")
+    @field_serializer("reviewed_at", "created_at")
     def serialize_dt(self, value: datetime | None) -> str | None:
         return serialize_datetime_utc(value)
 

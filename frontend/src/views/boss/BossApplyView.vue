@@ -7,6 +7,8 @@ import BossShell from '@/components/boss/BossShell.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import { bossApi, errorText } from '@/api/boss'
 import { useAuthStore } from '@/stores/auth'
+import api from '@/utils/api'
+import SignedImage from '@/components/SignedImage.vue'
 
 const route = useRoute()
 const authStore = useAuthStore()
@@ -16,11 +18,15 @@ const loading = ref(true)
 const submitting = ref(false)
 const error = ref('')
 const preview = ref('')
-const form = reactive({ game_name: '', current_rank: '', target_rank: '', note: '', proof: null })
+const trialPreview = ref('')
+const history = ref([])
+const historyError = ref('')
+const form = reactive({ game_name: '', current_rank: '', target_rank: '', heroes: '', rank_tags: '', note: '', proof: null, trial: null })
+let disposed = false
 
 const status = computed(() => application.value?.status || 'NONE')
 const fromHall = computed(() => !!route.query.from)
-const canSubmit = computed(() => form.game_name && form.current_rank && form.target_rank && form.proof && !submitting.value)
+const canSubmit = computed(() => form.game_name.trim() && form.current_rank.trim() && form.target_rank.trim() && form.heroes.trim() && form.proof && form.trial && !submitting.value)
 
 const STEPS = [
   { title: '提交资料', text: '填写擅长的游戏和段位，上传战绩截图' },
@@ -40,20 +46,46 @@ function onFile(event) {
   preview.value = URL.createObjectURL(file)
 }
 
+function onTrial(event) {
+  const file = event.target.files?.[0]
+  if (!file) return
+  if (file.size > 5 * 1024 * 1024 || !/\.(mp3|wav)$/i.test(file.name)) {
+    error.value = '请选择5MB以内的 MP3 或 WAV 试音，最长60秒'
+    event.target.value = ''
+    return
+  }
+  if (trialPreview.value) URL.revokeObjectURL(trialPreview.value)
+  form.trial = file
+  trialPreview.value = URL.createObjectURL(file)
+}
+
+function tags(value) { return [...new Set(value.split(/[，,]/).map(tag => tag.trim()).filter(Boolean))] }
+function sameSession(session) { return !disposed && authStore.isCurrentSession({ ...session, token: authStore.accessToken }) }
+
 async function submit() {
   if (!canSubmit.value) return
   submitting.value = true
   error.value = ''
+  const session = authStore.getSessionContext()
   try {
+    const heroes = tags(form.heroes)
+    const rankTags = tags(form.rank_tags)
+    if ([heroes, rankTags].some(list => list.length > 20 || list.some(tag => Array.from(tag).length > 40))) throw new Error('英雄和段位各最多20项，每项不超过40字')
     const data = new FormData()
     data.append('game_name', form.game_name)
     data.append('current_rank', form.current_rank)
     data.append('target_rank', form.target_rank)
     if (form.note) data.append('note', form.note)
     data.append('proof_image', form.proof)
-    application.value = await bossApi.submitBoosterApplication(data)
+    data.append('heroes', JSON.stringify(heroes))
+    data.append('rank_tags', JSON.stringify(rankTags))
+    data.append('trial_audio', form.trial)
+    const result = await bossApi.submitBoosterApplication(data)
+    if (!sameSession(session)) return
+    application.value = result
+    await loadHistory()
   } catch (e) {
-    error.value = errorText(e, '提交失败，请稍后重试')
+    if (sameSession(session)) error.value = errorText(e, '提交失败，请稍后重试')
   } finally {
     submitting.value = false
   }
@@ -70,8 +102,16 @@ async function loadApplication() {
     loading.value = false
   }
 }
-onMounted(loadApplication)
-onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
+async function loadHistory() {
+  historyError.value = ''
+  const session = authStore.getSessionContext()
+  try {
+    const { data } = await api.get('/users/me/booster-application/history')
+    if (sameSession(session)) history.value = data.items || []
+  } catch (e) { if (sameSession(session)) historyError.value = errorText(e, '申请历史加载失败') }
+}
+onMounted(() => { loadApplication(); loadHistory() })
+onBeforeUnmount(() => { disposed = true; if (preview.value) URL.revokeObjectURL(preview.value); if (trialPreview.value) URL.revokeObjectURL(trialPreview.value) })
 </script>
 
 <template>
@@ -107,12 +147,15 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
         <span class="bx-status bx-status-BUSY">审核中</span>
         <p class="bx-display mt-3 text-3xl">申请已提交，等待审核</p>
         <p class="mt-2 text-sm bx-muted">申请游戏：{{ application.game_name }} · {{ application.current_rank }} → {{ application.target_rank }}</p>
+        <p class="mt-2 text-sm bx-muted">本次证明和试音仅供本人及运营审核者查看，审核通过后才展示试音。</p>
       </section>
 
       <form v-else class="form mt-8 space-y-5" @submit.prevent="submit">
         <div v-if="status === 'REJECTED'" class="rounded-xl px-4 py-3 text-sm" style="background: var(--bx-accent-soft); color: var(--bx-accent)">
           上次申请未通过{{ application?.review_note ? `：${application.review_note}` : '' }}，可修改后重新提交。
         </div>
+        <label class="block"><span class="bx-field-label">擅长英雄（逗号分隔）</span><input v-model="form.heroes" class="bx-input" maxlength="1620" placeholder="例如：李白，露娜" required /></label>
+        <label class="block"><span class="bx-field-label">段位标签（可选，逗号分隔）</span><input v-model="form.rank_tags" class="bx-input" maxlength="1620" placeholder="例如：钻石，王者" /></label>
         <label class="block">
           <span class="bx-field-label">擅长的游戏</span>
           <input v-model="form.game_name" class="bx-input" maxlength="100" placeholder="例如：三角洲行动" required />
@@ -127,6 +170,9 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
             <input v-model="form.target_rank" class="bx-input" maxlength="50" required />
           </label>
         </div>
+        <label class="block"><span class="bx-field-label">试音（MP3 / WAV，5MB以内，最多60秒）</span><input type="file" class="bx-input" accept="audio/mpeg,audio/wav,.mp3,.wav" @change="onTrial" required /></label>
+        <audio v-if="trialPreview" :src="trialPreview" controls preload="metadata" class="w-full" aria-label="申请试音预览" />
+        <p class="text-sm bx-muted">请介绍擅长英雄、打法和沟通方式；证明与试音会随本次申请保存，仅供本人及运营审核者查看。</p>
         <label class="block">
           <span class="bx-field-label">自我介绍（可选）</span>
           <textarea v-model="form.note" class="bx-input min-h-[96px] resize-none" maxlength="500" placeholder="擅长的地图、打法、可接单时间" />
@@ -144,6 +190,18 @@ onBeforeUnmount(() => { if (preview.value) URL.revokeObjectURL(preview.value) })
           {{ submitting ? '提交中…' : '提交入驻申请' }}
         </button>
       </form>
+      <section v-if="history.length || historyError" class="state mt-8 space-y-4">
+        <h2 class="text-xl font-semibold">历次申请</h2>
+        <p v-if="historyError" class="text-sm text-danger" role="alert">{{ historyError }} <button type="button" class="underline" @click="loadHistory">重试</button></p>
+        <article v-for="item in history" :key="item.version" class="space-y-2 border-t bx-hairline pt-4">
+          <p class="font-medium">{{ item.version > 0 ? `第 ${item.version} 次申请` : '历史申请' }} · {{ {PENDING:'待审核',APPROVED:'已通过',REJECTED:'未通过',SUPERSEDED:'已替换'}[item.status] }}</p>
+          <p class="text-sm bx-muted">{{ item.game_name }} · {{ item.current_rank }} / {{ item.target_rank }} · {{ item.heroes?.join('、') }}</p>
+          <p class="text-xs bx-faint">提交于 {{ item.created_at }}<template v-if="item.reviewed_at"> · 审核于 {{ item.reviewed_at }} · 审核人 #{{ item.reviewed_by_admin_id }}</template></p>
+          <p v-if="item.review_note" class="text-sm bx-muted">审核原因：{{ item.review_note }}</p>
+          <SignedImage v-if="item.proof_url" :raw-url="item.proof_url" alt="本次申请证明" class="max-h-48 max-w-full rounded-xl object-contain" />
+          <audio v-if="item.trial_voice_url" :src="item.trial_voice_url" controls preload="none" class="w-full" :aria-label="`第 ${item.version} 次申请试音`" />
+        </article>
+      </section>
     </div>
   </BossShell>
 </template>

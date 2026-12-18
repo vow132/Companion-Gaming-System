@@ -7,7 +7,7 @@
 - 「最近指定」只看当前发布人过去 90 天内带 designated_booster_id 的订单。
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException, status
@@ -25,6 +25,7 @@ from app.services.publish_permission_service import (
     publish_forbidden_detail,
 )
 from app.services.site_setting_service import get_or_create_site_setting
+from app.services.work_availability_service import effective_status_expression
 
 # 最近指定的时间窗口与列表上限（前端会缓存最近列表）
 RECENT_DESIGNATION_DAYS = 90
@@ -34,7 +35,7 @@ CANDIDATE_SEARCH_LIMIT = 10
 
 def _utcnow() -> datetime:
     """数据库统一存 naive UTC（项目约定）。"""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 async def ensure_can_designate(db: AsyncSession, user: User) -> None:
@@ -120,7 +121,7 @@ async def list_recent_candidates(
             func.coalesce(Wallet.deposit_balance, Decimal("0.00")).label(
                 "deposit_balance"
             ),
-            User.can_accept.label("can_accept"),
+            (effective_status_expression() != "RESTING").label("can_accept"),
             counts.c.selected_times.label("selected_times"),
             _blacklisted_expr(viewer.id).label("is_blacklisted"),
         )
@@ -176,7 +177,7 @@ async def search_candidates(
             func.coalesce(Wallet.deposit_balance, Decimal("0.00")).label(
                 "deposit_balance"
             ),
-            User.can_accept.label("can_accept"),
+            (effective_status_expression() != "RESTING").label("can_accept"),
             func.coalesce(counts.c.selected_times, 0).label("selected_times"),
             _blacklisted_expr(viewer.id).label("is_blacklisted"),
         )

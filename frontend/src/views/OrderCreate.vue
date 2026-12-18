@@ -14,6 +14,8 @@ import BottomSheet from '@/components/boss/BottomSheet.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import CouponPicker from '@/components/boss/CouponPicker.vue'
 import DesignationPicker from '@/components/order/DesignationPicker.vue'
+import OrderMemoryControls from '@/components/order/OrderMemoryControls.vue'
+import { applyOrderMemory, readOrderMemory, saveOrderMemory } from '@/utils/orderMemory'
 import SignedImage from '@/components/SignedImage.vue'
 import api from '@/utils/api'
 import { DEFAULT_PAYOUT_DELAY_DAYS, formatFeeRate, formatMoneyFixed, parsePayoutDelay, serviceFeeBreakdown } from '@/utils/display'
@@ -347,16 +349,15 @@ const missingItems = computed(() => {
 })
 
 // 老板ID记在本机（按账号区分），下次发单自动带出
-function bossContactKey() {
-  return `publish_boss_contact:${authStore.user?.id ?? 'anon'}`
-}
-function readSavedBossContact() {
-  try { return localStorage.getItem(bossContactKey()) || '' } catch { return '' }
-}
 function saveBossContact(value) {
-  try { localStorage.setItem(bossContactKey(), value) } catch { /* 隐私模式忽略 */ }
+  saveOrderMemory(authStore.user?.id, { ...formData.value, boss_contact: value })
 }
 const bossContactRemembered = ref(false)
+const memoryEnabled = ref(readOrderMemory(authStore.user?.id).enabled)
+function clearRememberedFields() {
+  if (bossContactRemembered.value) formData.value.boss_contact = ''
+  bossContactRemembered.value = false
+}
 
 // 老板端外壳（App.vue 同口径：非打手、非管理员）：底部 Tab 高度不同，操作栏抬高的距离不同
 const inBossShell = computed(() => !authStore.isBooster && !authStore.isAdmin)
@@ -437,6 +438,7 @@ const publishApplyEnabled = computed(() => siteStore.settings.publish_permission
 // ── 重建 / 续单预填（URL: /orders/create?recycle=<orderId>&mode=rebuild|repeat）──
 // 原游戏已下架时保留 game_id/game_name 并告警，发布被 canPublish 拦截
 const recycleOrderId = ref(null)
+const sourceOrderId = ref(null)
 const recycleMode = ref('')
 // 预填是否失败/原单是否有可指定打手：续单失败时绝不能悄悄按公开单发布。
 const recyclePrefillFailed = ref(false)
@@ -461,6 +463,7 @@ const gameOffline = computed(() => (
 ))
 
 async function prefillFromOrder(orderId, mode) {
+  sourceOrderId.value = null
   recycleOrderId.value = orderId
   recycleMode.value = mode
   recyclePrefillFailed.value = false
@@ -468,12 +471,18 @@ async function prefillFromOrder(orderId, mode) {
   recycleLoading.value = true
   try {
     const result = await ordersStore.fetchOrder(orderId)
-    const order = result?.data || ordersStore.currentOrder
+    const order = result?.success ? result.data : null
     if (!order) {
       recyclePrefillFailed.value = true
       errorMessage.value = result?.error || '原订单读取失败，请手动填写后发布'
       return
     }
+    if (Number(order.user_id) !== Number(authStore.user?.id)) {
+      recyclePrefillFailed.value = true
+      errorMessage.value = '只能续单或重建自己发布的订单'
+      return
+    }
+    sourceOrderId.value = order.id
     const price = order.price != null ? String(order.price) : ''
     const compensation = Number(order.compensation_amount || 0)
     formData.value = {
@@ -649,6 +658,7 @@ async function publishOrder() {
       }
       const payload = {
         checkout: usePurchaseIntent(buyerId, 'custom', 0, unitPrice.value, isAdminPublisher.value ? 0 : payableTotal.value),
+        source_order_id: sourceOrderId.value,
         game_id: selectedGame.value.id,
         game_name: selectedGame.value.name,
         title,
@@ -735,6 +745,15 @@ async function publishOrder() {
   }
 }
 
+watch(() => authStore.user?.id, () => {
+  formData.value.boss_contact = ''; formData.value.description_raw = ''; formData.value.notes = ''
+  formData.value.attachments = []; formData.value.game_id = null; formData.value.game_name = ''
+  sourceOrderId.value = null
+  bossContactRemembered.value = false
+  memoryEnabled.value = readOrderMemory(authStore.user?.id).enabled
+  if (recycleOrderId.value) recyclePrefillFailed.value = true
+})
+
 watch(
   catalogGames,
   (games) => {
@@ -766,7 +785,11 @@ onMounted(async () => {
   const recycleId = Number(route.query.recycle)
   const wantsRecycle = Number.isInteger(recycleId) && recycleId > 0
   if (!wantsRecycle && !formData.value.boss_contact) {
-    const saved = readSavedBossContact()
+    applyOrderMemory(authStore.user?.id, formData.value)
+    const rememberedType = readOrderMemory(authStore.user?.id).fields.service_type
+    if (rememberedType) formData.value.service_type = rememberedType
+    if (selectedGame.value) handleGameChange()
+    const saved = readOrderMemory(authStore.user?.id).fields.boss_contact || ''
     if (saved) {
       formData.value.boss_contact = saved
       bossContactRemembered.value = true
@@ -1000,6 +1023,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
               <p class="mt-1 text-xs bx-faint">
                 {{ bossContactRemembered ? '已自动填入你上次用的老板ID' : '只有接单的达人能看到' }}
               </p>
+              <OrderMemoryControls v-model="memoryEnabled" :user-id="authStore.user?.id || 0" @cleared="clearRememberedFields" />
             </section>
 
             <!-- 5. 更多设置（默认收起） -->

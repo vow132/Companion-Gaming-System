@@ -274,6 +274,7 @@ class BoosterProductSelectionResponse(BaseModel):
 
 
 class ProductOrderCreate(BaseModel):
+    source_order_id: int | None = Field(default=None, ge=1)
     checkout: CheckoutConfirmation | None = None
     sku_id: int = Field(ge=1)
     quantity: int = Field(default=1, ge=1, le=99)

@@ -1,6 +1,9 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import api from '@/utils/api'
+import OrderMemoryControls from '@/components/order/OrderMemoryControls.vue'
+import { applyOrderMemory, readOrderMemory, saveOrderMemory } from '@/utils/orderMemory'
 
 import { useAuthStore } from '@/stores/auth'
 import { useGamesStore } from '@/stores/games'
@@ -21,12 +24,17 @@ const props = defineProps({
 })
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 const gamesStore = useGamesStore()
 const servicesStore = useServicesStore()
 
 const submitMessage = ref('')
 const submitError = ref('')
+const sourceOrderId = ref(null)
+const sourceLoading = ref(Boolean(route.query.source_order_id))
+const sourceError = ref('')
+const memoryEnabled = ref(readOrderMemory(authStore.user?.id).enabled)
 const orderForm = ref({
   description_raw: '',
   estimated_hours: '1',
@@ -87,34 +95,71 @@ async function handleSaveEdit() {
 }
 
 async function handleOrder() {
-  if (!service.value || submitting.value || !validHours.value) return
+  if (!service.value || submitting.value || !validHours.value || !canOrder.value || sourceLoading.value || sourceError.value) return
   submitError.value = ''
   submitMessage.value = ''
 
   const payload = {
     ...orderForm.value,
+    source_order_id: sourceOrderId.value,
     estimated_hours: service.value.price_unit === 'ORDER' ? undefined : Number(orderForm.value.estimated_hours),
     checkout: usePurchaseIntent(authStore.user.id, 'service', props.id, service.value.price_per_hour, payable.value),
   }
 
+  const buyerId = authStore.user.id
+  const session = authStore.getSessionContext()
   const result = await servicesStore.orderFromService(props.id, payload)
-  if (!activePage) return
+  if (!activePage || !authStore.isCurrentSession(session)) return
   if (!result.success) {
     submitError.value = result.error
     if (result.detail?.code === 'quote_changed') await servicesStore.fetchService(props.id)
     if (result.detail?.code !== 'checkout_changed' || !result.detail.order_id) return
   }
   completePurchase(authStore.user.id, 'service', props.id)
+  saveOrderMemory(buyerId, orderForm.value)
   router.push({ name: 'order-detail', params: { id: result.data?.id || result.detail.order_id } })
 }
 
 let activePage = true
 onBeforeUnmount(() => { activePage = false })
-onMounted(async () => {
-  const [, result] = await Promise.all([gamesStore.ensureCatalog(), servicesStore.fetchService(props.id)])
-  if (!activePage) return
+async function loadCurrentService() {
+  const id = props.id
+  const session = authStore.getSessionContext()
+  const [, result] = await Promise.all([gamesStore.ensureCatalog(), servicesStore.fetchService(id)])
+  if (!activePage || Number(props.id) !== Number(id) || !authStore.isCurrentSession(session)) return
   if (result.success && result.data?.game_id && !gamesStore.getGameById(result.data.game_id)) {
     await gamesStore.fetchGame(result.data.game_id)
+  }
+}
+watch([() => authStore.user?.id, () => props.id], () => {
+  orderForm.value = { description_raw: '', estimated_hours: '1', current_rank: '', target_rank: '', server: '', notes: '', game_account: '', game_password: '' }
+  sourceOrderId.value = null
+  sourceLoading.value = false
+  submitError.value = ''
+  submitMessage.value = ''
+  editing.value = false
+  memoryEnabled.value = readOrderMemory(authStore.user?.id).enabled
+  if (route.query.source_order_id) sourceError.value = '账号或服务已切换，请从自己的订单重新进入续单'
+  else applyOrderMemory(authStore.user?.id, orderForm.value)
+  void loadCurrentService()
+})
+onMounted(async () => {
+  const sessionAtMount = authStore.getSessionContext()
+  applyOrderMemory(authStore.user?.id, orderForm.value)
+  await loadCurrentService()
+  if (!activePage || !authStore.isCurrentSession(sessionAtMount)) return
+  if (route.query.source_order_id) {
+    const session = authStore.getSessionContext()
+    try {
+      const id = Number(route.query.source_order_id)
+      if (!Number.isSafeInteger(id) || id <= 0) throw Error('原订单编号无效')
+      const { data } = await api.get(`/orders/${id}`)
+      if (!activePage || !authStore.isCurrentSession(session)) return
+      if (Number(data.user_id) !== Number(authStore.user?.id) || Number(data.service_id) !== Number(props.id)) throw Error('原订单与当前服务不匹配')
+      sourceOrderId.value = data.id
+      for (const field of ['server', 'notes', 'description_raw']) orderForm.value[field] = data[field] || ''
+    } catch (e) { if (activePage && authStore.isCurrentSession(session)) sourceError.value = e.message || '原订单读取失败' }
+    finally { sourceLoading.value = false }
   }
 })
 </script>
@@ -122,6 +167,9 @@ onMounted(async () => {
 <template>
   <div class="page-shell space-y-8">
     <button class="btn-ghost self-start !px-0 text-sm" @click="router.back()">返回服务列表</button>
+    <p v-if="sourceOrderId" class="text-sm text-ink-2">续单来自订单 #{{ sourceOrderId }}，请核对当前服务价格后确认下单。</p>
+    <p v-if="sourceError" role="alert" class="text-sm text-danger">{{ sourceError }}</p>
+    <OrderMemoryControls v-if="authStore.isAuthenticated" v-model="memoryEnabled" :user-id="authStore.user?.id || 0" />
 
     <div v-if="loading" class="space-y-8" aria-busy="true">
       <div class="skeleton h-56 !rounded-panel"></div>
@@ -330,7 +378,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <button class="btn-primary mt-6" :disabled="submitting || !validHours" @click="handleOrder">
+            <button class="btn-primary mt-6" :disabled="submitting || !validHours || sourceLoading || Boolean(sourceError)" @click="handleOrder">
               {{ submitting ? '正在创建订单...' : '确认从服务卡片下单' }}
             </button>
           </template>

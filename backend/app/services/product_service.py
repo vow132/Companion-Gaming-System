@@ -6,13 +6,13 @@ Boss-side catalog service (老板端，2026-11-29).
 服务费、标题替换都走同一条路径，只是跳过「发单权限」（买商品不是发自定义需求）。
 """
 
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 import json
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, or_, select, text, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import ttl_cache
@@ -31,6 +31,7 @@ from app.models.product import (
 )
 from app.models.review import Review
 from app.models.user import User, UserRole
+from app.models.work_availability import WorkAvailabilityPreference
 from app.schemas.order import OrderCreate
 from app.schemas.product import (
     BoosterCard,
@@ -52,11 +53,18 @@ from app.schemas.product import (
     ProductSkuResponse,
     ProductUpdate,
 )
+from app.services.fund_lock_service import lock_fund_users
 from app.services.html_sanitizer import sanitize_announcement_html
 from app.services.leaderboard_service import _period_start_utc
 from app.services.order_service import get_order_service
 from app.services.profile_visibility import profile_access_condition, public_profile_condition, public_profile_ids
 from app.services.wallet_service import get_wallet_service
+from app.services.work_availability_service import (
+    effective_state,
+    effective_status_expression,
+    ensure_accepting_now,
+    regular_hours_condition,
+)
 
 ProductSort = Literal["default", "sales", "price_asc", "price_desc", "newest"]
 BoosterSort = Literal["default", "level"]
@@ -78,44 +86,7 @@ def _regular_hours_condition(available_now: bool):
     A recurring overnight slot ends on the following weekday, including Sunday
     to Monday. Missing or null recurring schedules never count as availability.
     """
-    current = _booster_local_now()
-    weekday = current.weekday()
-    clock = current.strftime("%H:%M")
-    condition = """
-        users.id IN (
-            SELECT profile_owner.id
-            FROM users AS profile_owner
-            JOIN JSON_TABLE(
-                profile_owner.regular_hours,
-                '$[*]' COLUMNS (
-                    weekday INTEGER PATH '$.weekday' NULL ON EMPTY NULL ON ERROR,
-                    start_time VARCHAR(5) PATH '$.start' NULL ON EMPTY NULL ON ERROR,
-                    end_time VARCHAR(5) PATH '$.end' NULL ON EMPTY NULL ON ERROR
-                )
-            ) AS profile_hours
-            WHERE JSON_TYPE(profile_owner.regular_hours) = 'ARRAY'
-              AND profile_hours.weekday BETWEEN 0 AND 6
-              AND profile_hours.start_time REGEXP '^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$'
-              AND profile_hours.end_time REGEXP '^(0[0-9]|1[0-9]|2[0-3]):[0-5][0-9]$'
-              AND (
-                  (profile_hours.start_time < profile_hours.end_time
-                   AND profile_hours.weekday = :profile_weekday
-                   AND profile_hours.start_time <= :profile_clock
-                   AND :profile_clock < profile_hours.end_time)
-                  OR
-                  (profile_hours.start_time > profile_hours.end_time
-                   AND ((profile_hours.weekday = :profile_weekday
-                         AND profile_hours.start_time <= :profile_clock)
-                        OR (profile_hours.weekday = :profile_previous_weekday
-                            AND :profile_clock < profile_hours.end_time)))
-              )
-        )
-    """
-    return text(condition if available_now else "NOT " + condition).bindparams(
-        profile_weekday=weekday,
-        profile_previous_weekday=(weekday - 1) % 7,
-        profile_clock=clock,
-    )
+    return regular_hours_condition(available_now, _booster_local_now())
 
 
 def _pages(total: int, page_size: int) -> int:
@@ -303,7 +274,7 @@ class ProductService:
 
     async def _today_ordered(self, user_id: int, product_id: int) -> int:
         """今天（北京时间自然日）已购买的**件数**（按 quantity 累加，取消单不计）。"""
-        start, end = product_day_bounds(datetime.now(timezone.utc))
+        start, end = product_day_bounds(datetime.now(UTC))
         snapshots = (
             await self._db.execute(
                 select(Order.sku_snapshot).where(
@@ -424,6 +395,7 @@ class ProductService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="管理员不能购买商品，请使用老板账号下单",
             )
+        await lock_fund_users(self._db, [user.id, payload.designated_booster_id])
         sku = next((s for s in product.skus if s.id == payload.sku_id), None)
         if sku is None or not sku.is_active:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="规格不存在或已下架")
@@ -467,10 +439,7 @@ class ProductService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="该达人等级不满足所选规格要求",
                 )
-            if booster.work_status == "RESTING":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST, detail="该达人正在休息，暂不接单"
-                )
+            await ensure_accepting_now(self._db, booster, status_code=400)
 
         unit_price = Decimal(sku.price)
         total_price = unit_price * payload.quantity
@@ -483,6 +452,7 @@ class ProductService:
             product.category.name if product.category else "平台商品"
         )
         order_data = OrderCreate(
+            source_order_id=payload.source_order_id,
             game_id=product.game_id,
             game_name=game_name,
             title=title[:200],
@@ -611,10 +581,13 @@ class ProductService:
             )
         return services
 
-    async def _cards(self, users: list[User], *, service_limit: int | None) -> list[BoosterCard]:
+    async def _cards(self, users: list[User], *, service_limit: int | None, now: datetime | None = None) -> list[BoosterCard]:
         ids = [user.id for user in users]
         stats = await self._booster_stats(ids)
         services = await self._booster_services(ids)
+        enabled_ids = set((await self._db.scalars(select(WorkAvailabilityPreference.user_id).where(
+            WorkAvailabilityPreference.user_id.in_(ids), WorkAvailabilityPreference.auto_enabled.is_(True)))).all()) if ids else set()
+        moment = now or _booster_local_now()
         cards = []
         for user in users:
             items = services.get(user.id, [])
@@ -626,7 +599,7 @@ class ProductService:
                     gender=user.gender,
                     bio=user.bio,
                     booster_level=user.booster_level or BoosterLevel.NORMAL.value,
-                    work_status=user.work_status or "AVAILABLE",
+                    work_status=effective_state(user, user.id in enabled_ids, moment)["effective_status"],
                     voice_url=user.voice_url,
                     voice_duration_seconds=user.voice_duration_seconds,
                     heroes=user.heroes or [],
@@ -655,9 +628,11 @@ class ProductService:
         page: int = 1,
         page_size: int = 20,
     ) -> BoosterListResponse:
+        moment = _booster_local_now()
+        effective_status = effective_status_expression(moment)
         filters = [User.role == UserRole.BOOSTER, public_profile_condition()]
         if work_status:
-            filters.append(User.work_status == work_status)
+            filters.append(effective_status == work_status)
         if level:
             filters.append(User.booster_level == level)
         if hero is not None:
@@ -668,7 +643,7 @@ class ProductService:
             voice_present = func.length(func.trim(func.coalesce(User.voice_url, ""))) > 0
             filters.append(voice_present if has_voice else ~voice_present)
         if available_now is not None:
-            filters.append(_regular_hours_condition(available_now))
+            filters.append(regular_hours_condition(available_now, moment))
         if q and q.strip():
             keyword = q.strip()
             pattern = f"%{escape_like(keyword)}%"
@@ -690,7 +665,7 @@ class ProductService:
             (await self._db.execute(select(func.count(User.id)).where(*filters))).scalar() or 0
         )
         status_rank = case(
-            *[(User.work_status == key, value) for key, value in _WORK_STATUS_ORDER.items()],
+            *[(effective_status == key, value) for key, value in _WORK_STATUS_ORDER.items()],
             else_=9,
         )
         # 等级按业务高低排序（王牌在前）；直接按字符串 DESC 会让 "NORMAL" > "ACE"。
@@ -709,7 +684,7 @@ class ProductService:
             )
         ).scalars().all()
         return BoosterListResponse(
-            items=await self._cards(list(users), service_limit=CARD_SERVICE_LIMIT),
+            items=await self._cards(list(users), service_limit=CARD_SERVICE_LIMIT, now=moment),
             total=total,
             page=page,
             page_size=page_size,
@@ -818,7 +793,7 @@ class ProductService:
     async def _compute_customer_rank(
         self, period: Literal["day", "week", "all"]
     ) -> list:
-        start = _period_start_utc(period, datetime.now(timezone.utc))
+        start = _period_start_utc(period, datetime.now(UTC))
         # Purchase-time amount held for the buyer, excluding platform coupon subsidy.
         paid = Order.price * func.coalesce(Order.max_claims, 1) - func.coalesce(Order.coupon_discount, 0)
         filters = [

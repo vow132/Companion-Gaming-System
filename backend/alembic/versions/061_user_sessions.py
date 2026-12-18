@@ -51,8 +51,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_user_sessions_user_active", table_name="user_sessions")
-    op.drop_index("ix_user_sessions_device_id", table_name="user_sessions")
-    op.drop_index("ix_user_sessions_sid", table_name="user_sessions")
-    op.drop_index("ix_user_sessions_user_id", table_name="user_sessions")
+    # DROP TABLE removes indexes together with their foreign-key constraints.
     op.drop_table("user_sessions")

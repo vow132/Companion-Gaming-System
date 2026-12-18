@@ -246,6 +246,10 @@ async def create_broadcast(
     content: str,
     link: str,
 ) -> OrderBroadcast:
+    # The INSERT checks Order before Publisher, taking shared FK locks. Acquire
+    # Publisher first so acceptance's User -> Order locks cannot form a cycle.
+    with db.no_autoflush:
+        await db.execute(select(User.id).where(User.id == publisher_id).with_for_update(read=True))
     broadcast = OrderBroadcast(
         order_id=order_id,
         publisher_id=publisher_id,

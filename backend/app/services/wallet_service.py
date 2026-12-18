@@ -27,6 +27,8 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.dialects.mysql import insert
+from sqlalchemy.orm import noload
 
 from app.core.money import is_whole_yuan, resolve_service_fee_rate
 from app.core.product_time import product_local_date, product_noon_utc, product_wall_text
@@ -36,6 +38,7 @@ from app.models.user import User
 from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
 from app.models.withdrawal import WithdrawalChannel, WithdrawalRequest, WithdrawalStatus
 from app.models.withdrawal_rule import WithdrawalRefreshMode
+from app.services.fund_lock_service import lock_fund_users
 from app.services.withdrawal_channel_service import ensure_channel_enabled
 from app.services.withdrawal_rule_service import get_or_create_withdrawal_rule_setting
 
@@ -117,29 +120,20 @@ class WalletService:
         if wallet is not None:
             return wallet
 
-        try:
-            async with self._db.begin_nested():
-                wallet = Wallet(
-                    user_id=user_id,
-                    available_balance=_ZERO,
-                    frozen_balance=_ZERO,
-                    total_income=_ZERO,
-                    total_withdrawn=_ZERO,
-                )
-                self._db.add(wallet)
-                await self._db.flush()
-            return wallet
-        except IntegrityError:
-            result = await self._db.execute(
-                select(Wallet).where(Wallet.user_id == user_id).with_for_update()
-            )
-            wallet = result.scalar_one()
-            return wallet
+        statement = insert(Wallet).values(user_id=user_id)
+        await self._db.execute(statement.on_duplicate_key_update(user_id=statement.inserted.user_id))
+        # A duplicate waits for its creator's transaction; do not upgrade a
+        # duplicate INSERT's shared unique-index lock to SELECT FOR UPDATE.
+        return (await self._db.scalars(select(Wallet).where(Wallet.user_id == user_id)
+                                      .execution_options(populate_existing=True))).one()
 
     async def _lock_wallet(self, wallet_id: int) -> Wallet:
         """Re-select the wallet row with FOR UPDATE inside the current transaction."""
+        with self._db.no_autoflush:
+            owner_id = await self._db.scalar(select(Wallet.user_id).where(Wallet.id == wallet_id))
+            await lock_fund_users(self._db, [owner_id])
         result = await self._db.execute(
-            select(Wallet).where(Wallet.id == wallet_id).with_for_update()
+            select(Wallet).options(noload("*")).where(Wallet.id == wallet_id).with_for_update()
             .execution_options(populate_existing=True)
         )
         wallet = result.scalar_one()
@@ -229,6 +223,7 @@ class WalletService:
         order_id: int | None = None,
         booster_id: int | None = None,
         withdrawal_id: int | None = None,
+        tip_id: int | None = None,
         recharge_order_id: int | None = None,
         operator_id: int | None = None,
         remark: str | None = None,
@@ -270,7 +265,8 @@ class WalletService:
         if min(balance_after, new_frozen, new_deposit) < _ZERO:
             raise HTTPException(400, "钱包余额不足，资金操作已取消")
         if tx_type in (WalletTransactionType.WITHDRAWAL_FREEZE, WalletTransactionType.ESCROW_HOLD,
-                       WalletTransactionType.DEPOSIT_HOLD, WalletTransactionType.CANCEL_COMPENSATION_DEDUCT):
+                       WalletTransactionType.DEPOSIT_HOLD, WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+                       WalletTransactionType.TIP_PAYMENT):
             from app.services.after_sale_service import pending_refund_reserve
             from app.services.marketing_service import invite_reward_reserve
             reserve = await pending_refund_reserve(self._db, wallet.user_id)
@@ -290,6 +286,7 @@ class WalletService:
             order_id=order_id,
             booster_id=booster_id,
             withdrawal_id=withdrawal_id,
+            tip_id=tip_id,
             recharge_order_id=recharge_order_id,
             operator_id=operator_id,
             remark=remark,
@@ -452,6 +449,7 @@ class WalletService:
     async def adjust_user_balance(
         self, user_id: int, *, amount: Decimal, operator_id: int, reason: str,
     ) -> tuple[Wallet, WalletTransaction]:
+        await lock_fund_users(self._db, [user_id, operator_id])
         if await self._db.scalar(select(User.id).where(User.id == user_id)) is None:
             raise HTTPException(404, "用户不存在")
         wallet = await self.get_or_create_wallet(user_id)

@@ -58,6 +58,27 @@ _recharge_sync_task: asyncio.Task | None = None
 DB_BACKUP_POLL_SECONDS = 15
 _db_backup_task: asyncio.Task | None = None
 _staging_cleanup_task: asyncio.Task | None = None
+_operational_alert_task: asyncio.Task | None = None
+
+
+async def _scan_operational_alerts_once() -> None:
+    from app.services.operational_alert_service import scan_operational_alerts
+    async with async_session_factory() as session:
+        async with session.begin():
+            await scan_operational_alerts(session)
+
+
+async def _operational_alert_loop() -> None:
+    """每分钟在独立事务扫描站内提醒；单次失败下一轮重试。"""
+    from app.core.singleton import run_exclusive
+    while True:
+        try:
+            await run_exclusive("operational_alerts", _scan_operational_alerts_once, metric="operational_alerts")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Operational alert scan failed; will retry")
+        await asyncio.sleep(60)
 
 
 async def _staging_cleanup_loop() -> None:
@@ -283,6 +304,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     global _payout_scan_task, _notification_cleanup_task, _recharge_sync_task
     global _db_backup_task, _staging_cleanup_task
+    global _operational_alert_task
     # Startup
     logger.info("Starting Game Boosting Platform API...")
     _check_deployment_config()
@@ -344,6 +366,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 数据库容灾备份调度后台任务
     _db_backup_task = asyncio.create_task(_db_backup_loop())
     _staging_cleanup_task = asyncio.create_task(_staging_cleanup_loop())
+    _operational_alert_task = asyncio.create_task(_operational_alert_loop())
     logger.info(
         "Database backup scheduler started (poll=%ss)", DB_BACKUP_POLL_SECONDS
     )
@@ -352,6 +375,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown
     logger.info("Shutting down Game Boosting Platform API...")
+    if _operational_alert_task is not None:
+        _operational_alert_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await _operational_alert_task
+        _operational_alert_task = None
     if _staging_cleanup_task is not None:
         _staging_cleanup_task.cancel()
         with suppress(asyncio.CancelledError):

@@ -4,6 +4,11 @@ Exports all SQLAlchemy ORM models for the application.
 """
 
 from app.models.admin_audit import AdminAuditLog as AdminAuditLog
+from app.models.chat_risk import ChatRiskSettings, ChatRiskEvent, ChatRiskDecision
+from app.models.order_tip import OrderTip
+from app.models.work_availability import WorkAvailabilityPreference
+from app.models.risk_alert import OperationalSettings, RiskAlert, RiskAlertAction
+from app.models.voice_submission import VoiceSubmission, BoosterApplicationHistory
 from app.models.base import Base, TimestampMixin
 from app.models.announcement import Announcement, AnnouncementFrequency, AnnouncementView
 from app.models.booster_service import BoosterService
@@ -77,6 +82,9 @@ from app.models.withdrawal_payout_batch import (
 from app.models.withdrawal_rule import WithdrawalRefreshMode, WithdrawalRuleSetting
 
 __all__ = [
+    "ChatRiskSettings", "ChatRiskEvent", "ChatRiskDecision", "OrderTip",
+    "WorkAvailabilityPreference", "OperationalSettings", "RiskAlert", "RiskAlertAction",
+    "VoiceSubmission", "BoosterApplicationHistory",
     "DirectUpload",
     "UploadTarget",
     "EmailCode",

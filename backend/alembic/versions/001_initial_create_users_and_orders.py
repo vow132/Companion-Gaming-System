@@ -125,17 +125,9 @@ def downgrade() -> None:
     """Drop users and orders tables."""
     
     # Drop orders table
-    op.drop_index(op.f("ix_orders_status"), table_name="orders")
-    op.drop_index(op.f("ix_orders_game_name"), table_name="orders")
-    op.drop_index(op.f("ix_orders_booster_id"), table_name="orders")
-    op.drop_index(op.f("ix_orders_user_id"), table_name="orders")
-    op.drop_index(op.f("ix_orders_id"), table_name="orders")
     op.drop_table("orders")
     
     # Drop users table
-    op.drop_index(op.f("ix_users_role"), table_name="users")
-    op.drop_index(op.f("ix_users_id"), table_name="users")
-    op.drop_index(op.f("ix_users_email"), table_name="users")
     op.drop_table("users")
     
     # Drop enum types

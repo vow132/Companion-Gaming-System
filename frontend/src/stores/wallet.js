@@ -19,6 +19,8 @@ export const WITHDRAWAL_CHANNELS = [
 
 export const TRANSACTION_TYPE_META = {
   ORDER_INCOME: { label: '订单收入', direction: 'in' },
+  TIP_PAYMENT: { label: '订单打赏支出', direction: 'out' },
+  TIP_INCOME: { label: '订单打赏收入', direction: 'in' },
   ADMIN_ADJUST: { label: '平台调账', direction: 'auto' },
   WITHDRAWAL_FREEZE: { label: '提现冻结', direction: 'out' },
   WITHDRAWAL_REFUND: { label: '提现退回', direction: 'in' },

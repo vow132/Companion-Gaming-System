@@ -3,6 +3,7 @@
 由 app/services/order_service.py 机械拆分（方法体未改动）。
 """
 
+from app.services.fund_lock_service import lock_fund_order
 from app.services.order_attachments import owned_attachments
 from app.services.orders.common import *  # noqa: F401,F403
 
@@ -30,10 +31,7 @@ class OrderAdminMixin:
         Raises:
             HTTPException: If order cannot be updated.
         """
-        order = await self._db.scalar(
-            select(Order).where(Order.id == order_id).with_for_update()
-            .execution_options(populate_existing=True)
-        )
+        order = await lock_fund_order(self._db, order_id, [getattr(order_data, "designated_booster_id", None)])
         if order is None:
             raise HTTPException(404, "订单不存在")
 
@@ -163,8 +161,7 @@ class OrderAdminMixin:
     async def claim_control(self, order_id: int, action: str, admin: User) -> Order:
         if admin.role != UserRole.ADMIN:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只有管理员才能操作抢单控制")
-        result = await self._db.execute(select(Order).where(Order.id == order_id).with_for_update())
-        order = result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="订单不存在")
         actions = {"pause": ClaimStatus.PAUSED, "resume": ClaimStatus.OPEN, "close": ClaimStatus.CLOSED}
@@ -185,11 +182,12 @@ class OrderAdminMixin:
     async def delete_order(self, order_id: int, admin: User) -> None:
         if admin.role != UserRole.ADMIN:
             raise HTTPException(status_code=403, detail="只有管理员才能删除订单")
-        result = await self._db.execute(select(Order).where(Order.id == order_id).with_for_update())
-        order = result.scalar_one_or_none()
+        order = await lock_fund_order(self._db, order_id)
         if order is None: raise HTTPException(status_code=404, detail="订单不存在")
         if order.claimed_count or order.booster_id or order.payment_status != PaymentStatus.UNPAID or order.status != OrderStatus.PENDING:
             raise HTTPException(status_code=409, detail="订单已有业务记录，不能物理删除")
+        if await self._db.scalar(select(Order.id).where(Order.source_order_id == order.id).limit(1)):
+            raise HTTPException(status_code=409, detail="该订单已被续单关联，不能物理删除")
         # 删除前把发布人托管全额退回（钱包流水 order_id 随外键置空）
         await self.release_all_escrow(order, reason="订单删除，托管解冻")
         await self._db.delete(order); await self._db.flush()
@@ -202,9 +200,7 @@ class OrderAdminMixin:
                 detail="只有管理员才能退款",
             )
 
-        order = await self._db.scalar(
-            select(Order).where(Order.id == order_id).with_for_update().execution_options(populate_existing=True)
-        )
+        order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(404, "订单不存在")
 

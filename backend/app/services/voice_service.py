@@ -10,11 +10,12 @@ import time
 
 import anyio
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from app.core.post_commit import run_after_commit
 from app.core.config import settings
 from app.models.user import User, UserRole
+from app.models.voice_submission import BoosterApplicationHistory, VoiceSubmission
 from app.services import storage_service
 
 MAX_VOICE_BYTES = 5 * 1024 * 1024
@@ -142,9 +143,8 @@ def normalize_voice(data: bytes, suffix: str) -> tuple[bytes, str, str, int]:
 _VOICE_UPLOAD_LIMITER = anyio.CapacityLimiter(2)
 
 
-async def upload_voice(db, user: User, file: UploadFile) -> dict:
-    from app.db.session import register_rollback_asset, wait_for_asset_io
-
+async def prepare_voice(file: UploadFile):
+    from app.db.session import wait_for_asset_io
     async with _VOICE_UPLOAD_LIMITER:
         data = await file.read(MAX_VOICE_BYTES + 1)
         suffix = Path(file.filename or "").suffix.lower()
@@ -156,22 +156,60 @@ async def upload_voice(db, user: User, file: UploadFile) -> dict:
             raise HTTPException(503, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        del data
-    locked = await db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
-    if locked is None or not locked.is_active or locked.role != UserRole.BOOSTER:
-        raise HTTPException(403, "当前账号不可上传语音介绍")
-    old_url = locked.voice_url
-    user_id = locked.id
-    key = f"voices/{user_id}/{uuid4().hex}{extension}"
+        return clean, extension, content_type, duration_ms
+
+
+async def create_voice_submission(db, user: User, prepared, *, purpose="PROFILE", application_version=None):
+    from app.db.session import register_rollback_asset, wait_for_asset_io
+    clean, extension, content_type, duration_ms = prepared
+    user_id = user.id
+    # Callers hold the user lock, serializing version allocation and review/delete.
+    version = int(await db.scalar(select(func.max(VoiceSubmission.version)).where(VoiceSubmission.user_id == user.id)) or 0) + 1
+    key = f"voices/{user.id}/{uuid4().hex}{extension}"
     url = f"/uploads/{key}"
     config = await storage_service.get_storage_config(db)
     register_rollback_asset(db, lambda: remove_old_voice(url, user_id, config))
-    await wait_for_asset_io(storage_service.save_bytes_for_config(clean, key, content_type, config))
-    locked.voice_url, locked.voice_duration_ms = url, duration_ms
+    try:
+        await wait_for_asset_io(storage_service.save_bytes_for_config(clean, key, content_type, config))
+    except storage_service.StorageError as exc:
+        raise HTTPException(503, "语音保存失败，请稍后重试") from exc
+    row = VoiceSubmission(user_id=user.id, version=version, url=url, duration_ms=duration_ms,
+                          purpose=purpose, application_version=application_version, status="PENDING")
+    db.add(row)
     await db.flush()
-    if old_url:
-        await run_after_commit(lambda: remove_old_voice(old_url, user_id))
-    return {"url": locked.voice_url, "duration_seconds": duration_ms / 1000}
+    return row
+
+
+def voice_submission_payload(row):
+    from app.schemas.serializers import serialize_datetime_utc
+    return {"id": row.id, "version": row.version, "url": row.url if row.status in ("PENDING", "APPROVED") or row.purpose == "APPLICATION" else None,
+            "duration_seconds": row.duration_ms / 1000, "status": row.status, "purpose": row.purpose,
+            "review_note": row.review_note, "reviewed_by_admin_id": row.reviewed_by_admin_id,
+            "reviewed_at": serialize_datetime_utc(row.reviewed_at), "created_at": serialize_datetime_utc(row.created_at)}
+
+
+async def get_voice_state(db, user):
+    row = await db.scalar(select(VoiceSubmission).where(VoiceSubmission.user_id == user.id,
+        VoiceSubmission.purpose == "PROFILE").order_by(VoiceSubmission.version.desc()).limit(1))
+    if row is None and user.voice_url:
+        row = await db.scalar(select(VoiceSubmission).where(VoiceSubmission.user_id == user.id, VoiceSubmission.url == user.voice_url))
+    return {"url": user.voice_url, "duration_seconds": user.voice_duration_seconds,
+            "submission": voice_submission_payload(row) if row else None}
+
+
+async def upload_voice(db, user: User, file: UploadFile) -> dict:
+    prepared = await prepare_voice(file)
+    locked = await db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+    if locked is None or not locked.is_active or locked.role != UserRole.BOOSTER:
+        raise HTTPException(403, "当前账号不可上传语音介绍")
+    stale = (await db.scalars(select(VoiceSubmission).where(VoiceSubmission.user_id == locked.id,
+        VoiceSubmission.purpose == "PROFILE", VoiceSubmission.status == "PENDING"))).all()
+    for row in stale:
+        row.status = "SUPERSEDED"
+        await run_after_commit(lambda url=row.url: remove_old_voice(url, locked.id))
+    row = await create_voice_submission(db, locked, prepared)
+    return {"url": locked.voice_url, "duration_seconds": locked.voice_duration_seconds,
+            "submission": voice_submission_payload(row)}
 
 
 async def remove_old_voice(url: str, user_id: int, config: storage_service.StorageConfig | None = None):
@@ -189,6 +227,11 @@ async def remove_old_voice(url: str, user_id: int, config: storage_service.Stora
     async with async_session_factory() as session:
         current_url = await session.scalar(select(User.voice_url).where(User.id == user_id).with_for_update())
         if key_from_url(current_url) == key:
+            return
+        # Application history deliberately retains private proof/audio snapshots.
+        referenced = await session.scalar(select(VoiceSubmission.id).where(VoiceSubmission.url == url,
+            or_(VoiceSubmission.status == "PENDING", VoiceSubmission.id.in_(select(BoosterApplicationHistory.voice_submission_id)))).limit(1))
+        if referenced is not None:
             return
         destination = config
         if destination is None:
@@ -208,6 +251,10 @@ async def delete_voice(db, user: User):
     user_id = locked.id
     old_url = locked.voice_url
     locked.voice_url = locked.voice_duration_ms = None
+    rows = (await db.scalars(select(VoiceSubmission).where(VoiceSubmission.user_id == user_id,
+        or_(VoiceSubmission.status == "PENDING", VoiceSubmission.url == old_url), VoiceSubmission.purpose == "PROFILE"))).all()
+    for row in rows:
+        row.status = "DELETED"
     await db.flush()
-    if old_url:
-        await run_after_commit(lambda: remove_old_voice(old_url, user_id))
+    for url in {row.url for row in rows} | ({old_url} if old_url else set()):
+        await run_after_commit(lambda url=url: remove_old_voice(url, user_id))

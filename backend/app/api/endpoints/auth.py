@@ -15,8 +15,8 @@ from app.core.client_ip import client_ip_from_request
 from app.core.post_commit import run_after_commit
 from app.core.security import (
     LOGIN_CHALLENGE_TTL,
-    create_login_challenge,
     ahash_password,
+    create_login_challenge,
     token_session_version,
     verify_token,
 )
@@ -159,6 +159,7 @@ async def _issue_session_tokens(
     )
     if revoked_sids:
         from sqlalchemy import select
+
         from app.models.user_session import UserSession
         limited = set((await db.scalars(select(UserSession.sid).where(
             UserSession.user_id == user.id, UserSession.sid.in_(revoked_sids),
@@ -170,6 +171,7 @@ async def _issue_session_tokens(
     tokens = get_user_service(db).create_tokens(
         user, session.sid, refresh_expires_at=session.expires_at
     )
+    request.state.voice_session_token = tokens["access_token"]
     return TokenResponse(
         access_token=tokens["access_token"],
         refresh_token=tokens["refresh_token"],
@@ -515,6 +517,7 @@ async def refresh_token(
     payload = verify_token(tokens["access_token"], token_type="access")
     user = await user_service.get_user_by_id(int(payload["sub"]))
 
+    request.state.voice_session_token = tokens["access_token"]
     return TokenResponse(
         access_token=tokens["access_token"],
         refresh_token=tokens["refresh_token"],
@@ -579,6 +582,7 @@ async def change_password(
     current_user: CurrentUser,
     db: DatabaseSession,
     current_sid: CurrentSessionId,
+    request: Request,
 ) -> TokenResponse:
     """
     Change current user's password.
@@ -621,6 +625,7 @@ async def change_password(
             user, current_sid, refresh_expires_days=await get_login_session_days(db)
         )
 
+    request.state.voice_session_token = tokens["access_token"]
     return TokenResponse(
         access_token=tokens["access_token"],
         refresh_token=tokens["refresh_token"],

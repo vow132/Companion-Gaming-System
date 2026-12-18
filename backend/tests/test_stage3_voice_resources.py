@@ -24,6 +24,8 @@ from app.db import session as db_module
 from app.middleware_uploads import UploadsStorageMiddleware
 from app.models.site_setting import SiteSetting
 from app.models.user import User, UserRole
+from app.models.voice_submission import VoiceSubmission
+from app.services.voice_moderation_service import review_voice
 from app.services import storage_service, voice_service
 from tests.conftest import _test_url
 
@@ -113,6 +115,7 @@ async def voice_user(resource_pool):
     async with factory() as db:
         user = User(email="voice-resource@example.com", username="VoiceResource", hashed_password="unused", role=UserRole.BOOSTER)
         db.add(user)
+        db.add(User(email="voice-moderator@example.com", username="VoiceModerator", hashed_password="unused", role=UserRole.ADMIN))
         await db.commit()
         return user.id
 
@@ -126,8 +129,11 @@ async def _upload(user_id):
     async with _request() as db:
         user = await db.get(User, user_id)
         response = await voice_service.upload_voice(db, user, _audio())
+        submission = response["submission"]
+        moderator = await db.scalar(select(User).where(User.role == UserRole.ADMIN).limit(1))
+        await review_voice(db, moderator, submission["id"], submission["version"], True, "存储生命周期测试已试听通过")
     await _wait_hooks()
-    return response["url"]
+    return submission["url"]
 
 
 async def test_cold_cache_delete_closes_background_session(resource_pool, voice_user):
@@ -301,8 +307,10 @@ async def test_committed_asset_survives_later_failure(resource_pool, voice_user,
             if failure == "acknowledgement":
                 db.info["commit_failure"] = "after"
             response = await voice_service.upload_voice(db, await db.get(User, voice_user), _audio())
-    assert _path(response["url"]).is_file()
-    assert await _stored_url(factory, voice_user) == response["url"]
+    assert _path(response["submission"]["url"]).is_file()
+    assert await _stored_url(factory, voice_user) is None
+    async with factory() as db:
+        assert await db.scalar(select(VoiceSubmission.status).where(VoiceSubmission.id == response["submission"]["id"])) == "PENDING"
 
 
 async def test_cancelled_upload_waits_for_storage_before_cleanup(resource_pool, voice_user, monkeypatch):
@@ -354,7 +362,7 @@ async def test_second_cancellation_cannot_interrupt_rollback(resource_pool, voic
         async with _request() as db:
             db.info["slow_rollback"] = True
             response = await voice_service.upload_voice(db, await db.get(User, voice_user), _audio())
-            saved.append(response["url"])
+            saved.append(response["submission"]["url"])
             ready.set()
             await never.wait()
 

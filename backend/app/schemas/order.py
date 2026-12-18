@@ -103,6 +103,8 @@ class OrderAnalyzeRequest(BaseModel):
 class OrderCreate(BaseModel):
     """Schema for creating a new order after AI analysis."""
 
+    source_order_id: int | None = Field(default=None, ge=1, description="续单原订单 ID；仅允许关联本人发布的订单")
+
     checkout: CheckoutConfirmation | None = Field(
         default=None,
         description="自定义发单确认，网页必须提供。同一次重试复用 intent_id。管理员的 payable 为 0。"
@@ -660,6 +662,7 @@ class OrderResponse(BaseModel):
         return normalized
 
     id: int = Field(description="订单ID")
+    source_order_id: int | None = None
     # 订单来源（老板端，2026-11-29）：PRODUCT 平台商品 / SERVICE 服务卡 / CUSTOM 自定义发单
     order_source: str = "CUSTOM"
     product_id: int | None = None

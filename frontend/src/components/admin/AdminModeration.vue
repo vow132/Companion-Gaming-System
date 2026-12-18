@@ -9,8 +9,10 @@ const page = ref(1)
 const pages = ref(1)
 const busy = ref(false)
 const error = ref('')
+const message = ref('')
 const actionBusy = ref(new Set())
 const voiceErrors = ref(new Set())
+const voiceStatus = ref('PENDING')
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 let sequence = 0
 let disposed = false
@@ -20,10 +22,11 @@ async function load(next = 1) {
   const kind = tab.value
   busy.value = true
   error.value = ''
+  message.value = ''
   items.value = []
   voiceErrors.value.clear()
   try {
-    const { data } = await api.get(`/admin/moderation/${kind}`, { params: { page: next, page_size: 20, q: q.value.trim() || undefined } })
+    const { data } = await api.get(`/admin/moderation/${kind}`, { params: { page: next, page_size: 20, q: q.value.trim() || undefined, ...(kind === 'voices' ? { status: voiceStatus.value } : {}) } })
     if (disposed || request !== sequence) return
     items.value = data.items || []
     page.value = next
@@ -47,8 +50,8 @@ async function mutate(entry, action) {
   actionBusy.value.add(key)
   error.value = ''
   try {
-    await action(kind)
-    if (current()) await load(context.page)
+    const response = await action(kind)
+    if (current()) { await load(context.page); if (!disposed && tab.value === kind) message.value = response?.data?.message || '' }
   } catch (e) { if (current()) error.value = errorText(e) }
   finally { if (!disposed) actionBusy.value.delete(key) }
 }
@@ -62,11 +65,17 @@ async function toggle(entry) {
 }
 async function removeVoice(entry) {
   if (tab.value !== 'boosters' || !entry.voice_url || busy.value || rowBusy(entry)) return
-  if (!window.confirm(`清除 ${entry.username} 的这条语音？音频文件将被删除，无法恢复。`)) return
+  if (!window.confirm(`移除 ${entry.username} 的公开语音？申请试音保留，仅本人和审核者可见；其他语音文件将被删除。`)) return
   const reason = reasonFor('填写清除违规语音的原因')
   if (!reason) return
   const expectedVoice = entry.voice_url
   await mutate(entry, () => api.delete(`/admin/moderation/boosters/${entry.id}/voice`, { data: { reason, expected_voice_url: expectedVoice } }))
+}
+async function reviewVoice(entry, approve) {
+  if (tab.value !== 'voices' || entry.status !== 'PENDING' || busy.value || rowBusy(entry)) return
+  const reason = reasonFor(approve ? '填写通过语音审核的原因' : '填写拒绝原因，帮助达人修改后重传')
+  if (!reason) return
+  await mutate(entry, () => api.post(`/admin/moderation/voices/${entry.id}/review`, { version: entry.version, approve, reason }))
 }
 async function clearDetails(entry, field) {
   const labels = { heroes: '擅长英雄', rank_tags: '段位标签', regular_hours: '常驻时段' }
@@ -79,15 +88,18 @@ async function clearDetails(entry, field) {
 function voiceErrorKey(entry) { return `${entry.id}:${entry.voice_url}` }
 async function retryVoice() { await load(page.value) }
 watch(tab, () => load())
+watch(voiceStatus, () => { if (tab.value === 'voices') load() })
 onMounted(() => load())
 onUnmounted(() => { disposed = true; sequence += 1 })
 </script>
 <template>
   <section class="surface-card space-y-4 p-5 sm:p-8">
-    <h2 class="section-title">公开内容巡检</h2>
-    <div class="flex flex-wrap gap-2"><button v-for="entry in [{key:'services',label:'服务卡'},{key:'reviews',label:'评价'},{key:'boosters',label:'达人资料'}]" :key="entry.key" type="button" :class="tab === entry.key ? 'tab-pill-active' : 'tab-pill'" @click="tab = entry.key">{{ entry.label }}</button></div>
+    <h2 class="section-title">内容审核与巡检</h2>
+    <div class="flex flex-wrap gap-2"><button v-for="entry in [{key:'services',label:'服务卡'},{key:'reviews',label:'评价'},{key:'boosters',label:'达人资料'},{key:'voices',label:'语音审核'}]" :key="entry.key" type="button" :class="tab === entry.key ? 'tab-pill-active' : 'tab-pill'" @click="tab = entry.key">{{ entry.label }}</button></div>
+    <label v-if="tab === 'voices'" class="flex items-center gap-3 text-sm">审核状态<select v-model="voiceStatus" class="input !w-auto"><option value="PENDING">待审核</option><option value="APPROVED">已通过</option><option value="REJECTED">未通过</option><option value="">全部历史</option></select></label>
     <form class="flex gap-3" role="search" @submit.prevent="load()"><input v-model="q" class="input flex-1" type="search" maxlength="100" placeholder="搜索内容或用户" aria-label="搜索巡检内容" /><button class="btn-secondary" type="submit">搜索</button></form>
     <p v-if="error" class="message-error" role="alert">{{ error }} <button class="underline" type="button" @click="load(page)">重试</button></p>
+    <p v-if="message" class="message-success" role="status">{{ message }}</p>
     <p v-if="busy" role="status" class="text-ink-2">正在加载…</p>
     <p v-else-if="!items.length" class="text-ink-2">暂无匹配内容</p>
     <ul class="space-y-3">
@@ -98,13 +110,20 @@ onUnmounted(() => { disposed = true; sequence += 1 })
             <p class="text-sm font-medium">语音介绍 <span v-if="entry.voice_duration_seconds" class="text-ink-2">{{ Math.ceil(entry.voice_duration_seconds) }} 秒</span></p>
             <audio :key="entry.voice_url" :src="entry.voice_url" controls preload="none" class="w-full max-w-md" :aria-label="`${entry.username} 的语音介绍`" @error="voiceErrors.add(voiceErrorKey(entry))" />
             <p v-if="voiceErrors.has(voiceErrorKey(entry))" role="status" class="text-sm text-ink-2">语音暂时无法播放 <button type="button" class="underline" :disabled="busy" @click="retryVoice">刷新播放地址</button></p>
-            <button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="removeVoice(entry)">清除违规语音</button>
+            <button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="removeVoice(entry)">移除公开语音</button>
           </div>
           <div v-if="entry.heroes?.length" class="space-y-2"><p class="break-words text-sm"><span class="font-medium">擅长英雄：</span>{{ entry.heroes.join('、') }}</p><button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="clearDetails(entry, 'heroes')">清空擅长英雄</button></div>
           <div v-if="entry.rank_tags?.length" class="space-y-2"><p class="break-words text-sm"><span class="font-medium">段位标签：</span>{{ entry.rank_tags.join('、') }}</p><button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="clearDetails(entry, 'rank_tags')">清空段位标签</button></div>
           <div v-if="entry.regular_hours?.length" class="space-y-2"><p class="text-sm font-medium">常驻时段（UTC+8）</p><ul class="text-sm text-ink-2"><li v-for="(slot, index) in entry.regular_hours" :key="index">{{ weekdays[slot.weekday] }} {{ slot.start }}–{{ slot.end < slot.start ? '次日 ' : '' }}{{ slot.end }}</li></ul><button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="clearDetails(entry, 'regular_hours')">清空常驻时段</button></div>
         </template>
-        <button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="toggle(entry)">{{ tab === 'services' ? entry.is_available && !entry.moderation_hidden ? '下架' : '上架' : (entry.is_hidden || entry.profile_hidden) ? '恢复展示' : '隐藏' }}</button>
+        <template v-if="tab === 'voices'">
+          <p class="text-sm text-ink-2">达人 #{{ entry.user_id }} · 第 {{ entry.version }} 版 · {{ {PENDING:'待审核',APPROVED:'已通过',REJECTED:'未通过',SUPERSEDED:'已替换',DELETED:'已移除'}[entry.status] }} · {{ Math.ceil(entry.duration_seconds) }} 秒</p>
+          <audio v-if="entry.url" :key="entry.url" :src="entry.url" controls preload="none" class="w-full max-w-md" :aria-label="`${entry.username} 的第 ${entry.version} 版待审语音`" @error="voiceErrors.add(`${entry.id}:${entry.url}`)" />
+          <p v-if="voiceErrors.has(`${entry.id}:${entry.url}`)" class="text-sm text-ink-2" role="status">试听地址暂不可用 <button type="button" class="underline" @click="load(page)">刷新地址</button></p>
+          <p v-if="entry.review_note" class="text-sm text-ink-2">审核原因：{{ entry.review_note }}（审核人 #{{ entry.reviewed_by_admin_id }}，{{ entry.reviewed_at }}）</p>
+          <div v-if="entry.status === 'PENDING'" class="flex gap-3"><button type="button" class="btn-primary" :disabled="busy || rowBusy(entry)" @click="reviewVoice(entry, true)">通过并展示</button><button type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="reviewVoice(entry, false)">拒绝</button></div>
+        </template>
+        <button v-else type="button" class="btn-secondary" :disabled="busy || rowBusy(entry)" @click="toggle(entry)">{{ tab === 'services' ? entry.is_available && !entry.moderation_hidden ? '下架' : '上架' : (entry.is_hidden || entry.profile_hidden) ? '恢复展示' : '隐藏' }}</button>
       </li>
     </ul>
     <div v-if="pages > 1" class="flex items-center justify-between"><button type="button" class="btn-secondary" :disabled="page <= 1 || busy" @click="load(page - 1)">上一页</button><span>{{ page }} / {{ pages }}</span><button type="button" class="btn-secondary" :disabled="page >= pages || busy" @click="load(page + 1)">下一页</button></div>

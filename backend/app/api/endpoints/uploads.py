@@ -37,6 +37,7 @@ from app.services import direct_upload_service, storage_service
 from app.services.file_service import _validate_and_normalize_image
 from app.services.order_attachments import lock_order_for_attachment
 from app.services.order_service import get_order_service
+from app.services.fund_lock_service import lock_claim_media_users
 
 router = APIRouter(prefix="/uploads", tags=["直传"])
 
@@ -161,6 +162,7 @@ async def presign_upload(
     # accept_order serializes by User -> Order. Acquire the issuer before
     # registering a target (whose upsert itself may lock), then lock Target
     # before any Order/Claim lock: User -> Target -> Order -> Claim.
+    await lock_claim_media_users(db, payload.order_id, current_user.id)
     await direct_upload_service.lock_issuer(db, current_user.id)
     config = await storage_service.get_storage_config(db)
     target = None
@@ -242,8 +244,9 @@ async def commit_upload(
         raise HTTPException(400, "直传对象 key 与本次订单、用户或类型不匹配")
 
     order_service = get_order_service(db)
-    # Commit never acquires User/Target locks: Order -> Claim -> DirectUpload
-    # is a suffix of issuance order. Target/config reads below are nonlocking.
+    # Match issuance's sorted users before Order -> Claim -> DirectUpload;
+    # commits do not take Target locks or alter storage lifecycle.
+    await lock_claim_media_users(db, payload.order_id, current_user.id)
     if payload.scope == _SCOPE_ORDER_ATTACHMENT:
         owner = await lock_order_for_attachment(db, payload.order_id, current_user)
         field = "attachments"

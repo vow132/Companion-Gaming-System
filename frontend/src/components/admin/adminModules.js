@@ -9,6 +9,8 @@ const moduleGroups = [
     item('orders', '订单与售后', ALL, [item('orders', '派单管理', ALL), item('afterSales', '售后管理', ALL), item('order-analytics', '发单数据', ALL)]),
     item('announcements', '公告管理', OPERATOR),
     item('publishRequests', '发单申请', OPERATOR),
+    item('operational-alerts', '运营预警', OPERATOR),
+    item('chat-risk', '聊天风控', OPERATOR),
   ] },
   { label: '达人', items: [
     item('boosterApplications', '入驻审核', OPERATOR),
@@ -17,6 +19,7 @@ const moduleGroups = [
   ] },
   { label: '资金', items: [
     item('finance', '财务报表', FINANCE),
+    item('order-tips', '打赏流水', FINANCE),
     item('withdrawals', '提现与打款', FINANCE, [item('withdrawals', '提现处理', FINANCE), item('payout-batches', '打款批次', FINANCE), item('withdrawal-rule', '提现规则', SUPER), item('withdrawal-category', '提现分类', SUPER)]),
     item('wallet-adjust', '钱包调账', FINANCE),
     item('recharges', '支付与服务费', FINANCE, [item('recharges', '支付记录', FINANCE), item('payment', '支付设置', SUPER), item('service-fee', '服务费设置', SUPER)]),

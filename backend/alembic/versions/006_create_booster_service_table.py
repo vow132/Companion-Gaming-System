@@ -76,10 +76,4 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_constraint(op.f("fk_orders_service_id_booster_services"), "orders", type_="foreignkey")
-    op.drop_index(op.f("ix_booster_services_is_available"), table_name="booster_services")
-    op.drop_index(op.f("ix_booster_services_service_type"), table_name="booster_services")
-    op.drop_index(op.f("ix_booster_services_title"), table_name="booster_services")
-    op.drop_index(op.f("ix_booster_services_game_id"), table_name="booster_services")
-    op.drop_index(op.f("ix_booster_services_booster_id"), table_name="booster_services")
-    op.drop_index(op.f("ix_booster_services_id"), table_name="booster_services")
     op.drop_table("booster_services")

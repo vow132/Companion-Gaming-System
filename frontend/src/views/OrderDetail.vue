@@ -8,6 +8,7 @@ import BlacklistConfirmModal from '@/components/BlacklistConfirmModal.vue'
 import ChatFloatingWindow from '@/components/chat/ChatFloatingWindow.vue'
 import OrderDeliverModal from '@/components/OrderDeliverModal.vue'
 import OrderReviewsPanel from '@/components/order/OrderReviewsPanel.vue'
+import OrderTipsPanel from '@/components/order/OrderTipsPanel.vue'
 import OrderTimeline from '@/components/OrderTimeline.vue'
 import SignedImage from '@/components/SignedImage.vue'
 
@@ -279,6 +280,7 @@ const {
     <template v-else-if="order">
       <div v-if="errorMessage" class="message-error">{{ errorMessage }}</div>
       <div v-if="successMessage" class="message-success">{{ successMessage }}</div>
+      <p v-if="order.source_order_id" class="info-tile text-sm text-ink-2">续单来源：<RouterLink :to="`/orders/${order.source_order_id}`" class="text-primary underline">原订单 #{{ order.source_order_id }}</RouterLink></p>
 
       <section class="hero-panel p-6 sm:p-8 lg:p-10" :style="heroStyle">
         <div class="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
@@ -893,6 +895,7 @@ const {
         </aside>
       </div>
 
+      <OrderTipsPanel v-if="currentUser" :order="order" :user="currentUser" />
       <OrderReviewsPanel v-if="order.status === 'COMPLETED' || reviewTargets.length" v-model:form="reviewForm" :reviews="reviews" :targets="remainingReviewTargets" :user-id="currentUser?.id" :is-owner="isOwner" :is-booster="isAssignedBooster" :editing="editingReview" @edit="startEditReview" @submit="submitReview" @cancel="resetReviewForm" />
     </template>
 

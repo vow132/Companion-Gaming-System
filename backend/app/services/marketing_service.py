@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import HTTPException, status
@@ -38,9 +38,9 @@ from app.models.marketing import (
     SCOPE_ALL,
     SCOPE_CUSTOM,
     SCOPE_PRODUCT,
+    STATUS_REVOKED,
     STATUS_UNUSED,
     STATUS_USED,
-    STATUS_REVOKED,
     CouponTemplate,
     InviteReward,
     MarketingSetting,
@@ -56,7 +56,7 @@ _INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 def _dec(value) -> Decimal:
@@ -193,6 +193,7 @@ async def get_marketing_setting(db: AsyncSession) -> MarketingSetting:
 async def invite_source_risk(db: AsyncSession, publisher: User, policy: MarketingSetting) -> tuple[str | None, bool]:
     """Compare observed sessions; an IP match is a warning unless configured to block."""
     from sqlalchemy.orm import aliased
+
     from app.models.user_session import UserSession
 
     inviter = aliased(UserSession)
@@ -581,9 +582,11 @@ async def invite_summary(db: AsyncSession, user: User) -> dict:
 
 
 async def repay_invite_debt(db: AsyncSession, user: User, amount: Decimal) -> Decimal:
-    from app.services.wallet_service import get_wallet_service
     from app.services.after_sale_service import pending_refund_reserve
+    from app.services.fund_lock_service import lock_fund_users
+    from app.services.wallet_service import get_wallet_service
 
+    await lock_fund_users(db, [user.id])
     rewards = list((await db.scalars(select(InviteReward).where(
         InviteReward.inviter_id == user.id, InviteReward.recovery_due > 0,
     ).order_by(InviteReward.id).with_for_update())).all())

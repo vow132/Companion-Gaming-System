@@ -10,6 +10,8 @@ const saving = ref(false)
 const audioBusy = ref(false)
 const audioError = ref('')
 const audioMessage = ref('')
+const voiceSubmission = ref(null)
+let voiceSequence = 0
 const error = ref('')
 const message = ref('')
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
@@ -21,9 +23,21 @@ function loadDraft() {
   form.rank_tags = (profile.rank_tags || []).join('，')
   form.regular_hours = (profile.regular_hours || []).map(slot => ({ ...slot }))
 }
-watch(() => auth.user?.id, loadDraft)
+watch(() => auth.user?.id, () => { loadDraft(); voiceSubmission.value = null; loadVoiceState() })
 watch(() => auth.user?.voice_url, () => { audioError.value = '' })
-onMounted(loadDraft)
+onMounted(() => { loadDraft(); loadVoiceState() })
+
+async function loadVoiceState() {
+  audioError.value = ''
+  const sequence = ++voiceSequence
+  const session = auth.getSessionContext()
+  try {
+    const { data } = await api.get('/users/me/voice-review')
+    if (!sameSession(session) || sequence !== voiceSequence) return
+    voiceSubmission.value = data.submission
+    if (auth.user) auth.user = { ...auth.user, voice_url: data.url, voice_duration_seconds: data.duration_seconds }
+  } catch (e) { if (sameSession(session) && sequence === voiceSequence) audioError.value = errorText(e, '审核状态加载失败，请重试') }
+}
 
 function tags(raw) {
   return [...new Set(raw.split(/[，,]/).map(value => value.trim()).filter(Boolean))]
@@ -118,8 +132,10 @@ async function uploadVoice(event) {
     // The upload response is authoritative. A separate /auth/me request may
     // fail or reuse a pre-upload response, leaving a deleted/replaced voice
     // visible. Updating only audio fields also preserves every editor draft.
+    voiceSequence += 1
+    voiceSubmission.value = voice.submission
     if (auth.user) auth.user = { ...auth.user, voice_url: voice.url, voice_duration_seconds: voice.duration_seconds }
-    audioMessage.value = '语音介绍已更新'
+    audioMessage.value = voice.url ? '新语音已提交审核，原已通过语音继续展示' : '语音已提交审核，通过后将在达人主页展示'
   } catch (e) { if (sameSession(session)) audioError.value = errorText(e, '语音上传失败') }
   finally { audioBusy.value = false; input.value = '' }
 }
@@ -132,6 +148,8 @@ async function removeVoice() {
   try {
     await api.delete('/boosters/me/voice')
     if (!sameSession(session)) return
+    voiceSequence += 1
+    voiceSubmission.value = null
     if (auth.user) auth.user = { ...auth.user, voice_url: null, voice_duration_seconds: null }
     audioMessage.value = '语音介绍已移除'
   }
@@ -150,10 +168,17 @@ function sameSession(session) {
     <div class="space-y-3">
       <h2 class="font-semibold">语音介绍</h2>
       <p class="text-sm bx-muted">用一分钟介绍你的打法、沟通方式和擅长项目。</p>
+      <div v-if="voiceSubmission" class="space-y-2 rounded-xl border bx-hairline p-3" data-voice-review-state>
+        <p class="text-sm font-medium">第 {{ voiceSubmission.version }} 版 · {{ {PENDING:'待审核',APPROVED:'已通过',REJECTED:'未通过',SUPERSEDED:'已替换',DELETED:'已移除'}[voiceSubmission.status] }}</p>
+        <p v-if="voiceSubmission.status === 'PENDING'" class="text-sm bx-muted">{{ auth.user?.voice_url ? '审核期间，主页继续展示原已通过语音。' : '审核通过前，其他用户无法试听这条语音。' }}</p>
+        <p v-if="voiceSubmission.review_note" class="text-sm bx-muted">审核原因：{{ voiceSubmission.review_note }}</p>
+        <audio v-if="voiceSubmission.status === 'PENDING' && voiceSubmission.url" :src="voiceSubmission.url" controls preload="none" class="w-full" aria-label="待审语音试听" @error="audioError = '待审语音暂时无法播放，请刷新播放地址'" />
+      </div>
+      <p v-if="auth.user?.voice_url" class="text-sm bx-muted">已通过语音 · 当前主页展示</p>
       <audio v-if="auth.user?.voice_url" :key="auth.user.voice_url" :src="auth.user.voice_url" controls preload="metadata" class="w-full" aria-label="我的语音介绍" @error="audioError = '语音暂时无法播放，请刷新播放地址'" />
-      <div class="flex flex-wrap items-end gap-3"><label class="min-w-0 flex-1"><span class="bx-field-label">上传语音（MP3 / WAV，5MB以内，最多60秒）</span><input type="file" accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" class="bx-input" :disabled="audioBusy" @change="uploadVoice" /></label><button v-if="auth.user?.voice_url" type="button" class="bx-btn bx-btn-ghost" :disabled="audioBusy" @click="removeVoice">移除语音</button></div>
+      <div class="flex flex-wrap items-end gap-3"><label class="min-w-0 flex-1 basis-full sm:basis-0"><span class="bx-field-label">上传语音（MP3 / WAV，5MB以内，最多60秒）</span><input type="file" accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" class="bx-input" :disabled="audioBusy" @change="uploadVoice" /></label><button v-if="auth.user?.voice_url || voiceSubmission?.status === 'PENDING'" type="button" class="bx-btn bx-btn-ghost" :disabled="audioBusy" @click="removeVoice">移除语音</button><button type="button" class="bx-btn bx-btn-ghost" :disabled="audioBusy" @click="loadVoiceState">刷新审核状态</button></div>
       <p v-if="audioBusy" class="text-sm bx-muted" role="status">正在更新语音…</p>
-      <p v-if="audioError" class="text-sm text-danger" role="alert">{{ audioError }} <button v-if="auth.user?.voice_url" type="button" class="underline" :disabled="audioBusy" @click="auth.fetchCurrentUser()">刷新播放地址</button></p>
+      <p v-if="audioError" class="text-sm text-danger" role="alert">{{ audioError }} <button type="button" class="underline" :disabled="audioBusy" @click="loadVoiceState">刷新播放地址</button></p>
       <p v-if="audioMessage && !audioError" class="text-sm text-success" role="status">{{ audioMessage }}</p>
     </div>
     <form class="space-y-4 border-t bx-hairline pt-5" @submit.prevent="save">
