@@ -112,7 +112,6 @@ onMounted(() => run(load))
         </fieldset>
       </form>
       <details class="mt-4 text-sm text-ink-2"><summary class="cursor-pointer font-medium">统计口径（近30天）</summary><p v-for="(text, key) in scope" :key="key" class="mt-2">{{ text }}</p></details>
-      <p v-if="notice" class="mt-3 text-sm text-success" role="status">{{ notice }}</p><p v-if="error" class="mt-3 text-sm text-danger" role="alert">{{ error }} <button type="button" class="underline" @click="run(load)">重试</button></p>
     </div>
     <div class="surface-card p-4 sm:p-6">
       <div class="flex flex-wrap items-center gap-3"><h3 class="mr-auto font-semibold">事件与处理记录</h3>
@@ -148,6 +147,7 @@ onMounted(() => run(load))
     <div v-if="error || notice" class="fixed bottom-20 right-4 z-40 max-w-sm rounded-2xl border border-line-2 bg-elevated px-4 py-3 shadow-pop md:bottom-6" :role="error ? 'alert' : 'status'">
       <div class="flex items-start gap-3 text-sm">
         <p class="flex-1" :class="error ? 'text-danger' : 'text-success'">{{ error || notice }}</p>
+        <button v-if="error" type="button" class="shrink-0 text-xs text-ink-2 underline" @click="run(load)">重试</button>
         <button type="button" class="shrink-0 text-xs text-ink-2 underline" @click="error = ''; notice = ''">关闭</button>
       </div>
     </div>

@@ -100,8 +100,6 @@ onMounted(() => { loadEvents(1); loadSettings() })
       <h2 class="text-2xl font-semibold">聊天文本风控</h2>
       <p class="mt-2 text-sm text-ink-2">联系方式和引流语境同时命中时提醒并进入审核。单独的游戏 ID、正常履约联系方式不会因此被拦截。</p>
     </div>
-    <p v-if="error" role="alert" class="text-sm text-danger">{{ error }}</p>
-    <p v-if="feedback" role="status" class="text-sm text-success">{{ feedback }}</p>
     <details class="surface-card p-4 sm:p-6">
       <summary class="cursor-pointer font-semibold">风险规则与提醒设置</summary>
       <p v-if="settingsLoading" class="mt-4 text-sm text-ink-2" role="status">正在读取当前规则…</p>

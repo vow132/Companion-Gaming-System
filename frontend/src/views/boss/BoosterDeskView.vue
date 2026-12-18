@@ -124,9 +124,6 @@ onMounted(async () => {
         <router-link :to="{ name: 'boss-booster', params: { id: authStore.user?.id || 0 } }" class="bx-btn bx-btn-ghost bx-btn-sm">预览主页</router-link>
       </div>
 
-      <p v-if="message" class="mt-4 text-sm" style="color: var(--bx-ok)" role="status">{{ message }}</p>
-      <p v-if="error" class="mt-4 text-sm" style="color: var(--bx-danger)" role="alert">{{ error }}</p>
-
       <WorkAvailabilityPanel class="mt-6" variant="bx" />
 
       <section class="panel mt-3 space-y-4">

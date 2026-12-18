@@ -125,8 +125,6 @@ onUnmounted(() => { disposed = true; sequence += 1 })
     <div class="flex flex-wrap gap-2"><button v-for="entry in [{key:'services',label:'服务卡'},{key:'reviews',label:'评价'},{key:'boosters',label:'达人资料'},{key:'voices',label:'语音审核'}]" :key="entry.key" type="button" :class="tab === entry.key ? 'tab-pill-active' : 'tab-pill'" @click="tab = entry.key">{{ entry.label }}</button></div>
     <label v-if="tab === 'voices'" class="flex items-center gap-3 text-sm">审核状态<select v-model="voiceStatus" class="input !w-auto"><option value="PENDING">待审核</option><option value="APPROVED">已通过</option><option value="REJECTED">未通过</option><option value="">全部历史</option></select></label>
     <form class="flex gap-3" role="search" @submit.prevent="load()"><input v-model="q" class="input flex-1" type="search" maxlength="100" placeholder="搜索内容或用户" aria-label="搜索巡检内容" /><button class="btn-secondary" type="submit">搜索</button></form>
-    <p v-if="error" class="message-error" role="alert">{{ error }} <button class="underline" type="button" @click="load(page)">重试</button></p>
-    <p v-if="message" class="message-success" role="status">{{ message }}</p>
     <p v-if="busy" role="status" class="text-ink-2">正在加载…</p>
     <p v-else-if="!items.length" class="text-ink-2">暂无匹配内容</p>
     <ul class="space-y-3">
@@ -169,6 +167,7 @@ onUnmounted(() => { disposed = true; sequence += 1 })
     <div v-if="error || message" class="fixed bottom-20 right-4 z-40 max-w-sm rounded-2xl border border-line-2 bg-elevated px-4 py-3 shadow-pop md:bottom-6" :role="error ? 'alert' : 'status'">
       <div class="flex items-start gap-3 text-sm">
         <p class="flex-1" :class="error ? 'text-danger' : 'text-success'">{{ error || message }}</p>
+        <button v-if="error" type="button" class="shrink-0 text-xs text-ink-2 underline" @click="load(page)">重试</button>
         <button type="button" class="shrink-0 text-xs text-ink-2 underline" @click="error = ''; message = ''">关闭</button>
       </div>
     </div>
