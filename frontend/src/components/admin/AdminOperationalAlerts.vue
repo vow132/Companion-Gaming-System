@@ -27,6 +27,7 @@ const relatedTotal = ref(0)
 const note = ref('')
 const action = ref('PROCESS')
 const statuses = { OPEN: '待处理', PROCESSING: '处理中', CLOSED: '人工关闭', RECOVERED: '已恢复' }
+const statusBadges = { OPEN: 'badge-disputed', PROCESSING: 'badge-review', CLOSED: 'badge-cancelled', RECOVERED: 'badge-approved' }
 const reasons = { CANCELLATION_RATE: '取消率达到阈值', REFUND_RATE: '退款率达到阈值', DISPUTE_COUNT: '售后/争议量达到阈值' }
 const actions = { TRIGGERED: '首次触发', REOPENED: '新一轮触发', RECOVERED: '自动恢复', PROCESS: '人工处理', CLOSE: '人工关闭' }
 const pages = computed(() => Math.max(1, Math.ceil(total.value / 20)))
@@ -120,7 +121,13 @@ onMounted(() => run(load))
       </div>
       <p v-if="!alerts.length" class="py-6 text-sm text-ink-3">当前筛选没有预警事件。</p>
       <article v-for="row in alerts" :key="row.id" class="mt-4 rounded-tile border border-line-1 p-4">
-        <div class="flex flex-wrap items-center justify-between gap-2"><h4 class="font-semibold">{{ row.title }}</h4><span class="text-sm text-ink-2">{{ statuses[row.status] }} · 第{{ row.episode }}轮{{ row.is_active ? ' · 指标仍触发' : '' }}</span></div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="font-semibold">{{ row.title }}</h4>
+          <div class="flex flex-wrap items-center gap-2">
+            <span :class="statusBadges[row.status] || 'badge-cancelled'">{{ statuses[row.status] }} · 第{{ row.episode }}轮</span>
+            <span v-if="row.is_active" class="badge-pending">指标仍触发</span>
+          </div>
+        </div>
         <p v-if="row.kind === 'UNCLAIMED'" class="mt-2 text-sm text-ink-2">等待 {{ row.snapshot.waiting_minutes }} 分钟（阈值 {{ row.snapshot.threshold_minutes }}），{{ row.snapshot.claimed_count === 0 ? '无人接单' : '已有接单' }}，剩余 {{ row.snapshot.remaining_slots }}/{{ row.snapshot.max_claims }} 个名额。 <router-link :to="`/orders/${row.order_id}`" class="text-primary underline">查看订单 #{{ row.order_id }}</router-link></p>
         <div v-else class="mt-2 text-sm text-ink-2"><p>{{ row.subject_role === 'BOOSTER' ? '承接人' : '发布人' }} #{{ row.subject_id }} · {{ row.snapshot.reasons.map(code => reasons[code]).join('；') }}</p><p>取消 {{ row.snapshot.cancelled_count }}/{{ row.snapshot.sample_count }}（{{ row.snapshot.cancellation_rate }}%）；退款 {{ row.snapshot.refunded_count }}/{{ row.snapshot.sample_count }}（{{ row.snapshot.refund_rate }}%）；售后/争议 {{ row.snapshot.dispute_count }} 单</p><p v-if="row.snapshot.low_sample" class="mt-1 text-warning">低样本，仅绝对争议数量触发，比例供参考。</p><div class="mt-2 flex flex-wrap gap-2"><router-link v-for="id in [...new Set([...row.snapshot.cancelled_order_ids, ...row.snapshot.refunded_order_ids, ...row.snapshot.dispute_order_ids])].slice(0, 20)" :key="id" :to="`/orders/${id}`" class="text-primary underline">订单 #{{ id }}</router-link></div></div>
         <div class="mt-3 flex flex-wrap items-center justify-between gap-2"><p class="text-xs text-ink-3">最近触发 {{ time(row.last_triggered_at) }}</p><button type="button" class="btn-secondary min-h-[44px]" :disabled="busy" @click="run(() => showHistory(row))">{{ ['OPEN', 'PROCESSING'].includes(row.status) ? '处理 / 查看记录' : '查看记录' }}</button></div>
@@ -137,6 +144,12 @@ onMounted(() => run(load))
         <div v-if="relatedTotal > 20" class="mt-3 flex justify-end gap-3 text-sm"><button type="button" :disabled="busy || relatedPage <= 1" @click="relatedPage--; run(loadHistory)">上一页订单</button><span>{{ relatedPage }}/{{ Math.ceil(relatedTotal / 20) }}</span><button type="button" :disabled="busy || relatedPage * 20 >= relatedTotal" @click="relatedPage++; run(loadHistory)">下一页订单</button></div>
         <form v-if="['OPEN', 'PROCESSING'].includes(selected.status)" class="mt-4 space-y-3" @submit.prevent="run(handle, '处理记录已保存')"><label class="block text-sm">操作<select v-model="action" class="input mt-1"><option value="PROCESS">记录处理中</option><option value="CLOSE">人工关闭本轮</option></select></label><label class="block text-sm">处理记录<textarea v-model="note" required maxlength="500" class="input mt-1 min-h-[96px]" /></label><p class="text-xs text-ink-3">人工关闭本轮后，持续触发不会重复打开；恢复后再次触发会开启新一轮。</p><button class="btn-primary min-h-[44px]" :disabled="busy || !note.trim()">保存处理记录</button></form>
       </section>
+    </div>
+    <div v-if="error || notice" class="fixed bottom-20 right-4 z-40 max-w-sm rounded-2xl border border-line-2 bg-elevated px-4 py-3 shadow-pop md:bottom-6" :role="error ? 'alert' : 'status'">
+      <div class="flex items-start gap-3 text-sm">
+        <p class="flex-1" :class="error ? 'text-danger' : 'text-success'">{{ error || notice }}</p>
+        <button type="button" class="shrink-0 text-xs text-ink-2 underline" @click="error = ''; notice = ''">关闭</button>
+      </div>
     </div>
   </section>
 </template>

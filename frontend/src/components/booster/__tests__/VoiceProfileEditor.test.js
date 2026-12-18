@@ -8,9 +8,9 @@ const fixture = vi.hoisted(() => ({
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => fixture.auth }))
 vi.mock('@/utils/api', () => ({ default: { get: fixture.get, patch: fixture.patch, post: fixture.post, delete: fixture.delete } }))
 let app
-function open() {
+function open(props = {}) {
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
-  app = renderer.createApp({ ...VoiceProfileEditor, render: () => null })
+  app = renderer.createApp({ ...VoiceProfileEditor, render: () => null }, props)
   app.provide(ssrContextKey, {})
   app.mount({})
   return app._instance.setupState
@@ -159,5 +159,14 @@ describe('structured booster details', () => {
     fixture.delete.mockImplementationOnce(async () => { fixture.auth.accessToken = 'rotated'; return { status: 204 } })
     await view.removeVoice()
     expect(fixture.auth.user.voice_url).toBeNull()
+  })
+  it('omits regular_hours and skips schedule validation when showSchedule is false', async () => {
+    const view = open({ showSchedule: false })
+    view.form.heroes = '镜，曜'
+    view.form.rank_tags = '荣耀王者'
+    view.form.regular_hours = [{ weekday: 0, start: '20:00', end: '20:00' }]
+    await view.save()
+    expect(fixture.patch).toHaveBeenCalledWith('/boosters/me/profile', { heroes: ['镜', '曜'], rank_tags: ['荣耀王者'] })
+    expect(view.error).toBe('')
   })
 })

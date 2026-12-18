@@ -127,11 +127,21 @@ onMounted(async () => {
       <p v-if="message" class="mt-4 text-sm" style="color: var(--bx-ok)" role="status">{{ message }}</p>
       <p v-if="error" class="mt-4 text-sm" style="color: var(--bx-danger)" role="alert">{{ error }}</p>
 
-      <WorkAvailabilityPanel class="mt-6" />
+      <WorkAvailabilityPanel class="mt-6" variant="bx" />
 
       <section class="panel mt-3 space-y-4">
         <h2 class="font-semibold">基本资料</h2>
-        <div class="flex items-center gap-4"><img v-if="authStore.user?.avatar_url" :src="authStore.user.avatar_url" alt="头像" class="h-16 w-16 rounded-2xl object-cover" /><label class="block"><span class="bx-field-label">上传头像</span><input type="file" accept="image/png,image/jpeg,image/webp" :disabled="avatarBusy" @change="uploadAvatar" class="bx-input" /></label></div>
+        <div class="flex flex-wrap items-center gap-4">
+          <img v-if="authStore.user?.avatar_url" :src="authStore.user.avatar_url" alt="头像" class="h-16 w-16 rounded-2xl border bx-hairline object-cover" />
+          <div v-else class="flex h-16 w-16 items-center justify-center rounded-2xl border bx-hairline text-lg font-semibold bx-muted" style="background: var(--bx-surface-2)">{{ authStore.user?.username?.[0] || '达' }}</div>
+          <div class="space-y-1.5">
+            <label class="bx-btn bx-btn-ghost bx-btn-sm cursor-pointer min-h-[44px]" :class="{ 'pointer-events-none opacity-45': avatarBusy }">
+              <span>{{ avatarBusy ? '上传中…' : (authStore.user?.avatar_url ? '更换头像' : '上传头像') }}</span>
+              <input type="file" accept="image/png,image/jpeg,image/webp" class="sr-only" :disabled="avatarBusy" @change="uploadAvatar" />
+            </label>
+            <p class="text-xs bx-faint">PNG / JPEG / WebP，10MB 以内</p>
+          </div>
+        </div>
         <div class="flex gap-2">
           <button type="button" class="bx-chip" :class="{ 'bx-chip-active': profile.gender === 'MALE' }" @click="profile.gender = 'MALE'">男</button>
           <button type="button" class="bx-chip" :class="{ 'bx-chip-active': profile.gender === 'FEMALE' }" @click="profile.gender = 'FEMALE'">女</button>
@@ -143,7 +153,7 @@ onMounted(async () => {
         <button type="button" class="bx-btn bx-btn-primary" :disabled="saving" @click="saveProfile()">保存资料</button>
       </section>
 
-      <VoiceProfileEditor />
+      <VoiceProfileEditor :show-schedule="false" />
 
       <section class="panel mt-3">
         <div class="flex items-center justify-between">
@@ -179,6 +189,17 @@ onMounted(async () => {
         <button type="button" class="bx-btn bx-btn-primary mt-5" :disabled="savingProducts || !catalogReady" @click="saveProducts">保存可接服务</button>
       </section>
       <ServiceCardManager />
+    </div>
+    <div
+      v-if="message || error"
+      class="fixed bottom-20 right-4 z-40 max-w-sm rounded-2xl border px-4 py-3 shadow-lg md:bottom-6"
+      style="background: var(--bx-raised); border-color: var(--bx-line-strong)"
+      :role="error ? 'alert' : 'status'"
+    >
+      <div class="flex items-start gap-3 text-sm">
+        <p class="flex-1" :style="{ color: error ? 'var(--bx-danger)' : 'var(--bx-ok)' }">{{ error || message }}</p>
+        <button type="button" class="shrink-0 text-xs bx-muted underline" @click="message = ''; error = ''">关闭</button>
+      </div>
     </div>
   </BossShell>
 </template>

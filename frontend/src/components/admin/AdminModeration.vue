@@ -16,7 +16,24 @@ const voiceErrors = ref(new Set())
 const voiceStatus = ref('PENDING')
 const reasons = ref({})
 const confirmations = ref({})
+const rowErrors = ref({})
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const voiceStatusLabels = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '未通过', SUPERSEDED: '已替换', DELETED: '已移除' }
+const voiceStatusClasses = { PENDING: 'badge-pending', APPROVED: 'badge-approved', REJECTED: 'badge-rejected', SUPERSEDED: 'badge-cancelled', DELETED: 'badge-cancelled' }
+
+function statusMeta(entry) {
+  if (tab.value === 'services') {
+    const active = entry.is_available && !entry.moderation_hidden
+    return active ? { label: '已上架', badge: 'badge-approved' } : { label: '已下架', badge: 'badge-rejected' }
+  }
+  if (tab.value === 'reviews') {
+    return entry.is_hidden ? { label: '已隐藏', badge: 'badge-rejected' } : { label: '公开中', badge: 'badge-approved' }
+  }
+  if (tab.value === 'boosters') {
+    return entry.profile_hidden ? { label: '已隐藏', badge: 'badge-rejected' } : { label: '公开中', badge: 'badge-approved' }
+  }
+  return { label: voiceStatusLabels[entry.status] || entry.status, badge: voiceStatusClasses[entry.status] || 'badge-cancelled' }
+}
 let sequence = 0
 let disposed = false
 async function load(next = 1) {
@@ -33,16 +50,21 @@ async function load(next = 1) {
     if (disposed || request !== sequence) return
     items.value = data.items || []
     confirmations.value = {}
+    rowErrors.value = {}
     page.value = next
     pages.value = data.pages || Math.max(1, Math.ceil((data.total || 0) / 20))
   } catch (e) { if (!disposed && request === sequence) error.value = errorText(e) }
   finally { if (!disposed && request === sequence) busy.value = false }
 }
 function rowBusy(entry) { return actionBusy.value.has(`${tab.value}:${entry.id}`) }
+function setRowError(entry, msg) {
+  error.value = msg
+  rowErrors.value = { ...rowErrors.value, [entry.id]: msg }
+}
 function reasonFor(entry) {
   const reason = reasons.value[entry.id]?.trim()
-  if (!reason) { error.value = '请先填写本条内容的调整或审核原因'; return null }
-  if (reason.length > 500) { error.value = '调整原因不能超过500字'; return null }
+  if (!reason) { setRowError(entry, '请先填写本条内容的调整或审核原因'); return null }
+  if (reason.length > 500) { setRowError(entry, '调整原因不能超过500字'); return null }
   return reason
 }
 async function mutate(entry, action) {
@@ -53,10 +75,11 @@ async function mutate(entry, action) {
   const current = () => !disposed && tab.value === kind && sequence === context.sequence && page.value === context.page && q.value.trim() === context.query
   actionBusy.value.add(key)
   error.value = ''
+  delete rowErrors.value[entry.id]
   try {
     const response = await action(kind)
     if (current()) { await load(context.page); if (!disposed && tab.value === kind) message.value = response?.data?.message || '' }
-  } catch (e) { if (current()) error.value = errorText(e) }
+  } catch (e) { if (current()) setRowError(entry, errorText(e)) }
   finally { if (!disposed) actionBusy.value.delete(key) }
 }
 async function toggle(entry) {
@@ -69,7 +92,7 @@ async function toggle(entry) {
 }
 async function removeVoice(entry) {
   if (tab.value !== 'boosters' || !entry.voice_url || busy.value || rowBusy(entry)) return
-  if (!confirmations.value[entry.id]) { error.value = '请先勾选确认移除语音或清空资料'; return }
+  if (!confirmations.value[entry.id]) { setRowError(entry, '请先勾选确认移除语音或清空资料'); return }
   const reason = reasonFor(entry)
   if (!reason) return
   const expectedVoice = entry.voice_url
@@ -84,14 +107,14 @@ async function reviewVoice(entry, approve) {
 async function clearDetails(entry, field) {
   const labels = { heroes: '擅长英雄', rank_tags: '段位标签', regular_hours: '常驻时段' }
   if (tab.value !== 'boosters' || !labels[field] || !entry[field]?.length || busy.value || rowBusy(entry)) return
-  if (!confirmations.value[entry.id]) { error.value = '请先勾选确认移除语音或清空资料'; return }
+  if (!confirmations.value[entry.id]) { setRowError(entry, '请先勾选确认移除语音或清空资料'); return }
   const reason = reasonFor(entry)
   if (!reason) return
   await mutate(entry, () => api.patch(`/admin/moderation/boosters/${entry.id}/details`, { [field]: [], reason }))
 }
 function voiceErrorKey(entry) { return `${entry.id}:${entry.voice_url}` }
 async function retryVoice() { await load(page.value) }
-watch(tab, () => { reasons.value = {}; confirmations.value = {}; load() })
+watch(tab, () => { reasons.value = {}; confirmations.value = {}; rowErrors.value = {}; load() })
 watch(voiceStatus, () => { if (tab.value === 'voices') load() })
 onMounted(() => load())
 onUnmounted(() => { disposed = true; sequence += 1 })
@@ -108,8 +131,18 @@ onUnmounted(() => { disposed = true; sequence += 1 })
     <p v-else-if="!items.length" class="text-ink-2">暂无匹配内容</p>
     <ul class="space-y-3">
       <li v-for="entry in items" :key="`${tab}:${entry.id}`" class="info-tile space-y-3" :aria-busy="rowBusy(entry)">
-        <div class="flex items-center gap-3"><img v-if="entry.avatar_url || entry.cover_url" :src="entry.avatar_url || entry.cover_url" class="h-14 w-14 rounded-lg object-cover" alt="" /><div class="min-w-0"><p class="break-words font-medium">#{{ entry.id }} · {{ entry.title || entry.username || entry.reviewer?.username || '评价' }}</p><p class="break-words text-sm text-ink-2">{{ entry.content || entry.description || entry.bio }}</p></div></div>
-        <label v-if="tab !== 'voices' || entry.status === 'PENDING'" class="block space-y-2 text-sm"><span>调整或审核原因</span><textarea v-model="reasons[entry.id]" class="input min-h-24" rows="3" maxlength="500" :disabled="busy || rowBusy(entry)" placeholder="填写原因，最多500字；拒绝审核时请说明如何修改" /></label>
+        <div class="flex flex-wrap items-start gap-3">
+          <img v-if="entry.avatar_url || entry.cover_url" :src="entry.avatar_url || entry.cover_url" class="h-14 w-14 rounded-lg object-cover" alt="" />
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="break-words font-medium">#{{ entry.id }} · {{ entry.title || entry.username || entry.reviewer?.username || '评价' }}</p>
+              <span :class="statusMeta(entry).badge">{{ statusMeta(entry).label }}</span>
+            </div>
+            <p class="mt-1 break-words text-sm text-ink-2">{{ entry.content || entry.description || entry.bio }}</p>
+          </div>
+        </div>
+        <label v-if="tab !== 'voices' || entry.status === 'PENDING'" class="block space-y-1.5 text-sm"><span class="text-ink-2">调整或审核原因</span><input v-model="reasons[entry.id]" type="text" class="input min-h-[44px]" maxlength="500" :disabled="busy || rowBusy(entry)" placeholder="填写原因，最多500字；拒绝审核时请说明如何修改" /></label>
+        <p v-if="rowErrors[entry.id]" class="text-xs text-danger" role="alert">{{ rowErrors[entry.id] }}</p>
         <label v-if="tab === 'boosters'" class="flex items-start gap-2 text-sm text-ink-2"><input v-model="confirmations[entry.id]" type="checkbox" class="mt-1 h-4 w-4 shrink-0" :disabled="busy || rowBusy(entry)" /><span>我确认移除语音或清空资料。清空资料无法恢复；移除公开语音时，申请试音保留，仅本人和审核者可见，其他语音文件将删除。</span></label>
         <template v-if="tab === 'boosters'">
           <div v-if="entry.voice_url" class="space-y-2" data-voice-preview>
@@ -133,5 +166,11 @@ onUnmounted(() => { disposed = true; sequence += 1 })
       </li>
     </ul>
     <div v-if="pages > 1" class="flex items-center justify-between"><button type="button" class="btn-secondary" :disabled="page <= 1 || busy" @click="load(page - 1)">上一页</button><span>{{ page }} / {{ pages }}</span><button type="button" class="btn-secondary" :disabled="page >= pages || busy" @click="load(page + 1)">下一页</button></div>
+    <div v-if="error || message" class="fixed bottom-20 right-4 z-40 max-w-sm rounded-2xl border border-line-2 bg-elevated px-4 py-3 shadow-pop md:bottom-6" :role="error ? 'alert' : 'status'">
+      <div class="flex items-start gap-3 text-sm">
+        <p class="flex-1" :class="error ? 'text-danger' : 'text-success'">{{ error || message }}</p>
+        <button type="button" class="shrink-0 text-xs text-ink-2 underline" @click="error = ''; message = ''">关闭</button>
+      </div>
+    </div>
   </section>
 </template>

@@ -4,6 +4,7 @@ import api from '@/utils/api'
 import { errorText } from '@/api/boss'
 import { useAuthStore } from '@/stores/auth'
 
+const props = defineProps({ variant: { type: String, default: 'default' } })
 const auth = useAuthStore()
 const state = ref(null)
 const busy = ref(false)
@@ -54,41 +55,80 @@ onBeforeUnmount(() => { alive = false; clearInterval(timer) })
 </script>
 
 <template>
-  <section class="surface-card space-y-4 p-4 sm:p-5" aria-label="常驻时段与自动接单">
+  <section
+    :class="variant === 'bx' ? 'space-y-4 rounded-[22px] border bx-hairline p-5' : 'surface-card space-y-4 p-4 sm:p-5'"
+    :style="variant === 'bx' ? 'background: var(--bx-surface)' : undefined"
+    aria-label="常驻时段与自动接单"
+  >
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <h2 class="font-semibold text-ink-1">接单状态</h2>
-      <span v-if="state" class="text-sm text-ink-2" role="status">当前生效：{{ labels[state.effective_status] }}</span>
+      <h2 :class="variant === 'bx' ? 'font-semibold' : 'font-semibold text-ink-1'">接单状态</h2>
+      <span
+        v-if="state"
+        :class="variant === 'bx' ? ['bx-status', `bx-status-${state.effective_status}`] : 'text-sm text-ink-2'"
+        role="status"
+      >
+        {{ variant === 'bx' ? `当前：${labels[state.effective_status]}` : `当前生效：${labels[state.effective_status]}` }}
+      </span>
     </div>
     <template v-if="state">
       <div class="flex flex-wrap gap-2">
-        <button v-for="(label, value) in labels" :key="value" type="button" class="filter-pill min-h-[44px]"
-                :class="{ 'filter-pill-active': state.manual_status === value }" :aria-pressed="state.manual_status === value"
-                :disabled="busy" @click="save({ manual_status: value })">{{ label }}</button>
+        <button
+          v-for="(label, value) in labels"
+          :key="value"
+          type="button"
+          class="min-h-[44px]"
+          :class="variant === 'bx'
+            ? ['bx-chip', { 'bx-chip-active': state.manual_status === value }]
+            : ['filter-pill', { 'filter-pill-active': state.manual_status === value }]"
+          :aria-pressed="state.manual_status === value"
+          :disabled="busy"
+          @click="save({ manual_status: value })"
+        >{{ label }}</button>
       </div>
-      <label class="flex min-h-[44px] items-center gap-3 text-sm text-ink-1">
+      <label :class="variant === 'bx' ? 'flex min-h-[44px] items-center gap-3 text-sm' : 'flex min-h-[44px] items-center gap-3 text-sm text-ink-1'">
         <input type="checkbox" :checked="state.auto_enabled" :disabled="busy"
                @change="save({ auto_enabled: $event.target.checked })" />按常驻时段自动切换接单
       </label>
-      <p class="text-sm text-ink-2">{{ reasons[state.reason] }} 时段切换只影响新接单，在途订单继续履约。</p>
-      <details class="rounded-tile border border-line-1 p-3">
-        <summary class="cursor-pointer font-medium text-ink-1">常驻时段（UTC+8）</summary>
-        <p class="mt-3 text-xs text-ink-3">开始时间包含，结束时间不包含；结束早于开始表示跨午夜。最多14段，不能重叠。</p>
-        <div v-for="(row, index) in hours" :key="index" class="mt-3 flex flex-wrap items-center gap-2">
-          <select v-model="row.weekday" class="input min-h-[44px] !w-auto" :aria-label="`时段${index + 1}星期`" :disabled="busy">
-            <option v-for="(day, value) in weekdays" :key="value" :value="value">{{ day }}</option>
-          </select>
-          <input v-model="row.start" type="time" class="input min-h-[44px] !w-auto" :aria-label="`时段${index + 1}开始`" :disabled="busy" />
-          <span class="text-ink-3">至</span>
-          <input v-model="row.end" type="time" class="input min-h-[44px] !w-auto" :aria-label="`时段${index + 1}结束`" :disabled="busy" />
-          <button type="button" class="min-h-[44px] px-2 text-sm text-danger" :disabled="busy" @click="hours.splice(index, 1)">删除</button>
+      <p :class="variant === 'bx' ? 'text-sm bx-muted' : 'text-sm text-ink-2'">{{ reasons[state.reason] }} 时段切换只影响新接单，在途订单继续履约。</p>
+      <details :class="variant === 'bx' ? 'rounded-xl border bx-hairline p-3.5' : 'rounded-tile border border-line-1 p-3'">
+        <summary :class="variant === 'bx' ? 'cursor-pointer font-medium' : 'cursor-pointer font-medium text-ink-1'">常驻时段（UTC+8）</summary>
+        <p :class="variant === 'bx' ? 'mt-3 text-xs bx-faint' : 'mt-3 text-xs text-ink-3'">开始时间包含，结束时间不包含；结束早于开始表示跨午夜。最多14段，不能重叠。</p>
+        <div
+          v-for="(row, index) in hours"
+          :key="index"
+          :class="variant === 'bx'
+            ? 'mt-3 grid grid-cols-2 items-end gap-2 rounded-xl border bx-hairline p-3 sm:grid-cols-[1fr_1fr_1fr_auto]'
+            : 'mt-3 flex flex-wrap items-center gap-2'"
+        >
+          <div>
+            <span v-if="variant === 'bx'" class="bx-field-label">星期</span>
+            <select v-model="row.weekday" :class="variant === 'bx' ? 'bx-input min-h-[44px]' : 'input min-h-[44px] !w-auto'" :aria-label="`时段${index + 1}星期`" :disabled="busy">
+              <option v-for="(day, value) in weekdays" :key="value" :value="value">{{ day }}</option>
+            </select>
+          </div>
+          <div>
+            <span v-if="variant === 'bx'" class="bx-field-label">开始</span>
+            <input v-model="row.start" type="time" :class="variant === 'bx' ? 'bx-input min-h-[44px]' : 'input min-h-[44px] !w-auto'" :aria-label="`时段${index + 1}开始`" :disabled="busy" />
+          </div>
+          <div>
+            <span v-if="variant === 'bx'" class="bx-field-label">{{ row.end < row.start ? '次日结束' : '结束' }}</span>
+            <span v-else class="mr-2 text-ink-3">至</span>
+            <input v-model="row.end" type="time" :class="variant === 'bx' ? 'bx-input min-h-[44px]' : 'input min-h-[44px] !w-auto'" :aria-label="`时段${index + 1}结束`" :disabled="busy" />
+          </div>
+          <button
+            type="button"
+            :class="variant === 'bx' ? 'bx-btn bx-btn-ghost min-h-[44px]' : 'min-h-[44px] px-2 text-sm text-danger'"
+            :disabled="busy"
+            @click="hours.splice(index, 1)"
+          >删除</button>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
-          <button type="button" class="btn-secondary min-h-[44px]" :disabled="busy || hours.length >= 14" @click="hours.push({ weekday: 0, start: '09:00', end: '18:00' })">添加时段</button>
-          <button type="button" class="btn-primary min-h-[44px]" :disabled="busy" @click="saveHours">保存时段</button>
+          <button type="button" :class="variant === 'bx' ? 'bx-btn bx-btn-ghost bx-btn-sm min-h-[44px]' : 'btn-secondary min-h-[44px]'" :disabled="busy || hours.length >= 14" @click="hours.push({ weekday: 0, start: '09:00', end: '18:00' })">添加时段</button>
+          <button type="button" :class="variant === 'bx' ? 'bx-btn bx-btn-primary bx-btn-sm min-h-[44px]' : 'btn-primary min-h-[44px]'" :disabled="busy" @click="saveHours">保存时段</button>
         </div>
       </details>
     </template>
-    <p v-else-if="!error" class="text-sm text-ink-3">正在读取接单设置…</p>
+    <p v-else-if="!error" :class="variant === 'bx' ? 'text-sm bx-muted' : 'text-sm text-ink-3'">正在读取接单设置…</p>
     <p v-if="message" class="text-sm text-success" role="status">{{ message }}</p>
     <p v-if="error" class="text-sm text-danger" role="alert">{{ error }} <button type="button" class="underline" @click="load(true)">重试</button></p>
   </section>

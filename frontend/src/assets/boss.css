@@ -313,8 +313,71 @@
     100% { background-position: -60% 0; }
   }
 
+  /* ── 语音胶囊播放器 ───────────────────────────────────── */
+  .bx-voice-pill {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 12px 6px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--bx-line-strong);
+    background: var(--bx-surface-2);
+    transition: border-color 0.2s var(--bx-ease), background-color 0.2s var(--bx-ease);
+  }
+  .bx-voice-pill--playing {
+    border-color: var(--bx-accent);
+    background: var(--bx-accent-soft);
+  }
+  .bx-voice-play {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    border-radius: 999px;
+    background: var(--bx-cta);
+    color: var(--bx-cta-ink);
+    transition: transform 0.2s var(--bx-ease), background-color 0.2s, opacity 0.2s;
+  }
+  .bx-voice-pill--playing .bx-voice-play {
+    background: var(--bx-accent);
+    color: #fff;
+  }
+  .bx-voice-play:hover { opacity: 0.9; }
+  .bx-voice-play:active { transform: scale(0.95); }
+  .bx-voice-play:focus-visible { outline: 2px solid var(--bx-accent); outline-offset: 2px; }
+  .bx-voice-track {
+    position: relative;
+    flex: 1;
+    min-width: 48px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bx-line-strong);
+    cursor: pointer;
+  }
+  .bx-voice-track:focus-visible { outline: 2px solid var(--bx-accent); outline-offset: 4px; }
+  .bx-voice-track::before {
+    content: '';
+    position: absolute;
+    inset: -12px 0;
+  }
+  .bx-voice-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--bx-accent);
+    transition: width 0.1s linear;
+  }
+  .bx-voice-time {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--bx-ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .bx-reveal { opacity: 1; transform: none; transition: none; }
     .bx-status-AVAILABLE::before, .bx-skeleton { animation: none; }
-    .bx-btn { transition: none; }
+    .bx-btn, .bx-voice-play, .bx-voice-fill { transition: none; }
   }

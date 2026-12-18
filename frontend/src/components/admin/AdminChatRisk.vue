@@ -16,10 +16,12 @@ const settingsReady = ref(false)
 const settingsError = ref('')
 const reviewingId = ref(null)
 const reasons = reactive({})
+const rowErrors = reactive({})
 const histories = reactive({})
 const error = ref('')
 const feedback = ref('')
 const labels = { PENDING: '待审核', ALLOWED: '已放行', CONFIRMED: '已确认风险' }
+const statusBadges = { PENDING: 'badge-pending', ALLOWED: 'badge-approved', CONFIRMED: 'badge-rejected' }
 let active = true
 let sequence = 0
 onBeforeUnmount(() => { active = false; sequence += 1 })
@@ -61,7 +63,8 @@ async function saveSettings() {
 }
 async function review(item, decision) {
   const reason = reasons[item.id]?.trim()
-  if (!reason) { error.value = '请填写处理原因'; return }
+  delete rowErrors[item.id]
+  if (!reason) { error.value = rowErrors[item.id] = '请填写处理原因'; return }
   if (reviewingId.value) return
   reviewingId.value = item.id; error.value = ''; feedback.value = ''
   try {
@@ -74,7 +77,10 @@ async function review(item, decision) {
     if (active) {
       const failureMessage = e.message || '处理失败'
       if (e.status === 409) await loadEvents()
-      if (active) error.value = error.value ? `${failureMessage}；${error.value}` : failureMessage
+      if (active) {
+        error.value = error.value ? `${failureMessage}；${error.value}` : failureMessage
+        rowErrors[item.id] = failureMessage
+      }
     }
   }
   finally { reviewingId.value = null }
@@ -121,14 +127,27 @@ onMounted(() => { loadEvents(1); loadSettings() })
     <p v-if="loading" role="status" class="text-sm text-ink-2">正在读取风险记录…</p>
     <p v-else-if="!items.length" class="surface-card p-6 text-sm text-ink-2">当前没有风险记录</p>
     <article v-for="item in items" :key="item.id" class="surface-card space-y-3 p-4 sm:p-6">
-      <div class="flex flex-wrap justify-between gap-2 text-sm"><strong>#{{ item.id }} · {{ labels[item.status] }}</strong><span class="text-ink-2">{{ formatDateTime(item.created_at) }}</span></div>
+      <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <div class="flex flex-wrap items-center gap-2">
+          <strong>#{{ item.id }}</strong>
+          <span :class="statusBadges[item.status] || 'badge-cancelled'">{{ labels[item.status] }}</span>
+        </div>
+        <span class="text-ink-2">{{ formatDateTime(item.created_at) }}</span>
+      </div>
       <div class="flex flex-wrap gap-3 text-xs text-ink-2"><span>发送人 #{{ item.sender_id || '已删除' }}</span><router-link v-if="item.order_id" :to="{ name: 'order-detail', params: { id: item.order_id } }" class="underline">订单 #{{ item.order_id }}</router-link><span>会话 #{{ item.conversation_id || '已删除' }} · 消息 #{{ item.message_id || '已删除' }}</span></div>
       <p class="whitespace-pre-wrap break-words rounded-lg bg-current/5 p-3 text-sm">{{ item.content_snapshot }}</p>
       <p class="break-words text-xs text-warning">{{ item.matched_rules.join('；') }}</p>
-      <label :for="`risk-reason-${item.id}`" class="block text-sm">处理原因</label><input :id="`risk-reason-${item.id}`" v-model="reasons[item.id]" class="input" maxlength="500" placeholder="例如：正常履约信息，已核实" />
+      <label :for="`risk-reason-${item.id}`" class="block text-sm">处理原因</label><input :id="`risk-reason-${item.id}`" v-model="reasons[item.id]" class="input min-h-[44px]" maxlength="500" placeholder="例如：正常履约信息，已核实" />
+      <p v-if="rowErrors[item.id]" class="text-xs text-danger" role="alert">{{ rowErrors[item.id] }}</p>
       <div class="flex flex-wrap gap-2"><button type="button" class="btn-primary" :disabled="Boolean(reviewingId)" @click="review(item, 'ALLOWED')">放行误报</button><button type="button" class="btn-secondary" :disabled="Boolean(reviewingId)" @click="review(item, 'CONFIRMED')">确认风险</button><button type="button" class="btn-ghost" @click="showHistory(item)">处理历史</button></div>
       <div v-if="histories[item.id]" class="space-y-2 border-t border-current/10 pt-3 text-xs"><p v-if="!histories[item.id].length">尚无处理记录</p><p v-for="decision in histories[item.id]" :key="decision.id">{{ formatDateTime(decision.created_at) }} · 操作人 #{{ decision.reviewer_id || '已删除' }} · {{ labels[decision.status] }}：{{ decision.reason }}</p></div>
     </article>
     <div class="flex items-center justify-end gap-3"><button class="btn-ghost" type="button" :disabled="loading || page <= 1" @click="loadEvents(page - 1)">上一页</button><span class="text-sm">{{ page }} / {{ Math.max(1, pages) }}</span><button class="btn-ghost" type="button" :disabled="loading || page >= pages" @click="loadEvents(page + 1)">下一页</button></div>
+    <div v-if="error || feedback" class="fixed bottom-20 right-4 z-40 max-w-sm rounded-2xl border border-line-2 bg-elevated px-4 py-3 shadow-pop md:bottom-6" :role="error ? 'alert' : 'status'">
+      <div class="flex items-start gap-3 text-sm">
+        <p class="flex-1" :class="error ? 'text-danger' : 'text-success'">{{ error || feedback }}</p>
+        <button type="button" class="shrink-0 text-xs text-ink-2 underline" @click="error = ''; feedback = ''">关闭</button>
+      </div>
+    </div>
   </section>
 </template>

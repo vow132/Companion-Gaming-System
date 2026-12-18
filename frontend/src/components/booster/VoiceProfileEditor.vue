@@ -1,9 +1,11 @@
 <script setup>
 import { onMounted, reactive, ref, watch } from 'vue'
+import TagInput from '@/components/common/TagInput.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorText } from '@/api/boss'
 import api from '@/utils/api'
 
+const props = defineProps({ showSchedule: { type: Boolean, default: true } })
 const auth = useAuthStore()
 const form = reactive({ heroes: '', rank_tags: '', regular_hours: [] })
 const saving = ref(false)
@@ -67,23 +69,28 @@ async function save() {
     error.value = '英雄和段位各最多20项，每项不超过40字'
     return
   }
-  if (form.regular_hours.length > 14 || form.regular_hours.some(slot => !Number.isInteger(Number(slot.weekday)) || Number(slot.weekday) < 0 || Number(slot.weekday) > 6)) {
-    error.value = '请填写有效星期，常驻时段最多14段'
-    return
-  }
-  if (form.regular_hours.some(slot => !TIME_PATTERN.test(slot.start) || !TIME_PATTERN.test(slot.end) || slot.start === slot.end)) {
-    error.value = '请填写有效起止时刻，开始和结束不能相同'
-    return
-  }
-  if (hoursOverlap(form.regular_hours)) {
-    error.value = '常驻时段不能重叠，包括跨午夜的部分'
-    return
+  if (props.showSchedule) {
+    if (form.regular_hours.length > 14 || form.regular_hours.some(slot => !Number.isInteger(Number(slot.weekday)) || Number(slot.weekday) < 0 || Number(slot.weekday) > 6)) {
+      error.value = '请填写有效星期，常驻时段最多14段'
+      return
+    }
+    if (form.regular_hours.some(slot => !TIME_PATTERN.test(slot.start) || !TIME_PATTERN.test(slot.end) || slot.start === slot.end)) {
+      error.value = '请填写有效起止时刻，开始和结束不能相同'
+      return
+    }
+    if (hoursOverlap(form.regular_hours)) {
+      error.value = '常驻时段不能重叠，包括跨午夜的部分'
+      return
+    }
   }
   saving.value = true
   try {
-    await api.patch('/boosters/me/profile', { heroes, rank_tags, regular_hours: form.regular_hours.map(slot => ({ weekday: Number(slot.weekday), start: slot.start, end: slot.end })) })
+    const payload = props.showSchedule
+      ? { heroes, rank_tags, regular_hours: form.regular_hours.map(slot => ({ weekday: Number(slot.weekday), start: slot.start, end: slot.end })) }
+      : { heroes, rank_tags }
+    await api.patch('/boosters/me/profile', payload)
     await auth.fetchCurrentUser()
-    message.value = '擅长项目和常驻时段已保存'
+    message.value = props.showSchedule ? '擅长项目和常驻时段已保存' : '擅长项目已保存'
   } catch (e) { error.value = errorText(e, '资料保存失败') }
   finally { saving.value = false }
 }
@@ -176,16 +183,26 @@ function sameSession(session) {
       </div>
       <p v-if="auth.user?.voice_url" class="text-sm bx-muted">已通过语音 · 当前主页展示</p>
       <audio v-if="auth.user?.voice_url" :key="auth.user.voice_url" :src="auth.user.voice_url" controls preload="metadata" class="w-full" aria-label="我的语音介绍" @error="audioError = '语音暂时无法播放，请刷新播放地址'" />
-      <div class="flex flex-wrap items-end gap-3"><label class="min-w-0 flex-1 basis-full sm:basis-0"><span class="bx-field-label">上传语音（MP3 / WAV，5MB以内，最多60秒）</span><input type="file" accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" class="bx-input" :disabled="audioBusy" @change="uploadVoice" /></label><button v-if="auth.user?.voice_url || voiceSubmission?.status === 'PENDING'" type="button" class="bx-btn bx-btn-ghost" :disabled="audioBusy" @click="removeVoice">移除语音</button><button type="button" class="bx-btn bx-btn-ghost" :disabled="audioBusy" @click="loadVoiceState">刷新审核状态</button></div>
+      <div class="space-y-2">
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="bx-btn bx-btn-ghost cursor-pointer min-h-[44px]" :class="{ 'pointer-events-none opacity-45': audioBusy }">
+            <span>{{ audioBusy ? '上传中…' : (auth.user?.voice_url || voiceSubmission?.status === 'PENDING' ? '更换语音文件' : '选择音频文件') }}</span>
+            <input type="file" accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" class="sr-only" :disabled="audioBusy" @change="uploadVoice" />
+          </label>
+          <button v-if="auth.user?.voice_url || voiceSubmission?.status === 'PENDING'" type="button" class="bx-btn bx-btn-ghost" :disabled="audioBusy" @click="removeVoice">移除语音</button>
+          <button type="button" class="bx-btn bx-btn-ghost" :disabled="audioBusy" @click="loadVoiceState">刷新审核状态</button>
+        </div>
+        <p class="text-xs bx-faint">支持 MP3 / WAV，5MB 以内，最长 60 秒；上传后需运营审核通过才会公开展示。</p>
+      </div>
       <p v-if="audioBusy" class="text-sm bx-muted" role="status">正在更新语音…</p>
       <p v-if="audioError" class="text-sm text-danger" role="alert">{{ audioError }} <button type="button" class="underline" :disabled="audioBusy" @click="loadVoiceState">刷新播放地址</button></p>
       <p v-if="audioMessage && !audioError" class="text-sm text-success" role="status">{{ audioMessage }}</p>
     </div>
     <form class="space-y-4 border-t bx-hairline pt-5" @submit.prevent="save">
-      <h2 class="font-semibold">擅长项目与常驻时段</h2>
-      <label class="block"><span class="bx-field-label">擅长英雄（逗号分隔）</span><input v-model="form.heroes" class="bx-input" maxlength="1620" placeholder="例如：李白，露娜" /></label>
-      <label class="block"><span class="bx-field-label">擅长段位（逗号分隔）</span><input v-model="form.rank_tags" class="bx-input" maxlength="1620" placeholder="例如：钻石，王者" /></label>
-      <div class="space-y-3">
+      <h2 class="font-semibold">{{ showSchedule ? '擅长项目与常驻时段' : '擅长项目' }}</h2>
+      <TagInput v-model="form.heroes" label="擅长英雄" placeholder="例如：李白，按回车或逗号添加" :disabled="saving" />
+      <TagInput v-model="form.rank_tags" label="擅长段位" placeholder="例如：王者，按回车或逗号添加" :disabled="saving" />
+      <div v-if="showSchedule" class="space-y-3">
         <div class="flex items-center justify-between gap-3"><h3 class="text-sm font-medium">常驻时段（UTC+8）</h3><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" :disabled="form.regular_hours.length >= 14" @click="addSlot">添加时段</button></div>
         <p class="text-xs bx-faint">结束时间早于开始时间表示跨午夜；最多14段。</p>
         <div v-for="(slot,index) in form.regular_hours" :key="index" class="grid grid-cols-2 items-end gap-2 rounded-xl border bx-hairline p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
@@ -196,7 +213,7 @@ function sameSession(session) {
         </div>
       </div>
       <p v-if="error" class="text-sm text-danger" role="alert">{{ error }}</p><p v-if="message" class="text-sm text-success" role="status">{{ message }}</p>
-      <button type="submit" class="bx-btn bx-btn-primary" :disabled="saving">{{ saving ? '保存中…' : '保存擅长项目与时段' }}</button>
+      <button type="submit" class="bx-btn bx-btn-primary" :disabled="saving">{{ saving ? '保存中…' : (showSchedule ? '保存擅长项目与时段' : '保存擅长项目') }}</button>
     </form>
   </section>
 </template>

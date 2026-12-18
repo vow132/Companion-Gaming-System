@@ -1,6 +1,6 @@
 <script setup>
 /** 达人列表：搜索昵称 / ID，按服务和结构化资料筛选。 */
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import BossShell from '@/components/boss/BossShell.vue'
@@ -44,6 +44,10 @@ const hero = ref(queryText(route.query.hero))
 const rankTag = ref(queryText(route.query.rank_tag))
 const hasVoice = ref(booleanQuery(route.query.has_voice))
 const availableNow = ref(booleanQuery(route.query.available_now))
+const advancedOpen = ref(Boolean(hero.value || rankTag.value || hasVoice.value === 'false' || availableNow.value === 'false'))
+const activeAdvancedCount = computed(() => [hero.value.trim(), rankTag.value.trim(), hasVoice.value, availableNow.value].filter(Boolean).length)
+function toggleVoiceChip() { hasVoice.value = hasVoice.value === 'true' ? '' : 'true'; search() }
+function toggleAvailableNowChip() { availableNow.value = availableNow.value === 'true' ? '' : 'true'; search() }
 
 const listError = ref('')
 const categoryError = ref(false)
@@ -142,6 +146,9 @@ watch(() => route.query, (query) => {
   rankTag.value = queryText(query.rank_tag)
   hasVoice.value = booleanQuery(query.has_voice)
   availableNow.value = booleanQuery(query.available_now)
+  if (hero.value || rankTag.value || hasVoice.value === 'false' || availableNow.value === 'false') {
+    advancedOpen.value = true
+  }
   load(true)
   loadProductTitle()
 })
@@ -176,19 +183,12 @@ onUnmounted(() => { disposed = true; request += 1; categoryRequest += 1; product
       <button v-if="productId" type="button" class="bx-chip bx-chip-active mt-3" @click="clearProduct" :aria-label="`清除商品筛选 ${productTitle || productId}`">服务：{{ productTitle || `#${productId}` }} <span aria-hidden="true">×</span></button>
 
       <div class="mt-4 space-y-2.5">
-        <form class="grid gap-3 rounded-xl border bx-hairline p-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="达人资料筛选" @submit.prevent="search">
-          <label><span class="bx-field-label">擅长英雄</span><input v-model="hero" class="bx-input w-full" type="text" maxlength="40" placeholder="输入完整英雄名" /></label>
-          <label><span class="bx-field-label">段位标签</span><input v-model="rankTag" class="bx-input w-full" type="text" maxlength="40" placeholder="输入完整段位标签" /></label>
-          <label><span class="bx-field-label">语音介绍</span><select v-model="hasVoice" class="bx-input w-full" @change="search"><option value="">全部</option><option value="true">有语音介绍</option><option value="false">无语音介绍</option></select></label>
-          <label><span class="bx-field-label">常驻时段（UTC+8）</span><select v-model="availableNow" class="bx-input w-full" @change="search"><option value="">全部时段</option><option value="true">当前在常驻时段</option><option value="false">当前不在常驻时段</option></select></label>
-          <div class="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4"><button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">应用筛选</button><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" @click="clearFilters">清空全部筛选</button></div>
-        </form>
         <div class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
           <button
             v-for="item in STATUSES"
             :key="item.value"
             type="button"
-            class="bx-chip"
+            class="bx-chip shrink-0"
             :class="{ 'bx-chip-active': status === item.value }"
             :aria-pressed="status === item.value"
             @click="status = item.value; search()"
@@ -198,12 +198,44 @@ onUnmounted(() => { disposed = true; request += 1; categoryRequest += 1; product
             v-for="item in LEVELS"
             :key="item.value"
             type="button"
-            class="bx-chip"
+            class="bx-chip shrink-0"
             :class="{ 'bx-chip-active': level === item.value }"
             :aria-pressed="level === item.value"
             @click="level = item.value; search()"
           >{{ item.label }}</button>
+          <span class="mx-1 w-px shrink-0 self-stretch" style="background: var(--bx-line)" aria-hidden="true" />
+          <button
+            type="button"
+            class="bx-chip shrink-0"
+            :class="{ 'bx-chip-active': hasVoice === 'true' }"
+            :aria-pressed="hasVoice === 'true'"
+            @click="toggleVoiceChip"
+          >有语音</button>
+          <button
+            type="button"
+            class="bx-chip shrink-0"
+            :class="{ 'bx-chip-active': availableNow === 'true' }"
+            :aria-pressed="availableNow === 'true'"
+            @click="toggleAvailableNowChip"
+          >常驻中</button>
+          <button
+            type="button"
+            class="bx-chip shrink-0"
+            :class="{ 'bx-chip-active': advancedOpen || activeAdvancedCount > 0 }"
+            :aria-expanded="advancedOpen"
+            @click="advancedOpen = !advancedOpen"
+          >
+            <span>更多筛选</span>
+            <span v-if="activeAdvancedCount > 0" class="bx-num rounded-full bg-[var(--bx-accent)] px-1.5 py-0.5 text-[10px] leading-none text-white">{{ activeAdvancedCount }}</span>
+          </button>
         </div>
+        <form v-if="advancedOpen" class="grid gap-3 rounded-xl border bx-hairline p-3 sm:grid-cols-2 lg:grid-cols-4" style="background: var(--bx-surface)" aria-label="达人资料筛选" @submit.prevent="search">
+          <label><span class="bx-field-label">擅长英雄</span><input v-model="hero" class="bx-input w-full" type="text" maxlength="40" placeholder="输入完整英雄名" /></label>
+          <label><span class="bx-field-label">段位标签</span><input v-model="rankTag" class="bx-input w-full" type="text" maxlength="40" placeholder="输入完整段位标签" /></label>
+          <label><span class="bx-field-label">语音介绍</span><select v-model="hasVoice" class="bx-input w-full" @change="search"><option value="">全部</option><option value="true">有语音介绍</option><option value="false">无语音介绍</option></select></label>
+          <label><span class="bx-field-label">常驻时段（UTC+8）</span><select v-model="availableNow" class="bx-input w-full" @change="search"><option value="">全部时段</option><option value="true">当前在常驻时段</option><option value="false">当前不在常驻时段</option></select></label>
+          <div class="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-4"><button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">应用筛选</button><button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" @click="clearFilters">清空全部筛选</button></div>
+        </form>
         <div v-if="categories.length" class="bx-scroll-x -mx-4 px-4 md:mx-0 md:px-0">
           <button type="button" class="bx-chip" :class="{ 'bx-chip-active': categoryId === null }" :aria-pressed="categoryId === null" @click="selectCategory(null)">全部分类</button>
           <button

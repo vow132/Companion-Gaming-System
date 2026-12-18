@@ -375,4 +375,24 @@ describe('booster card voice preview', () => {
     await nextTick()
     expect(descendants(root).some(value => value.type === 'audio')).toBe(false)
   })
+  it('truncates card hero/rank tags beyond five and renders the overflow counter', () => {
+    const component = templateComponent(BoosterCard, '../../components/boss/BoosterCard.vue')
+    const props = reactive({
+      booster: {
+        ...booster(),
+        booster_level: 'ACE',
+        work_status: 'AVAILABLE',
+        heroes: ['李白', '露娜', '镜', '澜'],
+        rank_tags: ['王者', '荣耀', '巅峰赛'],
+        services: [],
+        completed_orders: 12,
+      },
+    })
+    const { root } = mountTemplate(component, props)
+    const renderedText = textOf(root)
+    expect(renderedText).toContain('李白')
+    expect(renderedText).toContain('王者')
+    expect(renderedText).toContain('+2')
+    expect(renderedText).not.toContain('巅峰赛')
+  })
 })

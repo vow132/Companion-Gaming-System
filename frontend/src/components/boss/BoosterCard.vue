@@ -8,21 +8,94 @@ const props = defineProps({
   booster: { type: Object, required: true },
 })
 
+const MAX_VISIBLE_TAGS = 5
+
 const profile = computed(() => ({ name: 'boss-booster', params: { id: props.booster.id } }))
 const initial = computed(() => Array.from(props.booster.username?.trim() || '')[0] || '·')
 const isAce = computed(() => props.booster.booster_level === 'ACE')
+const allTags = computed(() => [
+  ...(props.booster.heroes || []).map(label => ({ label, kind: 'hero' })),
+  ...(props.booster.rank_tags || []).map(label => ({ label, kind: 'rank' })),
+])
+const visibleTags = computed(() => allTags.value.slice(0, MAX_VISIBLE_TAGS))
+const overflowTags = computed(() => Math.max(0, allTags.value.length - MAX_VISIBLE_TAGS))
 const imageFailed = ref(false)
 const voiceElement = ref(null)
 const voiceFailed = ref(false)
+const voicePlaying = ref(false)
+const voiceCurrent = ref(0)
+const voiceDuration = ref(0)
+
+const totalSeconds = computed(() => voiceDuration.value || Number(props.booster.voice_duration_seconds || 0))
+const progressPercent = computed(() => {
+  if (!totalSeconds.value) return 0
+  return Math.min(100, Math.max(0, (voiceCurrent.value / totalSeconds.value) * 100))
+})
+function formatVoiceTime(seconds) {
+  const sec = Math.max(0, Math.round(Number(seconds || 0)))
+  const min = Math.floor(sec / 60)
+  const rem = sec % 60
+  return `${min}:${String(rem).padStart(2, '0')}`
+}
+
 watch(() => props.booster.avatar_url, () => { imageFailed.value = false })
-watch(() => props.booster.voice_url, () => { voiceFailed.value = false })
+watch(() => props.booster.voice_url, () => {
+  voiceFailed.value = false
+  voicePlaying.value = false
+  voiceCurrent.value = 0
+  voiceDuration.value = 0
+})
 function playVoice(event) {
+  voicePlaying.value = true
   const audio = event.currentTarget
   for (const other of audio.ownerDocument.querySelectorAll('audio[data-booster-voice]')) {
     if (other !== audio && !other.paused) other.pause()
   }
 }
-function retryVoice() { voiceFailed.value = false; voiceElement.value?.load() }
+function onVoicePause() { voicePlaying.value = false }
+function onVoiceEnded() { voicePlaying.value = false; voiceCurrent.value = 0 }
+function onVoiceMeta(event) {
+  const d = event.currentTarget?.duration
+  if (Number.isFinite(d) && d > 0) voiceDuration.value = d
+}
+function onVoiceTime(event) {
+  const audio = event.currentTarget
+  if (!audio) return
+  voiceCurrent.value = Number(audio.currentTime || 0)
+  if (Number.isFinite(audio.duration) && audio.duration > 0) voiceDuration.value = audio.duration
+}
+async function toggleVoice() {
+  const audio = voiceElement.value
+  if (!audio || voiceFailed.value) return
+  if (audio.paused) {
+    try { await audio.play() }
+    catch { voicePlaying.value = false; voiceFailed.value = true }
+  } else {
+    audio.pause()
+  }
+}
+function seekVoice(event) {
+  const audio = voiceElement.value
+  const duration = totalSeconds.value
+  if (!audio || !duration || voiceFailed.value) return
+  const rect = event.currentTarget.getBoundingClientRect()
+  if (!rect.width) return
+  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+  audio.currentTime = ratio * duration
+  voiceCurrent.value = audio.currentTime
+}
+function nudgeVoice(deltaSeconds) {
+  const audio = voiceElement.value
+  const duration = totalSeconds.value
+  if (!audio || !duration || voiceFailed.value) return
+  audio.currentTime = Math.min(duration, Math.max(0, Number(audio.currentTime || 0) + deltaSeconds))
+  voiceCurrent.value = audio.currentTime
+}
+function retryVoice() {
+  voiceFailed.value = false
+  voicePlaying.value = false
+  voiceElement.value?.load()
+}
 onBeforeUnmount(() => { voiceElement.value?.pause() })
 </script>
 
@@ -64,13 +137,62 @@ onBeforeUnmount(() => { voiceElement.value?.pause() })
           <span>完成 {{ booster.completed_orders }} 单</span>
         </div>
         <p v-if="booster.bio" class="mt-2 line-clamp-2 text-[13px] leading-5 bx-muted">{{ booster.bio }}</p>
-        <div v-if="booster.heroes?.length || booster.rank_tags?.length" class="mt-2 flex flex-wrap gap-1 text-xs bx-muted"><span v-for="(label, index) in [...(booster.heroes || []), ...(booster.rank_tags || [])]" :key="index" class="max-w-full break-words rounded border bx-hairline px-1.5 py-0.5">{{ label }}</span></div>
+        <div v-if="allTags.length" class="mt-2 flex flex-wrap gap-1 text-xs bx-muted">
+          <span
+            v-for="(item, index) in visibleTags"
+            :key="index"
+            class="max-w-full break-words rounded border bx-hairline px-1.5 py-0.5"
+            :style="item.kind === 'rank' ? 'background: var(--bx-surface-2)' : undefined"
+          >{{ item.label }}</span>
+          <span v-if="overflowTags > 0" class="rounded border bx-hairline px-1.5 py-0.5 bx-faint bx-num">+{{ overflowTags }}</span>
+        </div>
       </div>
     </router-link>
 
     <div v-if="booster.voice_url" class="booster-card__voice">
       <p class="mb-2 text-xs bx-muted">语音介绍 <span v-if="booster.voice_duration_seconds">· {{ Math.ceil(booster.voice_duration_seconds) }}秒</span></p>
-      <audio :key="booster.voice_url" ref="voiceElement" :src="booster.voice_url" controls preload="none" data-booster-voice class="w-full min-w-0" :aria-label="`试听 ${booster.username} 的语音介绍`" @play="playVoice" @error="voiceFailed = true" />
+      <div class="bx-voice-pill" :class="{ 'bx-voice-pill--playing': voicePlaying }">
+        <button
+          type="button"
+          class="bx-voice-play"
+          :disabled="voiceFailed"
+          :aria-label="voicePlaying ? `暂停 ${booster.username} 的语音介绍` : `播放 ${booster.username} 的语音介绍`"
+          @click="toggleVoice"
+        >
+          <svg v-if="voicePlaying" viewBox="0 0 16 16" class="h-3.5 w-3.5 fill-current" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="1" /><rect x="9.5" y="3" width="3" height="10" rx="1" /></svg>
+          <svg v-else viewBox="0 0 16 16" class="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true"><path d="M4 3.2a.7.7 0 0 1 1.06-.6l8.1 4.8a.7.7 0 0 1 0 1.2l-8.1 4.8A.7.7 0 0 1 4 12.8V3.2Z" /></svg>
+        </button>
+        <div
+          class="bx-voice-track"
+          role="slider"
+          tabindex="0"
+          aria-label="播放进度"
+          aria-valuemin="0"
+          :aria-valuemax="Math.ceil(totalSeconds)"
+          :aria-valuenow="Math.round(voiceCurrent)"
+          @click="seekVoice"
+          @keydown.left.prevent="nudgeVoice(-5)"
+          @keydown.right.prevent="nudgeVoice(5)"
+        >
+          <div class="bx-voice-fill" :style="{ width: `${progressPercent}%` }" />
+        </div>
+        <span class="bx-voice-time">{{ voicePlaying || voiceCurrent > 0 ? formatVoiceTime(voiceCurrent) : formatVoiceTime(totalSeconds) }}</span>
+      </div>
+      <audio
+        :key="booster.voice_url"
+        ref="voiceElement"
+        :src="booster.voice_url"
+        preload="none"
+        data-booster-voice
+        class="sr-only"
+        :aria-label="`试听 ${booster.username} 的语音介绍`"
+        @play="playVoice"
+        @pause="onVoicePause"
+        @ended="onVoiceEnded"
+        @loadedmetadata="onVoiceMeta"
+        @timeupdate="onVoiceTime"
+        @error="voiceFailed = true; voicePlaying = false"
+      />
       <p v-if="voiceFailed" role="status" class="mt-2 text-xs bx-muted">语音暂时无法播放 <button type="button" class="underline" @click="retryVoice">重试</button></p>
     </div>
 

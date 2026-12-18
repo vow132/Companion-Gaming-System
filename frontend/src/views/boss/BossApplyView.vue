@@ -9,6 +9,7 @@ import { bossApi, errorText } from '@/api/boss'
 import { useAuthStore } from '@/stores/auth'
 import api from '@/utils/api'
 import SignedImage from '@/components/SignedImage.vue'
+import TagInput from '@/components/common/TagInput.vue'
 import { formatDateTime } from '@/utils/display'
 
 const route = useRoute()
@@ -156,8 +157,8 @@ onBeforeUnmount(() => { disposed = true; if (preview.value) URL.revokeObjectURL(
         <div v-if="status === 'REJECTED'" class="rounded-xl px-4 py-3 text-sm" style="background: var(--bx-accent-soft); color: var(--bx-accent)">
           上次申请未通过{{ application?.review_note ? `：${application.review_note}` : '' }}，可修改后重新提交。
         </div>
-        <label class="block"><span class="bx-field-label">擅长英雄（逗号分隔）</span><input v-model="form.heroes" class="bx-input" maxlength="1620" placeholder="例如：李白，露娜" required /></label>
-        <label class="block"><span class="bx-field-label">段位标签（可选，逗号分隔）</span><input v-model="form.rank_tags" class="bx-input" maxlength="1620" placeholder="例如：钻石，王者" /></label>
+        <TagInput v-model="form.heroes" label="擅长英雄" placeholder="例如：李白，按回车或逗号添加" :required="true" />
+        <TagInput v-model="form.rank_tags" label="段位标签（可选）" placeholder="例如：王者，按回车或逗号添加" />
         <label class="block">
           <span class="bx-field-label">擅长的游戏</span>
           <input v-model="form.game_name" class="bx-input" maxlength="100" placeholder="例如：三角洲行动" required />
@@ -172,7 +173,16 @@ onBeforeUnmount(() => { disposed = true; if (preview.value) URL.revokeObjectURL(
             <input v-model="form.target_rank" class="bx-input" maxlength="50" required />
           </label>
         </div>
-        <label class="block"><span class="bx-field-label">试音（MP3 / WAV，5MB以内，最多60秒）</span><input type="file" class="bx-input" accept="audio/mpeg,audio/wav,.mp3,.wav" @change="onTrial" required /></label>
+        <div>
+          <span class="bx-field-label">试音（MP3 / WAV，5MB以内，最多60秒）</span>
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="bx-btn bx-btn-ghost cursor-pointer min-h-[44px]">
+              <span>{{ form.trial ? '更换试音文件' : '选择试音文件' }}</span>
+              <input type="file" class="sr-only" accept="audio/mpeg,audio/wav,.mp3,.wav" @change="onTrial" />
+            </label>
+            <span class="text-sm bx-muted">{{ form.trial?.name || '尚未选择音频' }}</span>
+          </div>
+        </div>
         <audio v-if="trialPreview" :src="trialPreview" controls preload="metadata" class="w-full" aria-label="申请试音预览" />
         <p class="text-sm bx-muted">请介绍擅长英雄、打法和沟通方式；证明与试音会随本次申请保存，仅供本人及运营审核者查看。</p>
         <label class="block">
