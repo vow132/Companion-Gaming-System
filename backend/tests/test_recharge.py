@@ -533,3 +533,40 @@ async def test_recharge_does_not_touch_other_wallet_fields(
     assert Decimal(str(wallet.frozen_balance)) == Decimal("0.00")
     assert Decimal(str(wallet.total_income)) == Decimal("0.00")
     assert Decimal(str(wallet.total_withdrawn)) == Decimal("0.00")
+
+
+async def test_recharge_recent_pending_cap_and_old_orders_ignored(
+    client: AsyncClient,
+    admin_user: dict,
+    registered_user: dict,
+    db_session,
+    monkeypatch,
+):
+    from datetime import datetime, timedelta, timezone
+    from app.services import recharge_service
+
+    await _configure(client, admin_user)
+    monkeypatch.setattr(recharge_service, "MAX_RECENT_PENDING_RECHARGES", 2)
+
+    # 超过 24 小时的历史未支付单不计入当前防刷窗口
+    stale = RechargeOrder(
+        trade_no="RC_STALE_OLD_001",
+        user_id=registered_user["user"]["id"],
+        amount=Decimal("10.00"),
+        payment_method="alipay",
+        status=RechargeStatus.PENDING,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=25),
+    )
+    db_session.add(stale)
+    await db_session.commit()
+
+    await _create_order(client, registered_user, amount=10)
+    await _create_order(client, registered_user, amount=10)
+
+    blocked = await client.post(
+        "/wallet/recharge",
+        json={"amount": 10, "payment_method": "alipay"},
+        headers=auth_header(registered_user),
+    )
+    assert blocked.status_code == 400
+    assert "未支付充值订单过多" in blocked.json()["detail"]

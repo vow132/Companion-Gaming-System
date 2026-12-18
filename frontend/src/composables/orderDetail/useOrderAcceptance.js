@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import api from '@/utils/api'
+import { promptWithCheckDialog } from '@/utils/dialog'
 import { getAcceptWaitMeta, serverNow } from '@/utils/display'
 import { measureOrderFlowStage } from '@/utils/orderFlowTiming'
 
@@ -135,13 +136,30 @@ export function useOrderAcceptance(context) {
   const rejectingDesignation = ref(false)
 
   async function rejectDesignation() {
-    const reason = window.prompt('填写拒绝指定订单的原因')
-    if (!reason?.trim()) return
-    const block_publisher = window.confirm('是否同时屏蔽此老板的新指定单？')
+    const result = await promptWithCheckDialog({
+      title: '拒绝指定订单',
+      message: '请填写拒绝指定订单的原因，提交后订单将退回给老板。',
+      placeholder: '例如：时间冲突 / 暂不接该段位',
+      checkboxLabel: '同时屏蔽此老板的新指定单',
+      checkboxDefault: false,
+      confirmText: '确认拒单',
+      tone: 'danger',
+      required: true,
+      maxLength: 200,
+    })
+    if (!result) return
     rejectingDesignation.value = true
-    try { await api.post(`/orders/${context.order.value.id}/reject-designation`, { reason: reason.trim(), block_publisher }); await context.loadDetail(context.order.value.id) }
-    catch (e) { context.errorMessage.value = e.message || '拒单失败' }
-    finally { rejectingDesignation.value = false }
+    try {
+      await api.post(`/orders/${context.order.value.id}/reject-designation`, {
+        reason: result.value,
+        block_publisher: result.checked,
+      })
+      await context.loadDetail(context.order.value.id)
+    } catch (e) {
+      context.errorMessage.value = e.message || '拒单失败'
+    } finally {
+      rejectingDesignation.value = false
+    }
   }
 
   // ── 指定接单 ──

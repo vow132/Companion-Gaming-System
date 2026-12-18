@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, status
 
 from app.api.deps import CurrentUser, DatabaseSession
+from app.api.rate_limit import enforce_user_limit
 from app.schemas.order_template import OrderTemplateCreate, OrderTemplateResponse, OrderTemplateUpdate
 from app.services import order_template_service
 
@@ -14,6 +15,7 @@ async def list_order_templates(current_user: CurrentUser, db: DatabaseSession):
 
 @router.post("", response_model=OrderTemplateResponse, status_code=status.HTTP_201_CREATED)
 async def create_order_template(data: OrderTemplateCreate, current_user: CurrentUser, db: DatabaseSession):
+    await enforce_user_limit(current_user.id, "order_template_create", 20, 60, code="order_template_rate_limited")
     try:
         return await order_template_service.create_template(db, current_user.id, data)
     except ValueError as exc:

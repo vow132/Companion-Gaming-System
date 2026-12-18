@@ -163,7 +163,7 @@ describe('黑名单页 / Profile 入口 / 路由', () => {
   it('adds a user with optional reason and removes with confirmation', () => {
     expect(blacklistViewSource).toMatch(/blacklistStore\.add\(target\.id, addReason\.value\)/)
     expect(blacklistViewSource).toMatch(/blacklistStore\.remove\(item\.blocked_user_id\)/)
-    expect(blacklistViewSource).toMatch(/window\.confirm\(`确定解除对/)
+    expect(blacklistViewSource).toMatch(/confirmDialog\(\{[\s\S]{0,120}确定解除对/)
     expect(blacklistViewSource).toMatch(/备注（选填，仅你自己可见）/)
   })
 

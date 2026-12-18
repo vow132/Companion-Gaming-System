@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import api from '@/utils/api'
 import SignedImage from '@/components/SignedImage.vue'
 import TagInput from '@/components/common/TagInput.vue'
+import VoicePillPlayer from '@/components/booster/VoicePillPlayer.vue'
 import { formatDateTime } from '@/utils/display'
 
 const route = useRoute()
@@ -183,7 +184,13 @@ onBeforeUnmount(() => { disposed = true; if (preview.value) URL.revokeObjectURL(
             <span class="text-sm bx-muted">{{ form.trial?.name || '尚未选择音频' }}</span>
           </div>
         </div>
-        <audio v-if="trialPreview" :src="trialPreview" controls preload="metadata" class="w-full" aria-label="申请试音预览" />
+        <VoicePillPlayer
+          v-if="trialPreview"
+          :src="trialPreview"
+          preload="metadata"
+          aria-label="申请试音预览"
+          class="max-w-md"
+        />
         <p class="text-sm bx-muted">请介绍擅长英雄、打法和沟通方式；证明与试音会随本次申请保存，仅供本人及运营审核者查看。</p>
         <label class="block">
           <span class="bx-field-label">自我介绍（可选）</span>
@@ -211,7 +218,14 @@ onBeforeUnmount(() => { disposed = true; if (preview.value) URL.revokeObjectURL(
           <p class="text-xs bx-faint">提交于 {{ formatDateTime(item.created_at) }}<template v-if="item.reviewed_at"> · 审核于 {{ formatDateTime(item.reviewed_at) }} · 审核人 #{{ item.reviewed_by_admin_id }}</template></p>
           <p v-if="item.review_note" class="text-sm bx-muted">审核原因：{{ item.review_note }}</p>
           <SignedImage v-if="item.proof_url" :raw-url="item.proof_url" alt="本次申请证明" class="max-h-48 max-w-full rounded-xl object-contain" />
-          <audio v-if="item.trial_voice_url" :src="item.trial_voice_url" controls preload="none" class="w-full" :aria-label="`第 ${item.version} 次申请试音`" />
+          <VoicePillPlayer
+            v-if="item.trial_voice_url"
+            :src="item.trial_voice_url"
+            preload="none"
+            :aria-label="`第 ${item.version} 次申请试音`"
+            allow-retry
+            class="max-w-md"
+          />
         </article>
       </section>
     </div>

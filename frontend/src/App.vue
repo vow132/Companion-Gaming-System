@@ -6,6 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppNavIcon from '@/components/AppNavIcon.vue'
 import BossShell from '@/components/boss/BossShell.vue'
 import AnnouncementModal from '@/components/AnnouncementModal.vue'
+import AppDialogHost from '@/components/AppDialogHost.vue'
 import AppUpdateBanner from '@/components/AppUpdateBanner.vue'
 import ChatUnreadBadge from '@/components/chat/ChatUnreadBadge.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
@@ -773,5 +774,6 @@ onBeforeUnmount(() => {
     </nav>
 
     <AppUpdateBanner />
+    <AppDialogHost />
   </div>
 </template>

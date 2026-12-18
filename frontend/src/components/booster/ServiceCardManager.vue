@@ -80,7 +80,19 @@ onMounted(async () => { await Promise.all([gamesStore.fetchGames(), load()]) })
       <label class="block"><span class="bx-field-label">标题</span><input v-model="form.title" class="bx-input" maxlength="150" required /></label>
       <label class="block"><span class="bx-field-label">服务说明</span><textarea v-model="form.description" class="bx-input min-h-24" maxlength="2000" /></label>
       <div class="grid grid-cols-2 gap-3"><div><label for="service-card-unit" class="bx-field-label">计价方式</label><select id="service-card-unit" v-model="form.price_unit" class="bx-input"><option value="ORDER">按单</option><option value="HOUR">按小时</option></select></div><label><span class="bx-field-label">单价（元）</span><input v-model="form.price_per_hour" type="number" step="0.01" min="0.01" max="100000" class="bx-input" required /></label></div>
-      <label class="block"><span class="bx-field-label">封面</span><input type="file" accept="image/png,image/jpeg,image/webp" :disabled="coverBusy" class="bx-input" @change="uploadCover" /></label><img v-if="form.cover_url" :src="form.cover_url" alt="封面预览" class="h-24 rounded-lg object-cover" />
+      <div>
+        <span class="bx-field-label">封面</span>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="bx-btn bx-btn-ghost cursor-pointer min-h-[44px]" :class="{ 'pointer-events-none opacity-45': coverBusy }">
+            <span>{{ coverBusy ? '上传中…' : (form.cover_url ? '更换封面' : '选择封面图片') }}</span>
+            <input type="file" accept="image/png,image/jpeg,image/webp" :disabled="coverBusy" class="sr-only" @change="uploadCover" />
+          </label>
+          <button v-if="form.cover_url" type="button" class="bx-btn bx-btn-ghost bx-btn-sm" :disabled="coverBusy" @click="form.cover_url = ''">
+            移除封面
+          </button>
+        </div>
+        <img v-if="form.cover_url" :src="form.cover_url" alt="封面预览" class="mt-3 h-24 rounded-lg object-cover" />
+      </div>
       <label class="block"><span class="bx-field-label">服务标签（逗号分隔）</span><input v-model="form.tags" class="bx-input" maxlength="500" /></label>
       <div class="flex gap-3"><button type="submit" class="bx-btn bx-btn-primary" :disabled="store.submitting || coverBusy">{{ store.submitting ? '保存中…' : '保存服务卡' }}</button><button v-if="editingId" type="button" class="bx-btn bx-btn-ghost" :disabled="coverBusy" @click="reset">取消编辑</button></div>
     </form>

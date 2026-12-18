@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.models.recharge import RechargeOrder
 
 from app.api.deps import CurrentUser, DatabaseSession
+from app.api.rate_limit import enforce_user_limit
 from app.schemas.recharge import (
     PayMethodOption,
     RechargeConfigResponse,
@@ -65,6 +66,7 @@ async def create_recharge(
     current_user: CurrentUser,
     db: DatabaseSession,
 ) -> RechargeCreateResponse:
+    await enforce_user_limit(current_user.id, "wallet_recharge", 10, 60, code="recharge_rate_limited")
     # 管理员同样可以充值（便于联调与测试），不做角色限制
     order, pay_url, params = await recharge_service.create_recharge_order(
         db,

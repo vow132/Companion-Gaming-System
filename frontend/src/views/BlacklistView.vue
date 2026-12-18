@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 
 import { useAuthStore } from '@/stores/auth'
 import { BLACKLIST_BLOCK_NOTICE, useBlacklistStore } from '@/stores/blacklist'
+import { confirmDialog } from '@/utils/dialog'
 import { formatDateTime } from '@/utils/display'
 
 const PAGE_SIZE = 20
@@ -94,7 +95,11 @@ async function confirmAddLookup() {
 async function unblock(item) {
   if (!item?.blocked_user_id || blacklistStore.submitting) return
   const username = item.username || `用户 #${item.blocked_user_id}`
-  if (!window.confirm(`确定解除对 ${username} 的拉黑吗？${authStore.isBooster ? '解除后该老板可再次向你发指定单。' : '解除后对方可恢复接你的新订单。'}`)) {
+  if (!await confirmDialog({
+    title: '解除拉黑',
+    message: `确定解除对 ${username} 的拉黑吗？${authStore.isBooster ? '解除后该老板可再次向你发指定单。' : '解除后对方可恢复接你的新订单。'}`,
+    confirmText: '解除拉黑',
+  })) {
     return
   }
   removeError.value = ''

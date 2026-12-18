@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 from app.api.deps import CurrentUser, DatabaseSession, ReadDatabaseSession
 from app.schemas.leaderboard import LeaderboardResponse
 from app.services.leaderboard_service import get_leaderboard_service
+from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/leaderboard", tags=["排行榜"])
 
@@ -30,4 +31,5 @@ async def get_leaderboard(
     ] = "day",
 ) -> LeaderboardResponse:
     service = get_leaderboard_service(db)
-    return await service.get_leaderboard(current_user, period=period, visibility_db=primary_db)
+    response = await service.get_leaderboard(current_user, period=period, visibility_db=primary_db)
+    return await sign_urls_in_payload(primary_db, response, current_user)

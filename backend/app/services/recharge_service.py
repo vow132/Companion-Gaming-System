@@ -13,7 +13,7 @@
 import hmac
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from urllib.parse import urlsplit
 
@@ -36,6 +36,8 @@ from app.services.wallet_service import get_wallet_service
 logger = logging.getLogger(__name__)
 
 _CENT = Decimal("0.01")
+MAX_RECENT_PENDING_RECHARGES = 20
+PENDING_RECHARGE_WINDOW_HOURS = 24
 
 def _pages(total: int, page_size: int) -> int:
     return (total + page_size - 1) // page_size if total > 0 else 0
@@ -130,6 +132,26 @@ async def create_recharge_order(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="充值金额必须大于 0",
+        )
+
+    await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
+    window_start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=PENDING_RECHARGE_WINDOW_HOURS)
+    recent_pending = int(
+        (
+            await db.execute(
+                select(func.count(RechargeOrder.id)).where(
+                    RechargeOrder.user_id == user.id,
+                    RechargeOrder.status == RechargeStatus.PENDING,
+                    RechargeOrder.created_at >= window_start,
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    if recent_pending >= MAX_RECENT_PENDING_RECHARGES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="未支付充值订单过多，请先完成或等待旧订单过期后再试",
         )
 
     notify_url, return_url = build_notify_urls(request)

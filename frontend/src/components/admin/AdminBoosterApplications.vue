@@ -9,6 +9,7 @@ import { onMounted, reactive, ref } from 'vue'
 
 import { LEVEL_LABEL, WORK_STATUS_LABEL, adminCatalogApi, bossApi, errorText } from '@/api/boss'
 import api from '@/utils/api'
+import { confirmDialog, promptDialog } from '@/utils/dialog'
 
 const STATUS_OPTIONS = [
   { value: 'PENDING', label: '待审核' },
@@ -61,8 +62,17 @@ async function review(item, approve) {
   if (reviewing.value.has(item.id) || loading.value) return
   let note = ''
   if (!approve) {
-    note = window.prompt(`驳回 ${item.username} 的入驻申请，请填写原因：`, '') || ''
-    if (!note.trim()) return
+    const reason = await promptDialog({
+      title: '驳回入驻申请',
+      message: `驳回 ${item.username} 的入驻申请，请填写原因：`,
+      placeholder: '填写驳回原因',
+      confirmText: '确认驳回',
+      tone: 'danger',
+      required: true,
+      maxLength: 200,
+    })
+    if (reason === null) return
+    note = reason
   }
   reviewing.value.add(item.id)
   try {
@@ -88,7 +98,12 @@ async function setLevel(booster, level) {
 }
 
 async function demote(booster) {
-  if (!window.confirm(`把 ${booster.username} 降级为老板？TA 将不能再看大厅和接单（已接的订单不受影响）。`)) return
+  if (!await confirmDialog({
+    title: '降级为老板',
+    message: `把 ${booster.username} 降级为老板？TA 将不能再看大厅和接单（已接的订单不受影响）。`,
+    confirmText: '确认降级',
+    tone: 'danger',
+  })) return
   try {
     const res = await adminCatalogApi.updateBooster(booster.id, { role: 'USER' })
     flash('success', res.message)

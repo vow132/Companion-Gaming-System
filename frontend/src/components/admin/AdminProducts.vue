@@ -8,6 +8,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { rawKeyFor } from '@/utils/signedImage'
 import { adminCatalogApi, errorText, formatMoney } from '@/api/boss'
 import { useGamesStore } from '@/stores/games'
+import { confirmDialog, promptDialog } from '@/utils/dialog'
 
 const gamesStore = useGamesStore()
 
@@ -68,14 +69,27 @@ async function toggleCategory(category) {
 }
 
 async function renameCategory(category) {
-  const name = window.prompt('分类名称', category.name)
-  if (!name || name.trim() === category.name) return
-  await adminCatalogApi.updateCategory(category.id, { name: name.trim() })
+  const name = await promptDialog({
+    title: '重命名分类',
+    message: '请输入新的分类名称：',
+    defaultValue: category.name,
+    placeholder: '分类名称',
+    confirmText: '保存',
+    required: true,
+    maxLength: 50,
+  })
+  if (!name || name === category.name) return
+  await adminCatalogApi.updateCategory(category.id, { name })
   await loadCategories()
 }
 
 async function removeCategory(category) {
-  if (!window.confirm(`删除分类「${category.name}」？分类下的商品会变为未分类，不会被删除。`)) return
+  if (!await confirmDialog({
+    title: '删除分类',
+    message: `删除分类「${category.name}」？分类下的商品会变为未分类，不会被删除。`,
+    confirmText: '确认删除',
+    tone: 'danger',
+  })) return
   await adminCatalogApi.deleteCategory(category.id)
   await Promise.all([loadCategories(), loadProducts()])
 }

@@ -745,9 +745,17 @@ provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_
             </div>
 
             <div>
-              <label class="label" for="publish-attachments">图片附件（可选）</label>
-              <input id="publish-attachments" type="file" accept="image/png,image/jpeg,image/webp" multiple class="input min-h-[44px]" @change="publishModal.attachments = $event.target.files" />
-              <p class="mt-1 text-xs text-ink-3">最多5张，支持 PNG、JPEG、WebP，单张不超过10MB。</p>
+              <span class="label">图片附件（可选）</span>
+              <div class="flex flex-wrap items-center gap-3">
+                <label for="publish-attachments" class="btn-secondary cursor-pointer min-h-[44px] !px-4">
+                  <span>选择附件图片</span>
+                  <input id="publish-attachments" type="file" accept="image/png,image/jpeg,image/webp" multiple class="sr-only" @change="publishModal.attachments = $event.target.files" />
+                </label>
+                <span class="text-xs text-ink-2">
+                  {{ publishModal.attachments?.length ? `已选 ${publishModal.attachments.length} 张图片` : '未选择图片' }}
+                </span>
+              </div>
+              <p class="mt-1.5 text-xs text-ink-3">最多5张，支持 PNG、JPEG、WebP，单张不超过10MB。</p>
               <p v-if="publishModal.uploadProgress" class="mt-2 text-sm text-primary">图片上传中：{{ publishModal.uploadProgress }}</p>
             </div>
             <div>
@@ -839,8 +847,14 @@ provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_
               </div>
 
               <div>
-                <label class="label" for="game-logo">Logo（可选）</label>
-                <input id="game-logo" type="file" accept="image/*" class="input min-h-[44px]" @change="gameModal.logo = $event.target.files?.[0] || null" />
+                <span class="label">Logo（可选）</span>
+                <div class="flex flex-wrap items-center gap-3">
+                  <label for="game-logo" class="btn-secondary cursor-pointer min-h-[44px] !px-4">
+                    <span>{{ gameModal.logo ? '更换 Logo' : '选择 Logo 图片' }}</span>
+                    <input id="game-logo" type="file" accept="image/*" class="sr-only" @change="gameModal.logo = $event.target.files?.[0] || null" />
+                  </label>
+                  <span class="text-xs text-ink-2">{{ gameModal.logo ? gameModal.logo.name : '未选择图片' }}</span>
+                </div>
               </div>
 
               <div>

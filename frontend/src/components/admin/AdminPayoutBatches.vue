@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useWithdrawalPayoutStore } from '@/stores/withdrawalPayout'
 import { WITHDRAWAL_STATUS_META } from '@/stores/wallet'
 import { PAYOUT_RESULT_META, getPayoutCategoryMeta } from '@/utils/withdrawalCategories'
+import { promptDialog } from '@/utils/dialog'
 import { formatDateTime, formatPrice } from '@/utils/display'
 
 const payoutStore = useWithdrawalPayoutStore()
@@ -166,15 +167,18 @@ async function removeFromBatch(batch, item = null) {
 }
 
 async function reviewException(batch, entry) {
-  const reason = window.prompt('请填写向渠道核实后的处理说明。此次复核只关闭这条异常，提现金额和钱包保持原值。')
-  if (!reason?.trim() || busy.value) return
-  if (reason.trim().length > 200) {
-    notice.value = { type: 'error', text: '处理说明最多 200 字' }
-    return
-  }
+  const reason = await promptDialog({
+    title: '异常复核说明',
+    message: '请填写向渠道核实后的处理说明。此次复核只关闭这条异常，提现金额和钱包保持原值。',
+    placeholder: '填写处理说明（最多 200 字）',
+    confirmText: '提交复核',
+    required: true,
+    maxLength: 200,
+  })
+  if (!reason || busy.value) return
   actionKey.value = 'review'
   try {
-    const result = await payoutStore.reviewException(batch.id, entry.key, reason.trim())
+    const result = await payoutStore.reviewException(batch.id, entry.key, reason)
     await Promise.all([payoutStore.fetchBatch(batch.id), payoutStore.fetchBatches({ page: pagination.value.page })])
     notice.value = result.success ? { type: 'success', text: '已记录复核说明' } : { type: 'error', text: result.error }
   } finally {

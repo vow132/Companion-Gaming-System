@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { isPendingAfterSale } from '@/stores/afterSales'
 import { buildAfterSaleAssistMessage } from '@/utils/afterSaleAssist'
+import { confirmDialog } from '@/utils/dialog'
 
 /** Quick confirmation, repeat/rebuild navigation and after-sale platform contact. */
 export function useOrderCenterActions(context) {
@@ -9,7 +10,11 @@ export function useOrderCenterActions(context) {
   const confirmingOrderId = ref(null)
 
   async function quickConfirm(order) {
-    if (!window.confirm(`确认订单 #${order.id} 已按约完成并结算？`)) return
+    if (!await confirmDialog({
+      title: '确认完成并结算',
+      message: `确认订单 #${order.id} 已按约完成并结算？确认后托管款项将按规则结算。`,
+      confirmText: '确认结算',
+    })) return
     confirmingOrderId.value = order.id
     try {
       const result = await ordersStore.confirmOrder(order.id)

@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, reactive, ref, watch } from 'vue'
 import TagInput from '@/components/common/TagInput.vue'
+import VoicePillPlayer from '@/components/booster/VoicePillPlayer.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorText } from '@/api/boss'
 import api from '@/utils/api'
@@ -179,10 +180,28 @@ function sameSession(session) {
         <p class="text-sm font-medium">第 {{ voiceSubmission.version }} 版 · {{ {PENDING:'待审核',APPROVED:'已通过',REJECTED:'未通过',SUPERSEDED:'已替换',DELETED:'已移除'}[voiceSubmission.status] }}</p>
         <p v-if="voiceSubmission.status === 'PENDING'" class="text-sm bx-muted">{{ auth.user?.voice_url ? '审核期间，主页继续展示原已通过语音。' : '审核通过前，其他用户无法试听这条语音。' }}</p>
         <p v-if="voiceSubmission.review_note" class="text-sm bx-muted">审核原因：{{ voiceSubmission.review_note }}</p>
-        <audio v-if="voiceSubmission.status === 'PENDING' && voiceSubmission.url" :src="voiceSubmission.url" controls preload="none" class="w-full" aria-label="待审语音试听" @error="audioError = '待审语音暂时无法播放，请刷新播放地址'" />
+        <VoicePillPlayer
+          v-if="voiceSubmission.status === 'PENDING' && voiceSubmission.url"
+          :src="voiceSubmission.url"
+          :duration-seconds="Number(voiceSubmission.duration_seconds || 0)"
+          preload="none"
+          aria-label="待审语音试听"
+          error-text=""
+          class="max-w-md"
+          @error="audioError = '待审语音暂时无法播放，请刷新播放地址'"
+        />
       </div>
       <p v-if="auth.user?.voice_url" class="text-sm bx-muted">已通过语音 · 当前主页展示</p>
-      <audio v-if="auth.user?.voice_url" :key="auth.user.voice_url" :src="auth.user.voice_url" controls preload="metadata" class="w-full" aria-label="我的语音介绍" @error="audioError = '语音暂时无法播放，请刷新播放地址'" />
+      <VoicePillPlayer
+        v-if="auth.user?.voice_url"
+        :src="auth.user.voice_url"
+        :duration-seconds="Number(auth.user.voice_duration_seconds || 0)"
+        preload="metadata"
+        aria-label="我的语音介绍"
+        error-text=""
+        class="max-w-md"
+        @error="audioError = '语音暂时无法播放，请刷新播放地址'"
+      />
       <div class="space-y-2">
         <div class="flex flex-wrap items-center gap-3">
           <label class="bx-btn bx-btn-ghost cursor-pointer min-h-[44px]" :class="{ 'pointer-events-none opacity-45': audioBusy }">

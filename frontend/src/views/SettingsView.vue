@@ -6,6 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
 import { getPushStatus, pushCapability, subscribeToPush, unsubscribeFromPush } from '@/services/push'
+import { confirmDialog } from '@/utils/dialog'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -132,8 +133,13 @@ function clearChatCache() {
   }
 }
 
-function clearAllLocalData() {
-  if (!window.confirm('确定要清除所有本地缓存数据？（不会影响账号和云端数据）')) return
+async function clearAllLocalData() {
+  if (!await confirmDialog({
+    title: '清除本地缓存',
+    message: '确定要清除所有本地缓存数据？（不会影响账号和云端数据）',
+    confirmText: '确认清除',
+    tone: 'danger',
+  })) return
   try {
     const keys = Object.keys(localStorage).filter((key) => key === 'search_history' || key === 'gb.orders.lastTab' || key.startsWith('chat_cache_'))
     keys.forEach((key) => localStorage.removeItem(key))

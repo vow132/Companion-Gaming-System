@@ -1,5 +1,7 @@
 
 
+import { confirmDialog } from '@/utils/dialog'
+
 /** Rebuild/repeat and cancellation navigation. */
 export function useOrderDetailNavigation(context) {
   const { router, ordersStore } = context
@@ -35,7 +37,12 @@ export function useOrderDetailNavigation(context) {
   }
 
   async function handleCancel() {
-    if (!window.confirm('确定取消这条订单吗？')) {
+    if (!await confirmDialog({
+      title: '取消订单',
+      message: '确定取消这条订单吗？',
+      confirmText: '确认取消',
+      tone: 'danger',
+    })) {
       return
     }
     context.actionLoading.value = true

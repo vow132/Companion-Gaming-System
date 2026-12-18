@@ -12,6 +12,7 @@ from app.models.order import Order
 from app.schemas.game import GameBulkAction, GameCreate, GameListResponse, GameResponse, GameUpdate
 from app.schemas.user import MessageResponse
 from app.services.file_service import save_image_upload
+from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/games", tags=["games"])
 
@@ -64,12 +65,15 @@ async def list_games(
     games = result.scalars().all()
     pages = (total + page_size - 1) // page_size if total > 0 else 0
 
-    return GameListResponse(
-        items=[GameResponse.model_validate(game) for game in games],
-        total=total,
-        page=page,
-        page_size=page_size,
-        pages=pages,
+    return await sign_urls_in_payload(
+        db,
+        GameListResponse(
+            items=[GameResponse.model_validate(game) for game in games],
+            total=total,
+            page=page,
+            page_size=page_size,
+            pages=pages,
+        ),
     )
 
 
@@ -88,7 +92,7 @@ async def upload_game_logo(
     game.logo_url = logo_url
     await db.flush()
     await db.refresh(game)
-    return GameResponse.model_validate(game)
+    return await sign_urls_in_payload(db, GameResponse.model_validate(game), current_admin)
 
 
 @router.delete("/{game_id}/logo", response_model=MessageResponse)
@@ -140,7 +144,7 @@ async def get_game(
     db: DatabaseSession,
 ) -> GameResponse:
     game = await _get_game_or_404(db, game_id)
-    return GameResponse.model_validate(game)
+    return await sign_urls_in_payload(db, GameResponse.model_validate(game))
 
 
 @router.post(
@@ -157,7 +161,7 @@ async def create_game(
     db.add(game)
     await db.flush()
     await db.refresh(game)
-    return GameResponse.model_validate(game)
+    return await sign_urls_in_payload(db, GameResponse.model_validate(game), current_admin)
 
 
 @router.put("/{game_id}", response_model=GameResponse)
@@ -175,7 +179,7 @@ async def update_game(
 
     await db.flush()
     await db.refresh(game)
-    return GameResponse.model_validate(game)
+    return await sign_urls_in_payload(db, GameResponse.model_validate(game), current_admin)
 
 
 @router.delete("/{game_id}", response_model=MessageResponse)

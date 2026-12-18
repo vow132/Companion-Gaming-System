@@ -68,3 +68,20 @@ async def test_patch_null_fields_rejected(client: AsyncClient, registered_user: 
 async def test_order_template_validation_returns_422(client: AsyncClient, registered_user: dict, body: dict):
     response = await client.post("/order-templates", json=body, headers=auth_header(registered_user))
     assert response.status_code == 422
+
+
+async def test_order_template_per_user_cap(
+    client: AsyncClient, registered_user: dict, monkeypatch
+):
+    from app.services import order_template_service
+
+    monkeypatch.setattr(order_template_service, "MAX_TEMPLATES_PER_USER", 2)
+    await create_template(client, registered_user, name="模板1")
+    await create_template(client, registered_user, name="模板2")
+    blocked = await client.post(
+        "/order-templates",
+        json={"name": "模板3", "payload": VALID_PAYLOAD},
+        headers=auth_header(registered_user),
+    )
+    assert blocked.status_code == 400
+    assert "最多保存" in blocked.json()["detail"]

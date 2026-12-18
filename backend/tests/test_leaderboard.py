@@ -170,3 +170,25 @@ async def test_leaderboard_api_and_admin_completed_count(
     item = next(row for row in resp.json()["items"] if row["user_id"] == booster_id)
     assert item["total_completed"] == 1
     assert item["total_revenue"] == 120.0
+
+
+async def test_leaderboard_endpoint_signs_payload_urls(
+    client,
+    registered_user: dict,
+    monkeypatch,
+):
+    from app.api.endpoints import leaderboard as leaderboard_endpoint
+
+    called = False
+
+    async def fake_sign(db, payload, viewer=None):
+        nonlocal called
+        called = True
+        return payload
+
+    monkeypatch.setattr(leaderboard_endpoint, "sign_urls_in_payload", fake_sign)
+    resp = await client.get(
+        "/leaderboard", params={"period": "day"}, headers=auth_header(registered_user)
+    )
+    assert resp.status_code == 200
+    assert called is True

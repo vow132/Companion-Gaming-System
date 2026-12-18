@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
 from app.api.notification_utils import notify_user
+from app.api.rate_limit import enforce_user_limit
 from app.models.booster_service import BoosterService
 from app.models.game import Game
 from app.models.notification import NotificationType
@@ -27,6 +28,7 @@ from app.services.profile_visibility import profile_access_condition, public_pro
 from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/services", tags=["services"])
+MAX_SERVICES_PER_BOOSTER = 50
 
 
 def _ensure_booster_user(current_user: User) -> None:
@@ -108,7 +110,6 @@ def _build_service_list_response(
 
 @router.post("/upload-cover", summary="上传个人服务封面")
 async def upload_service_cover(current_user: CurrentUser, db: DatabaseSession, image: UploadFile = File(...)):
-    from app.api.rate_limit import enforce_user_limit
     from app.services.file_service import save_image_bytes, validate_image_upload
     from app.services.url_signing import sign_urls_in_payload
     _ensure_booster_user(current_user)
@@ -125,6 +126,21 @@ async def create_service(
     db: DatabaseSession,
 ) -> BoosterServiceResponse:
     _ensure_booster_user(current_user)
+    await enforce_user_limit(current_user.id, "service_create", 10, 60, code="service_rate_limited")
+    await db.scalar(select(User.id).where(User.id == current_user.id).with_for_update())
+    existing_count = int(
+        (
+            await db.execute(
+                select(func.count(BoosterService.id)).where(BoosterService.booster_id == current_user.id)
+            )
+        ).scalar()
+        or 0
+    )
+    if existing_count >= MAX_SERVICES_PER_BOOSTER:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"最多创建 {MAX_SERVICES_PER_BOOSTER} 个个人服务卡",
+        )
     game = await _get_game_or_404(db, payload.game_id)
     _validate_service_type(game, payload.service_type)
 

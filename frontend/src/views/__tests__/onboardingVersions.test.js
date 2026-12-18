@@ -4,9 +4,10 @@ import BossApplyView from '../boss/BossApplyView.vue'
 import AdminBoosterApplications from '../../components/admin/AdminBoosterApplications.vue'
 import AdminModeration from '../../components/admin/AdminModeration.vue'
 
-const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn(), application: vi.fn(), submit: vi.fn(), boosters: vi.fn(), auth: null }))
+const fixture = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), delete: vi.fn(), application: vi.fn(), submit: vi.fn(), boosters: vi.fn(), auth: null, promptDialog: vi.fn(), confirmDialog: vi.fn() }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
 vi.mock('@/utils/api', () => ({ default: { get: fixture.get, post: fixture.post, delete: fixture.delete } }))
+vi.mock('@/utils/dialog', () => ({ promptDialog: fixture.promptDialog, confirmDialog: fixture.confirmDialog }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => fixture.auth }))
 vi.mock('@/api/boss', async load => ({ ...await load(), bossApi: { boosterApplication: fixture.application, submitBoosterApplication: fixture.submit, boosters: fixture.boosters } }))
 const apps = []
@@ -27,6 +28,8 @@ beforeEach(() => {
   fixture.application.mockReset().mockResolvedValue({ status: 'NONE' })
   fixture.submit.mockReset().mockResolvedValue({ id: 3, version: 3, status: 'PENDING' })
   fixture.boosters.mockReset().mockResolvedValue({ items: [] })
+  fixture.promptDialog.mockReset().mockResolvedValue('审核原因')
+  fixture.confirmDialog.mockReset().mockResolvedValue(true)
   vi.stubGlobal('window', { prompt: vi.fn().mockReturnValue('审核原因'), confirm: vi.fn().mockReturnValue(true), setTimeout, clearTimeout })
 })
 afterEach(() => { apps.splice(0).forEach(app => app.unmount()); vi.unstubAllGlobals() })
@@ -85,6 +88,7 @@ describe('onboarding snapshots and review versions', () => {
     await nextTick()
     await nextTick()
     await view.review({ id: 7, user_id: 1, version: 2, username: '达人' }, false)
+    expect(fixture.promptDialog).toHaveBeenCalledOnce()
     expect(fixture.post).toHaveBeenCalledWith('/admin/moderation/applications/7/review', { approve: false, version: 2, review_note: '审核原因' })
     view.showHistory({ user_id: 1 })
     await nextTick()

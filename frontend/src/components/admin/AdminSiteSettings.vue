@@ -520,8 +520,14 @@ onMounted(async () => {
         <img :src="store.settings.site_logo_url" class="h-20 w-20 rounded-card object-cover" alt="站点 Logo" />
         <button type="button" class="btn-danger min-h-[44px] !px-4" @click="remove">删除 Logo</button>
       </div>
-      <input id="site-logo" type="file" accept="image/png,image/jpeg,image/webp" class="input min-h-[44px]" @change="file = $event.target.files?.[0] || null" />
-      <button type="button" class="btn-secondary mt-3 min-h-[44px] !px-5" :disabled="!file || store.loading" @click="upload">上传 Logo</button>
+      <div class="flex flex-wrap items-center gap-3">
+        <label for="site-logo" class="btn-ghost cursor-pointer min-h-[44px] !px-4">
+          <span>{{ file ? '更换图片' : '选择 Logo 图片' }}</span>
+          <input id="site-logo" type="file" accept="image/png,image/jpeg,image/webp" class="sr-only" @change="file = $event.target.files?.[0] || null" />
+        </label>
+        <span class="text-sm text-ink-2">{{ file ? file.name : '未选择文件' }}</span>
+        <button type="button" class="btn-secondary min-h-[44px] !px-5" :disabled="!file || store.loading" @click="upload">上传 Logo</button>
+      </div>
       <p class="mt-2 text-xs text-ink-3">推荐 512×512px PNG，透明背景，≤10MB。</p>
     </div>
   </section>

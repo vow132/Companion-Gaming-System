@@ -149,3 +149,21 @@ async def test_legacy_games_create_defaults_to_inactive(
     assert resp.status_code == 201
     game = resp.json()
     assert game["is_active"] is False
+
+
+async def test_games_list_signs_payload_urls(
+    client: AsyncClient, registered_user: dict, monkeypatch
+):
+    from app.api.endpoints import games as games_endpoint
+
+    called = False
+
+    async def fake_sign(db, payload, viewer=None):
+        nonlocal called
+        called = True
+        return payload
+
+    monkeypatch.setattr(games_endpoint, "sign_urls_in_payload", fake_sign)
+    resp = await client.get("/games/", headers=auth_header(registered_user))
+    assert resp.status_code == 200
+    assert called is True
