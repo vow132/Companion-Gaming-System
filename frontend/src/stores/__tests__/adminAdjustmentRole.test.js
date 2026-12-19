@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAdminUsersStore } from '../adminUsers'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
+const confirmDialog = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/api', () => ({ default: api }))
+vi.mock('@/utils/dialog', () => ({ confirmDialog }))
 beforeEach(() => {
   setActivePinia(createPinia())
   api.get.mockReset()
   api.post.mockReset().mockResolvedValue({ data: { success: true } })
-  vi.stubGlobal('window', { confirm: vi.fn().mockReturnValue(true) })
+  confirmDialog.mockReset().mockResolvedValue(true)
 })
 afterEach(() => vi.unstubAllGlobals())
 function preview(role, deposit = 0) {
@@ -20,14 +22,14 @@ describe('admin deposit adjustment role guard', () => {
     const result = await useAdminUsersStore().confirmAdjustment(3, 20, '测试', 'deposit')
     expect(result.success).toBe(false)
     expect(result.error).toContain('只有打手')
-    expect(window.confirm).not.toHaveBeenCalled()
+    expect(confirmDialog).not.toHaveBeenCalled()
     expect(api.post).not.toHaveBeenCalled()
     expect(api.get).toHaveBeenCalledWith('/admin/users/3/balance')
   })
   it('allows a verified booster deposit adjustment after showing its concrete balance change', async () => {
     preview('BOOSTER', 10)
     expect((await useAdminUsersStore().confirmAdjustment(3, 20, '修正保证金', 'deposit')).success).toBe(true)
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('¥10.00 → 预计 ¥30.00'))
+    expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('¥10.00 → 预计 ¥30.00') }))
     expect(api.post).toHaveBeenCalledWith('/admin/users/3/adjust-deposit', { delta: 20, remark: '修正保证金' })
   })
   it('allows correction of historical customer deposits but never an overdraw', async () => {
@@ -35,6 +37,13 @@ describe('admin deposit adjustment role guard', () => {
     expect((await useAdminUsersStore().confirmAdjustment(3, -5, '历史纠正', 'deposit')).success).toBe(true)
     api.post.mockClear()
     expect((await useAdminUsersStore().confirmAdjustment(3, -20, '过量纠正', 'deposit')).success).toBe(false)
+    expect(api.post).not.toHaveBeenCalled()
+  })
+  it('returns cancelled without sending request when dialog is dismissed', async () => {
+    preview('BOOSTER', 10)
+    confirmDialog.mockResolvedValueOnce(false)
+    const result = await useAdminUsersStore().confirmAdjustment(3, 20, '取消调整', 'deposit')
+    expect(result).toEqual({ success: false, cancelled: true })
     expect(api.post).not.toHaveBeenCalled()
   })
 })

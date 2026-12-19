@@ -9,6 +9,7 @@ import { useChatStore } from '@/stores/chat'
 import { useOrdersStore } from '@/stores/orders'
 import { useServiceFeeStore } from '@/stores/serviceFee'
 import api from '@/utils/api'
+import { confirmDialog } from '@/utils/dialog'
 import { formatDateTime, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, parsePayoutDelay, payoutDelayInfo, serviceFeeBreakdown } from '@/utils/display'
 import { getClaimSettlementMeta, getOrderStatusBadgeClass, getOrderStatusLabel } from '@/utils/order'
 
@@ -532,7 +533,13 @@ async function resolveClaimDispute(claim, action) {
       const { data } = await api.get(`/admin/orders/${order.value.id}/claims/${claim.id}/dispute-preview`)
       details = `预计退给发单人 ${formatPrice(data.owner_refund)}，收回优惠补贴 ${formatPrice(data.coupon_reclaim)}，打手新增结算 ${formatPrice(data.booster_payout)}。`
     }
-    if (!window.confirm(`名额 #${claim.id}：${label}？\n${details}`)) return
+    const ok = await confirmDialog({
+      title: `名额 #${claim.id} 裁决确认`,
+      message: `${label}？\n${details}`,
+      confirmText: '确认裁决',
+      tone: action === 'cancel' ? 'danger' : 'default',
+    })
+    if (!ok) return
     await api.post(`/admin/orders/${order.value.id}/claims/${claim.id}/resolve-dispute`, { action, reason })
     message.value = { type: 'success', text: `名额 #${claim.id} 已裁决` }
     delete disputeNotes.value[claim.id]
@@ -549,7 +556,13 @@ async function interveneOrder(action) {
   const hint = action === 'COMPLETED'
     ? '将关闭订单并向发单人退回未用托管。此操作的打手新增结算额为 0。'
     : '订单将变为 CANCELLED；如已支付，需再点「退款」退回款项。'
-  if (!window.confirm(`确定对订单 #${order.value.id} 执行「${label}」吗？${hint}`)) return
+  const ok = await confirmDialog({
+    title: `确认${label}`,
+    message: `确定对订单 #${order.value.id} 执行「${label}」吗？${hint}`,
+    confirmText: '确认执行',
+    tone: 'danger',
+  })
+  if (!ok) return
   actionKey.value = `intervene-${action}`
   try {
     const response = await api.put(`/admin/orders/${order.value.id}/intervene`, { action })
@@ -565,7 +578,12 @@ async function interveneOrder(action) {
 // ── 争议处理：取消争议（撤销平台介入，PUT /admin/orders/{id}/dispute/cancel） ──
 
 async function cancelDispute() {
-  if (!window.confirm('撤销后订单将回到争议前状态，已结订单无法撤销，确定撤销？')) return
+  const ok = await confirmDialog({
+    title: '确认撤销争议',
+    message: '撤销后订单将回到争议前状态，已结订单无法撤销，确定撤销？',
+    confirmText: '确认撤销',
+  })
+  if (!ok) return
   actionKey.value = 'cancel-dispute'
   try {
     const response = await api.put(`/admin/orders/${order.value.id}/dispute/cancel`)
@@ -579,7 +597,13 @@ async function cancelDispute() {
 }
 
 async function deleteThisOrder() {
-  if (!window.confirm(`确定删除订单 #${order.value.id} 吗？此操作不可恢复。`)) return
+  const ok = await confirmDialog({
+    title: '确认删除订单',
+    message: `确定删除订单 #${order.value.id} 吗？此操作不可恢复。`,
+    confirmText: '确认删除',
+    tone: 'danger',
+  })
+  if (!ok) return
   actionKey.value = 'delete'
   try {
     await api.delete(`/orders/${order.value.id}`)

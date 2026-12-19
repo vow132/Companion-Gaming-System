@@ -4,31 +4,14 @@
  * Handles init, resize, dispose lifecycle — and follows the html.dark theme
  * (re-init with echarts dark/light theme when the class flips).
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-// echarts 按需动态加载：全量库约 1MB，静态引入会整个打进后台路由块，
-// 弱网下拖慢后台首屏。这里只注册仪表盘用到的 bar/line/pie + 必需组件，
-// 体积砍到约 1/3，并在首个图表渲染时才拉取，promise 缓存复用。
+// 静态具名导入仅用到的图表与组件，再整体异步懒加载，确保 Rollup 能正确 tree-shake
+// 并避免把地图解析/动画等无用模块打进产物。
 let echartsPromise = null
 function loadEcharts() {
   if (!echartsPromise) {
-    echartsPromise = Promise.all([
-      import('echarts/core'),
-      import('echarts/charts'),
-      import('echarts/components'),
-      import('echarts/renderers'),
-    ]).then(([core, charts, components, renderers]) => {
-      core.use([
-        charts.BarChart,
-        charts.LineChart,
-        charts.PieChart,
-        components.GridComponent,
-        components.TooltipComponent,
-        components.LegendComponent,
-        renderers.CanvasRenderer,
-      ])
-      return core
-    })
+    echartsPromise = import('./echartsBundle').then((m) => m.default)
   }
   return echartsPromise
 }
@@ -41,6 +24,8 @@ const props = defineProps({
 const chartRef = ref(null)
 let chartInstance = null
 let themeObserver = null
+let resizeObserver = null
+let initSeq = 0
 let disposed = false
 
 function isDark() {
@@ -50,9 +35,10 @@ function isDark() {
 
 async function initChart() {
   if (!chartRef.value) return
+  const seq = ++initSeq
   const echarts = await loadEcharts()
-  // 异步加载期间组件可能已卸载或重渲染
-  if (disposed || !chartRef.value) return
+  // 异步加载期间组件可能已卸载或有更新的初始化请求
+  if (disposed || !chartRef.value || seq !== initSeq) return
   chartInstance?.dispose()
   chartInstance = echarts.init(chartRef.value, isDark() ? 'dark' : undefined)
   chartInstance.setOption(props.option)
@@ -74,12 +60,20 @@ watch(
 
 onMounted(() => {
   initChart()
-  window.addEventListener('resize', handleResize)
+  if (typeof ResizeObserver !== 'undefined' && chartRef.value) {
+    resizeObserver = new ResizeObserver(() => {
+      handleResize()
+    })
+    resizeObserver.observe(chartRef.value)
+  } else {
+    window.addEventListener('resize', handleResize)
+  }
 
-  // 跟随主题切换重建图表
+  // 跟随主题切换重建图表；等待 nextTick 让父组件依赖主题变量的 option 先更新，避免旧色闪烁与竞态
   if (typeof MutationObserver !== 'undefined') {
-    themeObserver = new MutationObserver(() => {
-      if (chartRef.value) {
+    themeObserver = new MutationObserver(async () => {
+      await nextTick()
+      if (!disposed && chartRef.value) {
         initChart()
       }
     })
@@ -89,6 +83,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  initSeq += 1
+  resizeObserver?.disconnect()
+  resizeObserver = null
   window.removeEventListener('resize', handleResize)
   themeObserver?.disconnect()
   themeObserver = null

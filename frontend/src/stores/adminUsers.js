@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import api from '@/utils/api'
+import { confirmDialog } from '@/utils/dialog'
 
 const emptyPagination = { page: 1, pageSize: 20, total: 0, pages: 0 }
 
@@ -60,7 +61,13 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
       `变动 ${amount > 0 ? '+' : ''}${amount.toFixed(2)} 元，¥${before.toFixed(2)} → 预计 ¥${projected.toFixed(2)}`,
       `原因：${reason}`,
     ].join('\n')
-    if (!window.confirm(prompt)) return { success: false, cancelled: true }
+    const ok = await confirmDialog({
+      title: `确认调整${label}`,
+      message: prompt,
+      confirmText: '确认调整',
+      tone: amount < 0 ? 'danger' : 'default',
+    })
+    if (!ok) return { success: false, cancelled: true }
     try {
       const body = isDeposit ? { delta: amount, remark: reason } : { amount, reason }
       const { data } = await api.post(`/admin/users/${id}/adjust-${type}`, body)

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, defineAsyncComponent, provide, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref } from 'vue'
 import { ChevronRight, RefreshCw, Search, X } from 'lucide-vue-next'
 import AdminSidebar from '@/components/admin/AdminSidebar.vue'
 import AdminCommandPalette from '@/components/admin/AdminCommandPalette.vue'
@@ -245,6 +245,46 @@ const activeSubtabLabel = computed(() => {
 const totalTodoCount = computed(() => visibleGroups.value
   .flatMap(g => g.items)
   .reduce((sum, item) => sum + Number(moduleBadge(item) || 0), 0))
+
+function refreshCurrentView() {
+  fetchTodos()
+  return refreshDashboard()
+}
+
+function handleAdminKeydown(event) {
+  if (event.key !== 'Escape' || paletteOpen.value) return
+  if (modal.value) {
+    event.preventDefault()
+    closeModal()
+    return
+  }
+  if (showPayoutBatchModal.value) {
+    event.preventDefault()
+    closePayoutBatchModal()
+    return
+  }
+  if (afterSaleReasonDetail.value) {
+    event.preventDefault()
+    afterSaleReasonDetail.value = null
+    return
+  }
+  if (withdrawalDetail.value) {
+    event.preventDefault()
+    closeWithdrawalDetail()
+  }
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleAdminKeydown)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleAdminKeydown)
+  }
+})
 </script>
 
 <template>
@@ -299,7 +339,7 @@ const totalTodoCount = computed(() => visibleGroups.value
           <button
             type="button"
             class="btn-secondary inline-flex min-h-[36px] items-center gap-1.5 !px-3.5 !py-1.5 text-sm"
-            @click="refreshDashboard()"
+            @click="refreshCurrentView()"
           >
             <RefreshCw :size="14" aria-hidden="true" />
             <span class="hidden sm:inline">刷新</span>

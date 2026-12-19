@@ -2,6 +2,9 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import api from '@/utils/api'
 import { useAuthStore } from '@/stores/auth'
+import { useNotificationsStore } from '@/stores/notifications'
+import { useOrdersStore } from '@/stores/orders'
+import { useSiteStore } from '@/stores/site'
 import { useToastsStore } from '@/stores/toasts'
 import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
 import { pendingSessionRotation } from '@/utils/sessionRotation'
@@ -1428,7 +1431,6 @@ export const useChatStore = defineStore('chat', () => {
         // 管理员切换大厅排序（NEWEST/OLDEST）：同步订单 store 的模式，并复用
         // 已有的订单状态变化机制让大厅视图刷新（摘要键含模式，会触发全量对账）。
         const mode = data.sort_mode === 'OLDEST' ? 'OLDEST' : 'NEWEST'
-        const { useOrdersStore } = await import('@/stores/orders')
         const ordersStore = useOrdersStore()
         ordersStore.setHallSortMode(mode)
         lastOrderStateChange.value = { ...data, sort_mode: mode, hall_sort_changed: true }
@@ -1440,8 +1442,6 @@ export const useChatStore = defineStore('chat', () => {
         // 与全站轮询共用通知偏好和 toast 去重；真人聊天仍走 new_message。
         if (!isCurrentAuthContext(authContext)) return
         try {
-          const { useNotificationsStore } = await import('@/stores/notifications')
-          if (!isCurrentAuthContext(authContext)) return
           const notificationsStore = useNotificationsStore()
           notificationsStore.handleRealtimeNotification(data)
           notificationsStore.announceOrderNotification(data, { isCurrent: () => isCurrentAuthContext(authContext) })
@@ -1455,7 +1455,6 @@ export const useChatStore = defineStore('chat', () => {
         // 后台修改提示音/音量/静音后，在线客户端立即重拉站点设置，避免
         // 继续用启动时的旧配置（例如换了新订单音频却一直播旧文件）。
         try {
-          const { useSiteStore } = await import('@/stores/site')
           useSiteStore().fetchSettings(true)
         } catch {
           // site store 未加载时忽略，下次页面初始化会拉到最新配置
