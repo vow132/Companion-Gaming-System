@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { Search } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useGamesStore } from '@/stores/games'
@@ -260,7 +261,7 @@ onMounted(() => {
         v-for="order in ordersResult.items"
         :key="`search-order-${order.id}`"
         type="button"
-        class="catalog-card cyber-corner text-left"
+        class="catalog-card text-left"
         @click="openOrder(order.id)"
       >
         <div class="cover-card p-5" :style="buildGameSurfaceStyle(getGameById(order.game_id, order.game_name))">
@@ -300,7 +301,7 @@ onMounted(() => {
         v-for="service in servicesResult.items"
         :key="`search-service-${service.id}`"
         type="button"
-        class="catalog-card cyber-corner text-left"
+        class="catalog-card text-left"
         @click="openService(service.id)"
       >
         <div class="cover-card p-5" :style="buildGameSurfaceStyle(getGameById(service.game_id))">
@@ -347,7 +348,7 @@ onMounted(() => {
     </section>
 
     <section v-else class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">🔎</div>
+      <div class="empty-state__icon" aria-hidden="true"><Search :size="22" class="text-ink-3" /></div>
       <h2 class="empty-state__title">没有找到匹配结果</h2>
       <p class="empty-state__copy">试着换一个关键词，或者放宽筛选条件再搜索一次。</p>
     </section>

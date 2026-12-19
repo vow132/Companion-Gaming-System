@@ -4,6 +4,7 @@
  * 独立组件自取数据，避免继续膨胀 AdminView 内联 section。
  */
 import { computed, onMounted, ref, watch } from 'vue'
+import { FileCheck2 } from 'lucide-vue-next'
 
 import {
   usePublishPermissionStore,
@@ -170,7 +171,7 @@ watch(statusFilter, () => load(1))
 
     <!-- 空态 -->
     <div v-else-if="!requests.length" class="empty-state mt-6">
-      <div class="empty-state__icon" aria-hidden="true">📝</div>
+      <div class="empty-state__icon" aria-hidden="true"><FileCheck2 :size="22" class="text-ink-3" /></div>
       <h3 class="empty-state__title">
         {{ store.error ? '加载失败' : (search || statusFilter ? '没有符合条件的申请' : '暂无发单申请') }}
       </h3>
@@ -183,7 +184,7 @@ watch(statusFilter, () => load(1))
       <article
         v-for="item in requests"
         :key="item.id"
-        class="catalog-card cyber-corner"
+        class="catalog-card"
       >
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">

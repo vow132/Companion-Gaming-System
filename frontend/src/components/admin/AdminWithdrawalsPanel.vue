@@ -98,7 +98,7 @@ export default { name: 'AdminWithdrawalsPanel', components: { SignedImage, Walle
         <article
           v-for="item in walletStore.adminWithdrawals"
           :key="item.id"
-          class="catalog-card cyber-corner cursor-pointer transition-colors duration-base hover:border-primary"
+          class="catalog-card cursor-pointer transition-colors duration-base hover:border-primary"
           @click="openWithdrawalDetail(item)"
         >
           <div class="flex flex-wrap items-start justify-between gap-4">

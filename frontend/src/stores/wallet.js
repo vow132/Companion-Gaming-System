@@ -44,6 +44,9 @@ export const TRANSACTION_TYPE_META = {
   AFTERSALE_DEDUCTION: { label: '售后扣划', direction: 'out' },
   AFTERSALE_REFUND: { label: '售后收款', direction: 'in' },
   AFTERSALE_DEPOSIT_DEDUCTION: { label: '售后保证金抵扣', direction: 'out' },
+  SERVICE_FEE_SETTLE: { label: '平台服务费', direction: 'out' },
+  COUPON_SUBSIDY: { label: '优惠券补贴', direction: 'in' },
+  COUPON_SUBSIDY_REVERSAL: { label: '优惠券补贴收回', direction: 'out' },
 }
 
 // 充值（支付）记录状态：与后端 RechargeStatus 一一对应，包括 058 新增的 FAILED
@@ -256,6 +259,8 @@ export const useWalletStore = defineStore('wallet', () => {
         deposit_balance: amount(data.deposit_balance),
         total_income: amount(data.total_income),
         total_withdrawn: amount(data.total_withdrawn),
+        total_recharged: amount(data.total_recharged) ?? 0,
+        total_spent: amount(data.total_spent) ?? 0,
       }
       walletError.value = null
       walletUpdatedAt.value = new Date().toISOString()
@@ -274,12 +279,14 @@ export const useWalletStore = defineStore('wallet', () => {
     error.value = null
 
     try {
-      const response = await api.get('/wallet/transactions', {
-        params: {
-          page: options.page || transactionsPagination.value.page,
-          page_size: options.pageSize || transactionsPagination.value.pageSize,
-        },
-      })
+      const params = {
+        page: options.page || transactionsPagination.value.page,
+        page_size: options.pageSize || transactionsPagination.value.pageSize,
+      }
+      if (options.category && options.category !== 'all') {
+        params.category = options.category
+      }
+      const response = await api.get('/wallet/transactions', { params })
 
       transactions.value = response.data?.items || []
       transactionsPagination.value = buildPagination(response.data, transactionsPagination.value.pageSize)

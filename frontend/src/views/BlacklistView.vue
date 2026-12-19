@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { ShieldBan } from 'lucide-vue-next'
 
 import { useAuthStore } from '@/stores/auth'
 import { BLACKLIST_BLOCK_NOTICE, useBlacklistStore } from '@/stores/blacklist'
@@ -292,7 +293,7 @@ onMounted(() => {
         </div>
 
         <section v-else-if="!listError" class="empty-state py-10">
-          <div class="empty-state__icon" aria-hidden="true">🚫</div>
+          <div class="empty-state__icon" aria-hidden="true"><ShieldBan :size="22" class="text-ink-3" /></div>
           <h3 class="empty-state__title">黑名单为空</h3>
           <p class="empty-state__copy">{{ authStore.isBooster ? '还没有屏蔽老板。你可以在此管理和解除屏蔽。' : '你还没有拉黑任何人。拉黑后对方不能接你的新订单。' }}</p>
         </section>

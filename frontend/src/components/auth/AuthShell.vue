@@ -19,6 +19,8 @@ const benefits = ['资金托管，确认后结算', '平台统一定价', '可�
 
 <template>
   <div class="bx auth">
+    <div class="auth__glow" aria-hidden="true" />
+    <div class="bx-grain" aria-hidden="true" />
     <div class="auth__inner bx-container">
       <section class="auth__story">
         <router-link :to="{ name: 'home' }" class="inline-flex items-center gap-2.5">
@@ -39,6 +41,19 @@ const benefits = ['资金托管，确认后结算', '平台统一定价', '可�
 
 <style scoped>
 .auth { position: relative; min-height: 100vh; overflow: hidden; }
+.auth__glow {
+  position: absolute;
+  inset: -25% auto auto -12%;
+  width: 56vw;
+  max-width: 720px;
+  aspect-ratio: 1;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 40% 40%, rgb(var(--bx-accent-rgb) / 0.16), transparent 62%),
+    radial-gradient(circle at 70% 70%, rgba(106, 111, 240, 0.11), transparent 64%);
+  filter: blur(36px);
+  pointer-events: none;
+}
 .auth__inner {
   position: relative;
   display: grid;

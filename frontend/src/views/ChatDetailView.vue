@@ -115,7 +115,7 @@ onBeforeUnmount(() => {
          会话列表在框内滚动，不再有多少会话就把页面拉多长、把聊天窗顶到页面底部；
          ChatPanel 自带 h-full+内部滚动，填满即可 -->
     <section class="grid min-h-0 flex-1 gap-4 sm:gap-6 xl:grid-cols-[360px_minmax(0,1fr)]">
-      <aside class="surface-card cyber-corner hidden flex-col overflow-hidden p-4 sm:p-5 xl:flex">
+      <aside class="surface-card hidden flex-col overflow-hidden p-4 sm:p-5 xl:flex">
         <div class="mb-4 flex items-center justify-between gap-3 px-2">
           <div>
             <p class="text-xs uppercase tracking-[0.12em] text-primary">列表</p>

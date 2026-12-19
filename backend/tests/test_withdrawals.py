@@ -43,31 +43,54 @@ async def _create_withdrawal(
 
 
 async def test_withdraw_insufficient_balance_rejected(
-    client: AsyncClient, registered_user: dict
+    client: AsyncClient, booster_user: dict
 ):
     """Withdrawing more than available balance is rejected."""
-    resp = await _create_withdrawal(client, registered_user, "50.00")
+    resp = await _create_withdrawal(client, booster_user, "50.00")
     assert resp.status_code == 400
 
     # Nothing was persisted
-    resp = await client.get("/withdrawals/mine", headers=auth_header(registered_user))
+    resp = await client.get("/withdrawals/mine", headers=auth_header(booster_user))
     assert resp.json()["total"] == 0
 
 
 async def test_withdraw_below_minimum_rejected(
-    client: AsyncClient, registered_user: dict
+    client: AsyncClient, booster_user: dict
 ):
-    resp = await _create_withdrawal(client, registered_user, "0.50")
+    resp = await _create_withdrawal(client, booster_user, "0.50")
     assert resp.status_code == 422  # schema requires amount >= 1
 
 
-async def test_withdraw_freezes_balance(
+async def test_boss_cannot_create_withdrawal_403(
     client: AsyncClient, registered_user: dict, admin_user: dict
 ):
-    user_id = registered_user["user"]["id"]
+    """老板账号（USER）禁止自助发起提现。"""
+    await _fund_wallet(client, admin_user, registered_user["user"]["id"], "100.00")
+    resp = await _create_withdrawal(client, registered_user, "40.00")
+    assert resp.status_code == 403
+    assert "老板账号" in resp.json()["detail"]
+
+
+async def test_boss_cannot_upload_withdrawal_qrcode_403(
+    client: AsyncClient, registered_user: dict
+):
+    """老板账号（USER）禁止上传提现收款二维码。"""
+    resp = await client.post(
+        "/withdrawals/qrcode",
+        files={"file": ("qr.png", BytesIO(BIG_PNG[:128]), "image/png")},
+        headers=auth_header(registered_user),
+    )
+    assert resp.status_code == 403
+    assert "老板账号" in resp.json()["detail"]
+
+
+async def test_withdraw_freezes_balance(
+    client: AsyncClient, booster_user: dict, admin_user: dict
+):
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "100.00")
 
-    resp = await _create_withdrawal(client, registered_user, "40.00")
+    resp = await _create_withdrawal(client, booster_user, "40.00")
     assert resp.status_code == 201
     withdrawal = resp.json()
     assert withdrawal["status"] == "PENDING"
@@ -75,13 +98,13 @@ async def test_withdraw_freezes_balance(
     assert withdrawal["channel"] == "ALIPAY"
 
     # Wallet: available decreased, frozen increased
-    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    resp = await client.get("/wallet", headers=auth_header(booster_user))
     wallet = resp.json()
     assert Decimal(str(wallet["available_balance"])) == Decimal("60.00")
     assert Decimal(str(wallet["frozen_balance"])) == Decimal("40.00")
 
     # Freeze ledger entry written with negative amount
-    resp = await client.get("/wallet/transactions", headers=auth_header(registered_user))
+    resp = await client.get("/wallet/transactions", headers=auth_header(booster_user))
     items = resp.json()["items"]
     freeze_txs = [tx for tx in items if tx["type"] == "WITHDRAWAL_FREEZE"]
     assert len(freeze_txs) == 1
@@ -90,17 +113,17 @@ async def test_withdraw_freezes_balance(
     assert Decimal(str(freeze_txs[0]["balance_after"])) == Decimal("60.00")
 
     # Mine listing shows the record
-    resp = await client.get("/withdrawals/mine", headers=auth_header(registered_user))
+    resp = await client.get("/withdrawals/mine", headers=auth_header(booster_user))
     assert resp.status_code == 200
     assert resp.json()["total"] == 1
 
 
 async def test_reject_withdrawal_refunds_frozen(
-    client: AsyncClient, registered_user: dict, admin_user: dict
+    client: AsyncClient, booster_user: dict, admin_user: dict
 ):
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "100.00")
-    resp = await _create_withdrawal(client, registered_user, "40.00")
+    resp = await _create_withdrawal(client, booster_user, "40.00")
     assert resp.status_code == 201
     wid = resp.json()["id"]
 
@@ -126,13 +149,13 @@ async def test_reject_withdrawal_refunds_frozen(
     assert data["reviewed_at"] is not None
 
     # Balance fully restored, frozen cleared
-    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    resp = await client.get("/wallet", headers=auth_header(booster_user))
     wallet = resp.json()
     assert Decimal(str(wallet["available_balance"])) == Decimal("100.00")
     assert Decimal(str(wallet["frozen_balance"])) == Decimal("0.00")
 
     # Refund ledger entry exists
-    resp = await client.get("/wallet/transactions", headers=auth_header(registered_user))
+    resp = await client.get("/wallet/transactions", headers=auth_header(booster_user))
     refund_txs = [
         tx for tx in resp.json()["items"] if tx["type"] == "WITHDRAWAL_REFUND"
     ]
@@ -150,12 +173,12 @@ async def test_reject_withdrawal_refunds_frozen(
 
 
 async def test_approve_then_mark_paid_full_chain(
-    client: AsyncClient, registered_user: dict, admin_user: dict
+    client: AsyncClient, booster_user: dict, admin_user: dict
 ):
     """approve -> mark-paid clears frozen balance and accumulates total_withdrawn."""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "100.00")
-    resp = await _create_withdrawal(client, registered_user, "40.00")
+    resp = await _create_withdrawal(client, booster_user, "40.00")
     wid = resp.json()["id"]
 
     # mark-paid before review -> 400 (only APPROVED can be paid)
@@ -187,7 +210,7 @@ async def test_approve_then_mark_paid_full_chain(
     assert resp.status_code == 400
 
     # After approve: available still 60, frozen still 40
-    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    resp = await client.get("/wallet", headers=auth_header(booster_user))
     wallet = resp.json()
     assert Decimal(str(wallet["available_balance"])) == Decimal("60.00")
     assert Decimal(str(wallet["frozen_balance"])) == Decimal("40.00")
@@ -206,14 +229,14 @@ async def test_approve_then_mark_paid_full_chain(
     assert data["paid_at"] is not None
 
     # Frozen cleared, total_withdrawn accumulated
-    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    resp = await client.get("/wallet", headers=auth_header(booster_user))
     wallet = resp.json()
     assert Decimal(str(wallet["available_balance"])) == Decimal("60.00")
     assert Decimal(str(wallet["frozen_balance"])) == Decimal("0.00")
     assert Decimal(str(wallet["total_withdrawn"])) == Decimal("40.00")
 
     # Paid ledger entry exists with negative amount
-    resp = await client.get("/wallet/transactions", headers=auth_header(registered_user))
+    resp = await client.get("/wallet/transactions", headers=auth_header(booster_user))
     paid_txs = [tx for tx in resp.json()["items"] if tx["type"] == "WITHDRAWAL_PAID"]
     assert len(paid_txs) == 1
     assert Decimal(str(paid_txs[0]["amount"])) == Decimal("-40.00")
@@ -229,11 +252,11 @@ async def test_approve_then_mark_paid_full_chain(
 
 
 async def test_admin_withdrawal_list_has_username(
-    client: AsyncClient, registered_user: dict, admin_user: dict
+    client: AsyncClient, booster_user: dict, admin_user: dict
 ):
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "10.00")
-    resp = await _create_withdrawal(client, registered_user, "5.00")
+    resp = await _create_withdrawal(client, booster_user, "5.00")
     assert resp.status_code == 201
 
     resp = await client.get(
@@ -243,7 +266,7 @@ async def test_admin_withdrawal_list_has_username(
     data = resp.json()
     assert data["total"] == 1
     item = data["items"][0]
-    assert item["username"] == registered_user["user"]["username"]
+    assert item["username"] == booster_user["user"]["username"]
     assert item["user_id"] == user_id
 
     # Status filter with no match returns empty
@@ -270,12 +293,12 @@ async def test_withdrawal_endpoints_require_auth(client: AsyncClient):
 
 
 async def test_admin_withdrawal_actions_require_admin(
-    client: AsyncClient, registered_user: dict, admin_user: dict, booster_user: dict
+    client: AsyncClient, admin_user: dict, booster_user: dict
 ):
     """A regular (non-admin) user cannot call admin withdrawal endpoints."""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "100.00")
-    resp = await _create_withdrawal(client, registered_user, "40.00")
+    resp = await _create_withdrawal(client, booster_user, "40.00")
     wid = resp.json()["id"]
 
     for method, url, payload in (
@@ -366,23 +389,35 @@ def _parse_utc(value: str) -> datetime:
 
 async def test_withdrawal_amount_must_be_whole_yuan(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
     make_captcha,
 ):
     """提现金额只能是整数：50.5 被 422 拦下，字符串/整数形式的整数元都受理。"""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     other = await _register(client, make_captcha, "int_amount@example.com", "IntAmount")
+    promoted = await client.patch(
+        f"/admin/users/{other['user']['id']}",
+        json={"role": "BOOSTER"},
+        headers=auth_header(admin_user),
+    )
+    assert promoted.status_code == 200, promoted.text
+    relogin = await client.post(
+        "/auth/login",
+        json={"email": "int_amount@example.com", "password": "TestPass123"},
+    )
+    assert relogin.status_code == 200, relogin.text
+    other = relogin.json()
     await _fund_wallet(client, admin_user, user_id, "200.00")
     await _fund_wallet(client, admin_user, other["user"]["id"], "200.00")
 
     # 非整数在 schema 层就被拒（ge=1 拦不住 50.5，靠整数校验）
-    resp = await _create_withdrawal(client, registered_user, "50.5")
+    resp = await _create_withdrawal(client, booster_user, "50.5")
     assert resp.status_code == 422
     assert "整数" in resp.text
 
     # 字符串 "50" 与整数 100 都算整数元
-    resp = await _create_withdrawal(client, registered_user, "50")
+    resp = await _create_withdrawal(client, booster_user, "50")
     assert resp.status_code == 201
 
     resp = await client.post(
@@ -398,26 +433,26 @@ async def test_withdrawal_amount_must_be_whole_yuan(
     assert resp.status_code == 201
 
     # 库里落库按两位小数存成 50.00
-    resp = await client.get("/withdrawals/mine", headers=auth_header(registered_user))
+    resp = await client.get("/withdrawals/mine", headers=auth_header(booster_user))
     assert resp.json()["items"][0]["amount"] == "50.00"
     assert resp.json()["total"] == 1
 
 
 async def test_interval_mode_rolling_window_per_user(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
     db_session: AsyncSession,
 ):
     """模式 A：每人每次提现成功后过 N 小时才恢复 1 次机会。"""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "200.00")
 
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 201
 
     # 同一周期内第二次直接被拒
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 400
     assert "提现机会" in resp.json()["detail"]
 
@@ -425,29 +460,29 @@ async def test_interval_mode_rolling_window_per_user(
     await _reset_withdrawal_created_at(
         db_session, user_id=user_id, moment=_utc_naive() - timedelta(hours=25)
     )
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 201
 
     # 再改回 23 小时前 → 还没到 24 小时，仍然拒绝
     await _reset_withdrawal_created_at(
         db_session, user_id=user_id, moment=_utc_naive() - timedelta(hours=23)
     )
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 400
 
 
 async def test_daily_noon_mode_site_wide_window(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
     db_session: AsyncSession,
 ):
     """模式 B：全站统一 [今天 12:00, 明天 12:00) 窗口，窗口内提过就没机会。"""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "200.00")
     await _set_rule(client, admin_user, mode="DAILY_NOON")
 
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 201
 
     # 当前所在的 12 点窗口按运行时刻现算（凌晨跑测试时窗口起点是昨天 12:00），
@@ -463,14 +498,14 @@ async def test_daily_noon_mode_site_wide_window(
     await _reset_withdrawal_created_at(
         db_session, user_id=user_id, moment=window_start - timedelta(minutes=1)
     )
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 201
 
     # 当前窗口内（窗口起点后 1 分钟）→ 机会已用完
     await _reset_withdrawal_created_at(
         db_session, user_id=user_id, moment=window_start + timedelta(minutes=1)
     )
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 400
     assert "提现机会" in resp.json()["detail"]
 
@@ -478,21 +513,21 @@ async def test_daily_noon_mode_site_wide_window(
     await _reset_withdrawal_created_at(
         db_session, user_id=user_id, moment=window_start - timedelta(hours=25)
     )
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 201
 
 
 async def test_rule_change_takes_effect_immediately(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
     db_session: AsyncSession,
 ):
     """改规则即时生效：模式 A 下刚提过，切成模式 B 后同一用户立刻受限。"""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "200.00")
 
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 201
 
     today = _utc_naive().astimezone(PRODUCT_TIMEZONE).date()
@@ -503,27 +538,27 @@ async def test_rule_change_takes_effect_immediately(
     )
 
     # 模式 A 下这条 created_at 是「刚才」，本来还能再提
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 400  # 24 小时未到
 
     await _set_rule(client, admin_user, mode="DAILY_NOON")
 
     # 切到模式 B 后，13:00 落在今天窗口内 → 立刻按新规则拒绝
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 400
     assert "提现机会" in resp.json()["detail"]
 
 
 async def test_rejected_withdrawal_does_not_consume_quota(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
 ):
     """被驳回的提现不占机会：驳回后额度恢复，可再次申请。"""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "200.00")
 
-    resp = await _create_withdrawal(client, registered_user, "40.00")
+    resp = await _create_withdrawal(client, booster_user, "40.00")
     assert resp.status_code == 201
     wid = resp.json()["id"]
 
@@ -534,7 +569,7 @@ async def test_rejected_withdrawal_does_not_consume_quota(
     )
     assert resp.status_code == 200
 
-    resp = await _create_withdrawal(client, registered_user, "40.00")
+    resp = await _create_withdrawal(client, booster_user, "40.00")
     assert resp.status_code == 201
 
 
@@ -587,14 +622,14 @@ async def test_withdrawal_rule_settings_validation_and_permissions(
 
 async def test_withdrawal_quota_endpoint(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
 ):
     """GET /withdrawals/quota：提现一次后机会用完，并给出下次刷新时间。"""
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "200.00")
 
-    resp = await client.get("/withdrawals/quota", headers=auth_header(registered_user))
+    resp = await client.get("/withdrawals/quota", headers=auth_header(booster_user))
     assert resp.status_code == 200
     data = resp.json()
     assert data["available"] is True
@@ -602,11 +637,11 @@ async def test_withdrawal_quota_endpoint(
     assert data["interval_hours"] == 24
     assert data["next_refresh_at"] is None
 
-    resp = await _create_withdrawal(client, registered_user, "10")
+    resp = await _create_withdrawal(client, booster_user, "10")
     assert resp.status_code == 201
     created_at = resp.json()["created_at"]
 
-    resp = await client.get("/withdrawals/quota", headers=auth_header(registered_user))
+    resp = await client.get("/withdrawals/quota", headers=auth_header(booster_user))
     assert resp.status_code == 200
     data = resp.json()
     assert data["available"] is False

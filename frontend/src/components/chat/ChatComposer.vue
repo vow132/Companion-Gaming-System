@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from 'vue'
+import { ImagePlus, SendHorizontal, ShieldCheck } from 'lucide-vue-next'
 import {
   CHAT_IMAGE_ACCEPT,
   chatImageFilesFromClipboard,
@@ -94,10 +95,11 @@ function handlePaste(event) {
 <template>
   <div class="chat-composer">
     <div v-if="!compact" class="chat-security-notice">
-      请勿在聊天中发送账号密码等敏感信息
+      <ShieldCheck :size="13" class="shrink-0 text-ink-3" aria-hidden="true" />
+      <span>请勿在聊天中发送账号密码等敏感信息</span>
     </div>
 
-    <div class="flex items-center gap-2 sm:gap-3">
+    <div class="chat-composer-shell">
       <input
         ref="fileInputRef"
         type="file"
@@ -109,16 +111,16 @@ function handlePaste(event) {
 
       <button
         type="button"
-        class="chat-icon-button"
+        class="chat-icon-button shrink-0"
         :disabled="disabled || sending"
         title="发送图片（支持拖拽或粘贴）"
         aria-label="发送图片，支持拖拽或粘贴"
         @click="openFileDialog"
       >
-        图片
+        <ImagePlus :size="18" :stroke-width="1.8" aria-hidden="true" />
       </button>
 
-      <label class="flex-1">
+      <label class="flex min-w-0 flex-1">
         <span class="sr-only">输入消息</span>
         <textarea
           :value="modelValue"
@@ -134,11 +136,12 @@ function handlePaste(event) {
 
       <button
         type="button"
-        class="btn-primary h-11 min-w-16 justify-center !py-0 sm:min-w-28"
+        class="btn-primary inline-flex h-10 shrink-0 items-center justify-center gap-1.5 !rounded-[12px] !px-4 !py-0 text-sm"
         :disabled="disabled || sending || !modelValue.trim()"
         @click="handleSubmit"
       >
-        {{ sending ? '发送中...' : '发送' }}
+        <SendHorizontal :size="15" aria-hidden="true" />
+        <span>{{ sending ? '发送中' : '发送' }}</span>
       </button>
     </div>
   </div>

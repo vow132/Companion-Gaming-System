@@ -2,6 +2,7 @@
 import { rawKeyFor } from '@/utils/signedImage'
 import SignedImage from '@/components/SignedImage.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { Upload } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useOrdersStore } from '@/stores/orders'
@@ -274,15 +275,23 @@ onMounted(loadOrder)
         <!-- 售后凭证：选填，JPG/PNG，最多 9 张，单张 ≤10MB -->
         <div>
           <label class="label" for="after-sale-images">售后凭证（选填，JPG / PNG / WebP，最多 {{ MAX_FILES }} 张，单张 ≤10MB）</label>
-          <input
-            id="after-sale-images"
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            multiple
-            class="block w-full text-sm text-ink-2 file:mr-3 file:rounded-full file:border-0 file:bg-surface-3 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-ink-1 hover:file:bg-[var(--surface-3-hover)]"
-            :disabled="uploading || images.length >= MAX_FILES"
-            @change="onPick"
-          />
+          <label
+            for="after-sale-images"
+            class="upload-drop-trigger"
+            :class="{ 'upload-drop-trigger--disabled': uploading || images.length >= MAX_FILES }"
+          >
+            <Upload :size="16" aria-hidden="true" />
+            <span>{{ uploading ? '上传中…' : images.length >= MAX_FILES ? '已达上传上限' : '上传售后凭证图片' }}</span>
+            <input
+              id="after-sale-images"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              multiple
+              class="sr-only"
+              :disabled="uploading || images.length >= MAX_FILES"
+              @change="onPick"
+            />
+          </label>
           <p class="helper-text">
             已上传 {{ images.length }}/{{ MAX_FILES }} 张；超过 2MB 会自动压缩后上传。
             <span v-if="uploading" class="text-primary">上传中…</span>

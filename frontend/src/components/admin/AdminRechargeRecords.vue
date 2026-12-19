@@ -9,6 +9,7 @@
  * 前端只负责把「这次操作会对谁的钱做什么」讲清楚，避免误点。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
+import { CreditCard } from 'lucide-vue-next'
 
 import {
   RECHARGE_STATUS_OPTIONS,
@@ -271,7 +272,7 @@ onMounted(() => {
 
     <!-- 空态 -->
     <div v-else-if="!records.length" class="empty-state mt-6">
-      <div class="empty-state__icon" aria-hidden="true">💳</div>
+      <div class="empty-state__icon" aria-hidden="true"><CreditCard :size="22" class="text-ink-3" /></div>
       <h3 class="empty-state__title">
         {{ search || statusFilter ? '没有符合条件的支付记录' : '暂无支付记录' }}
       </h3>

@@ -6,6 +6,7 @@
  * enabled=false 时隐藏缴纳入口，但 deposit_balance>0 仍可转回。
  */
 import { computed, onMounted, ref } from 'vue'
+import { Layers, Lock } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
@@ -288,36 +289,39 @@ onMounted(async () => {
         <p class="mt-2 text-sm text-ink-2">保证金门槛越高，接单等待越短、结账越快。</p>
 
         <div v-if="!overview.tiers.length" class="empty-state mt-6">
-          <div class="empty-state__icon" aria-hidden="true">🪜</div>
+          <div class="empty-state__icon" aria-hidden="true"><Layers :size="22" class="text-ink-3" /></div>
           <h3 class="empty-state__title">暂无权益阶梯</h3>
           <p class="empty-state__copy">管理员配置后，各档位权益会展示在这里。</p>
         </div>
 
         <div v-else class="mt-6 overflow-x-auto">
-          <table class="w-full min-w-[760px] border-collapse text-left text-sm">
+          <table class="data-table min-w-[760px]">
             <thead>
-              <tr class="text-xs uppercase tracking-[0.08em] text-ink-3">
-                <th class="px-3 py-3 font-medium">保证金门槛</th>
-                <th class="px-3 py-3 font-medium">优先接单</th>
-                <th class="px-3 py-3 font-medium">每日接单量</th>
-                <th class="px-3 py-3 font-medium">接单免冻结赔付金</th>
-                <th class="px-3 py-3 font-medium">结账时效</th>
-                <th class="px-3 py-3 font-medium">档位</th>
+              <tr>
+                <th>保证金门槛</th>
+                <th>优先接单</th>
+                <th>每日接单量</th>
+                <th>接单免冻结赔付金</th>
+                <th>结账时效</th>
+                <th>档位</th>
               </tr>
             </thead>
             <tbody>
               <tr
                 v-for="tier in overview.tiers"
                 :key="tier.id"
-                class="border-t border-line-1"
-                :class="isCurrentTier(tier) ? 'bg-primary-soft' : ''"
+                :class="isCurrentTier(tier) ? '!bg-primary-soft' : ''"
               >
-                <td class="px-3 py-3 font-semibold tabular-nums text-ink-1">{{ formatPrice(tier.threshold) }}</td>
-                <td class="px-3 py-3 text-ink-2">{{ formatWaitSeconds(tier.wait_seconds) }}</td>
-                <td class="px-3 py-3 text-ink-2">{{ formatDailyLimit(tier.daily_accept_limit) }}</td>
-                <td class="px-3 py-3 text-ink-2">{{ tier.exempt_compensation ? '✅ 免冻结' : '❌ 需冻结' }}</td>
-                <td class="px-3 py-3 text-ink-2">{{ formatSettleHours(tier.settle_hours) }}</td>
-                <td class="px-3 py-3">
+                <td class="font-semibold tabular-nums text-ink-1">{{ formatPrice(tier.threshold) }}</td>
+                <td class="tabular-nums text-ink-2">{{ formatWaitSeconds(tier.wait_seconds) }}</td>
+                <td class="tabular-nums text-ink-2">{{ formatDailyLimit(tier.daily_accept_limit) }}</td>
+                <td>
+                  <span :class="tier.exempt_compensation ? 'tag !bg-success-soft !text-success' : 'tag !bg-surface-3 !text-ink-2'">
+                    {{ tier.exempt_compensation ? '免冻结' : '需冻结' }}
+                  </span>
+                </td>
+                <td class="text-ink-2">{{ formatSettleHours(tier.settle_hours) }}</td>
+                <td>
                   <span v-if="isCurrentTier(tier)" class="tag !bg-primary-soft !text-primary">当前档位</span>
                   <span v-else-if="tier.enabled === false" class="tag !bg-surface-3 !text-ink-2">已停用</span>
                   <span v-else class="text-ink-3">—</span>
@@ -330,7 +334,7 @@ onMounted(async () => {
     </template>
 
     <section v-else class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">🔒</div>
+      <div class="empty-state__icon" aria-hidden="true"><Lock :size="22" class="text-ink-3" /></div>
       <h3 class="empty-state__title">暂时无法查看保证金</h3>
       <p class="empty-state__copy">{{ loadError || '保证金信息暂不可用，请稍后重试。' }}</p>
     </section>

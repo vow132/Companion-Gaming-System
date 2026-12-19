@@ -85,57 +85,59 @@ onMounted(async () => {
   <BossShell>
     <div class="bx-container max-w-3xl pt-6 md:pt-12">
       <!-- 未登录 -->
-      <section v-if="!authStore.accessToken" class="account">
-        <div class="account__glow" aria-hidden="true" />
-        <p class="relative bx-eyebrow">Welcome</p>
+      <section v-if="!authStore.accessToken" class="bx-black-card">
+        <div class="bx-black-card__glow" aria-hidden="true" />
+        <div class="bx-grain" aria-hidden="true" />
+        <p class="relative bx-eyebrow !text-[rgba(247,245,241,0.52)]">Welcome</p>
         <h1 class="relative bx-display mt-2 text-5xl">登录后开始下单</h1>
-        <p class="relative mt-3 text-sm bx-muted">注册即为老板账号，余额托管，完成后结算。</p>
+        <p class="relative mt-3 text-sm bx-black-card__muted">注册即为老板账号，余额托管，完成后结算。</p>
         <div class="relative mt-6 flex gap-3">
-          <router-link :to="{ name: 'login', query: { redirect: '/me' } }" class="bx-btn bx-btn-primary">登录</router-link>
-          <router-link :to="{ name: 'register' }" class="bx-btn bx-btn-ghost">注册</router-link>
+          <router-link :to="{ name: 'login', query: { redirect: '/me' } }" class="bx-black-card__cta">登录</router-link>
+          <router-link :to="{ name: 'register' }" class="bx-btn !border-[rgba(255,255,255,0.22)] !text-[#f7f5f1] hover:!bg-[rgba(255,255,255,0.08)]">注册</router-link>
         </div>
       </section>
 
       <template v-else>
-        <section class="account">
-          <div class="account__glow" aria-hidden="true" />
+        <section class="bx-black-card">
+          <div class="bx-black-card__glow" aria-hidden="true" />
+          <div class="bx-grain" aria-hidden="true" />
           <div class="relative flex items-center gap-4">
-            <img v-if="user?.avatar_url" :src="user.avatar_url" class="h-16 w-16 rounded-2xl object-cover" alt="" />
+            <img v-if="user?.avatar_url" :src="user.avatar_url" class="h-16 w-16 rounded-2xl border border-white/15 object-cover" alt="" />
             <span v-else class="account__avatar">{{ (user?.username || '?').slice(0, 1) }}</span>
             <div class="min-w-0">
               <p class="truncate text-xl font-semibold">{{ user?.username }}</p>
-              <p class="mt-1 flex items-center gap-2 text-xs bx-muted">
-                <span class="bx-tag bx-tag-quiet">{{ getUserRoleLabel(user?.role) }}</span>
+              <p class="mt-1.5 flex items-center gap-2 text-xs bx-black-card__muted">
+                <span class="bx-black-card__pill">{{ getUserRoleLabel(user?.role) }}</span>
                 <span class="bx-num">ID {{ user?.id }}</span>
               </p>
             </div>
           </div>
-          <div class="relative mt-8 flex items-end justify-between">
+          <div class="relative mt-8 flex items-end justify-between gap-4 border-t border-white/10 pt-5">
             <div>
-              <p class="text-xs bx-faint">可用余额</p>
+              <p class="text-xs tracking-[0.06em] bx-black-card__faint">可用余额</p>
               <p class="mt-1 flex items-baseline gap-1">
-                <span v-if="wallet" class="bx-display text-xl">¥</span>
+                <span v-if="wallet" class="bx-display text-xl text-[#f3dfb0]">¥</span>
                 <span class="bx-display text-5xl bx-num">{{ wallet ? formatMoney(wallet.available_balance) : '—' }}</span>
               </p>
-              <p v-if="walletLoading" class="mt-2 text-xs bx-muted" role="status">正在读取余额…</p>
-              <p v-else-if="walletError" class="mt-2 text-xs bx-muted" role="alert">{{ walletError }} <button type="button" class="underline" @click="loadWallet">重试</button></p>
-              <p v-if="Number(wallet?.frozen_balance) > 0" class="mt-1 text-xs bx-faint bx-num">托管中 ¥{{ formatMoney(wallet.frozen_balance) }}</p>
+              <p v-if="walletLoading" class="mt-2 text-xs bx-black-card__muted" role="status">正在读取余额…</p>
+              <p v-else-if="walletError" class="mt-2 text-xs bx-black-card__muted" role="alert">{{ walletError }} <button type="button" class="underline" @click="loadWallet">重试</button></p>
+              <p v-if="Number(wallet?.frozen_balance) > 0" class="mt-1 text-xs bx-black-card__faint bx-num">托管中 ¥{{ formatMoney(wallet.frozen_balance) }}</p>
             </div>
-            <router-link :to="{ name: 'wallet', query: { recharge: '1' } }" class="bx-btn bx-btn-primary bx-btn-sm">充值</router-link>
+            <router-link :to="{ name: 'wallet', query: { recharge: '1' } }" class="bx-black-card__cta shrink-0">充值</router-link>
           </div>
         </section>
 
         <section class="mt-3 bx-card-flat p-5">
           <div class="flex items-center justify-between">
             <h2 class="font-semibold">我的订单</h2>
-            <router-link :to="{ name: 'boss-orders' }" class="flex items-center gap-1 text-sm bx-muted">全部 <BxIcon name="chevron" :size="14" /></router-link>
+            <router-link :to="{ name: 'boss-orders' }" class="flex items-center gap-1 text-sm bx-muted transition-colors hover:text-[color:var(--bx-ink)]">全部 <BxIcon name="chevron" :size="14" /></router-link>
           </div>
-          <div class="mt-4 grid grid-cols-5 text-center">
+          <div class="mt-4 grid grid-cols-5 divide-x divide-[color:var(--bx-line)] text-center">
             <router-link
               v-for="tab in ORDER_TABS"
               :key="tab.key"
               :to="{ name: 'boss-orders', query: { status: tab.key } }"
-              class="rounded-xl py-2 transition-colors hover:bg-[color:var(--bx-surface-2)]"
+              class="px-1 py-2 transition-colors hover:bg-[color:var(--bx-surface-2)]"
             >
               <span class="bx-display block text-3xl bx-num">{{ counts[tab.key] }}</span>
               <span class="mt-1 block text-xs bx-muted">{{ tab.label }}</span>
@@ -145,11 +147,11 @@ onMounted(async () => {
 
         <ul class="mt-3 overflow-hidden bx-card-flat">
           <li v-for="(link, index) in links" :key="link.key" :class="{ 'border-t bx-hairline': index > 0 }">
-            <router-link :to="link.to" class="flex items-center gap-4 px-5 py-4 transition-colors hover:bg-[color:var(--bx-surface-2)]">
-              <span class="icon"><BxIcon :name="link.icon" :size="18" /></span>
+            <router-link :to="link.to" class="group flex items-center gap-4 px-5 py-4 transition-colors hover:bg-[color:var(--bx-surface-2)]">
+              <span class="icon transition-colors group-hover:text-[color:var(--bx-accent)]"><BxIcon :name="link.icon" :size="18" /></span>
               <span class="flex-1 font-medium">{{ link.label }}</span>
               <span v-if="link.hint" class="text-xs bx-faint">{{ link.hint }}</span>
-              <BxIcon name="chevron" :size="16" class="bx-faint" />
+              <BxIcon name="chevron" :size="16" class="bx-faint transition-transform group-hover:translate-x-0.5" />
             </router-link>
           </li>
         </ul>
@@ -161,25 +163,6 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.account {
-  position: relative;
-  overflow: hidden;
-  padding: 24px;
-  border-radius: 28px;
-  background: var(--bx-surface);
-  border: 1px solid var(--bx-line);
-}
-.account__glow {
-  position: absolute;
-  inset: -40% -20% auto auto;
-  width: 80%;
-  aspect-ratio: 1;
-  border-radius: 999px;
-  background:
-    radial-gradient(circle at 40% 40%, rgb(var(--bx-accent-rgb) / 0.28), transparent 60%),
-    radial-gradient(circle at 70% 70%, rgba(106, 111, 240, 0.22), transparent 60%);
-  filter: blur(10px);
-}
 .account__avatar {
   display: inline-flex;
   height: 64px;
@@ -189,8 +172,9 @@ onMounted(async () => {
   border-radius: 20px;
   font-family: var(--bx-font-display);
   font-size: 32px;
-  background: var(--bx-surface-2);
-  box-shadow: inset 0 0 0 1px var(--bx-line-strong);
+  color: #f7f5f1;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
 }
 .icon {
   display: inline-flex;

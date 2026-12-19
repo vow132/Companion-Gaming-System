@@ -5,7 +5,7 @@ export default { name:'PublishedOrderCard', components:{}, props:{ order:{type:O
 </script>
 <template>
         <article
-          class="catalog-card cyber-corner cursor-pointer"
+          class="catalog-card cursor-pointer"
           @click="goToOrder(order.id)"
         >
           <h2 class="truncate text-[15px] font-semibold text-ink-1">{{ order.title || order.game_name }}</h2>

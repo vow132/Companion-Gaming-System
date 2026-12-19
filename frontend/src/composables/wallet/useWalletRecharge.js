@@ -23,10 +23,17 @@ export function useWalletRecharge(context) {
 
   const showRechargeModal = ref(false)
 
+  const RECHARGE_PRESETS = [50, 100, 200, 500, 1000]
+
   function openRecharge() {
     rechargeError.value = ''
     rechargeMessage.value = { type: '', text: '' }
     showRechargeModal.value = true
+  }
+
+  function openRechargeWithAmount(amount) {
+    rechargeForm.value.amount = String(amount)
+    openRecharge()
   }
 
   function closeRecharge() {
@@ -176,7 +183,9 @@ export function useWalletRecharge(context) {
     rechargeMessage,
     submittingRecharge,
     showRechargeModal,
+    RECHARGE_PRESETS,
     openRecharge,
+    openRechargeWithAmount,
     closeRecharge,
     getRechargeMethodLabel,
     submitPayForm,

@@ -5,6 +5,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { BadgeCheck, ShieldCheck, Sparkles } from 'lucide-vue-next'
 
 import BossShell from '@/components/boss/BossShell.vue'
 import BoosterCard from '@/components/boss/BoosterCard.vue'
@@ -116,6 +117,7 @@ onMounted(() => {
           width="1600" height="1067" alt="" fetchpriority="high"
         />
       </picture>
+      <div class="bx-grain" aria-hidden="true" />
       <div class="home-intro bx-container relative flex flex-col justify-end pb-5 md:min-h-[560px] md:pb-12 md:pt-28">
         <p v-reveal class="bx-reveal bx-eyebrow hidden !text-[color:var(--bx-ink-2)] md:block">{{ siteName }} · 专业电竞护航</p>
         <h1 v-reveal class="bx-reveal bx-display max-w-4xl text-[36px] md:mt-4 md:text-[80px]" style="--bx-delay: 80ms">
@@ -129,6 +131,11 @@ onMounted(() => {
           <input v-model="keyword" type="search" class="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[color:var(--bx-ink-3)]" placeholder="搜索服务、项目或玩法" aria-label="搜索服务" />
           <button type="submit" class="bx-btn bx-btn-primary bx-btn-sm">搜索</button>
         </form>
+        <div v-reveal class="bx-reveal bx-trust-strip mt-4" style="--bx-delay: 300ms" aria-label="平台保障">
+          <span class="bx-trust-item"><ShieldCheck :size="14" style="color: var(--bx-accent)" aria-hidden="true" />资金平台托管</span>
+          <span class="bx-trust-item"><BadgeCheck :size="14" style="color: var(--bx-accent)" aria-hidden="true" />达人实名与试音审核</span>
+          <span class="bx-trust-item"><Sparkles :size="14" style="color: var(--bx-accent)" aria-hidden="true" />不满意可申诉赔付</span>
+        </div>
       </div>
     </section>
 
@@ -267,8 +274,14 @@ onMounted(() => {
   border-radius: 999px;
   background: var(--bx-glass);
   border: 1px solid var(--bx-line-strong);
+  box-shadow: 0 12px 32px -20px rgba(20, 18, 16, 0.3);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  transition: border-color 0.2s var(--bx-ease), box-shadow 0.2s var(--bx-ease);
+}
+.search-bar:focus-within {
+  border-color: var(--bx-accent);
+  box-shadow: 0 0 0 4px var(--bx-accent-soft), 0 16px 36px -22px rgba(20, 18, 16, 0.35);
 }
 .entry-nav {
   display: grid;
@@ -276,8 +289,9 @@ onMounted(() => {
   gap: 1px;
   overflow: hidden;
   border: 1px solid var(--bx-line-strong);
-  border-radius: 16px;
-  background: var(--bx-line-strong);
+  border-radius: 18px;
+  background: var(--bx-line);
+  box-shadow: var(--bx-shadow);
 }
 .entry-card {
   display: grid;
@@ -289,6 +303,7 @@ onMounted(() => {
   background: var(--bx-surface);
   color: var(--bx-ink);
   text-decoration: none;
+  transition: background-color 0.2s var(--bx-ease);
 }
 .entry-card:hover, .entry-card:focus-visible { background: var(--bx-surface-2); }
 .entry-card:focus-visible { outline: 2px solid var(--bx-accent); outline-offset: -3px; }
@@ -301,15 +316,20 @@ onMounted(() => {
   width: 32px;
   height: 32px;
   border: 1px solid var(--bx-line-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   color: var(--bx-ink-2);
+  background: var(--bx-surface-2);
+  transition: transform 0.25s var(--bx-ease), border-color 0.2s;
 }
+.entry-card:hover .entry-card__icon { transform: scale(1.04); border-color: var(--bx-accent); color: var(--bx-accent); }
 .entry-card--publish .entry-card__icon {
-  background: var(--bx-cta);
-  border-color: var(--bx-cta);
-  color: var(--bx-cta-ink);
+  background: linear-gradient(135deg, var(--bx-accent), #c6431e);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 8px 18px -10px rgba(228, 87, 46, 0.72);
 }
-.entry-card__arrow { display: none; }
+.entry-card--publish:hover .entry-card__icon { color: #fff; }
+.entry-card__arrow { display: none; transition: transform 0.22s var(--bx-ease), color 0.2s; }
 @media (min-width: 768px) {
   .entry-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .entry-card { min-height: 88px; padding: 16px; }
@@ -317,16 +337,28 @@ onMounted(() => {
 @media (min-width: 1024px) {
   .entry-card { grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; padding: 20px; }
   .entry-card__icon { width: 40px; height: 40px; border-radius: 12px; }
-  .entry-card__arrow { display: block; color: var(--bx-ink-2); }
-  .entry-card:hover .entry-card__arrow, .entry-card:focus-visible .entry-card__arrow { color: var(--bx-accent); }
+  .entry-card__arrow { display: block; color: var(--bx-ink-3); }
+  .entry-card:hover .entry-card__arrow, .entry-card:focus-visible .entry-card__arrow { color: var(--bx-accent); transform: translateX(3px); }
 }
 .notice {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 14px;
+  overflow: hidden;
+  padding: 12px 16px;
   border-radius: 14px;
   background: var(--bx-surface);
   border: 1px solid var(--bx-line);
+}
+.notice::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--bx-accent);
 }
 </style>

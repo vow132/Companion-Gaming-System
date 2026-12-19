@@ -466,20 +466,20 @@ onUnmounted(() => {
       </div>
 
       <div class="mt-3 overflow-x-auto">
-        <table class="w-full min-w-[880px] text-left text-sm">
+        <table class="data-table min-w-[880px]">
           <thead>
-            <tr class="border-b border-line text-xs text-ink-3">
-              <th class="whitespace-nowrap px-2 py-3 font-medium">时间</th>
-              <th class="whitespace-nowrap px-2 py-3 font-medium">触发方式</th>
-              <th class="px-2 py-3 font-medium">状态</th>
-              <th class="whitespace-nowrap px-2 py-3 font-medium">大小</th>
-              <th class="whitespace-nowrap px-2 py-3 font-medium">耗时</th>
-              <th class="px-2 py-3 font-medium">对象路径</th>
-              <th class="whitespace-nowrap px-2 py-3 font-medium">操作</th>
+            <tr>
+              <th class="whitespace-nowrap">时间</th>
+              <th class="whitespace-nowrap">触发方式</th>
+              <th>状态</th>
+              <th class="whitespace-nowrap">大小</th>
+              <th class="whitespace-nowrap">耗时</th>
+              <th>对象路径</th>
+              <th class="whitespace-nowrap">操作</th>
             </tr>
           </thead>
           <tbody v-if="visibleRuns.length">
-            <tr v-for="run in visibleRuns" :key="run.id" class="border-b border-line/70 align-top">
+            <tr v-for="run in visibleRuns" :key="run.id" class="align-top">
               <td class="whitespace-nowrap px-2 py-3 tabular-nums text-ink-2">{{ formatDateTime(run.started_at) }}</td>
               <td class="whitespace-nowrap px-2 py-3 text-ink-2">{{ triggerLabel(run.trigger) }}</td>
               <td class="px-2 py-3">

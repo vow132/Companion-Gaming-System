@@ -5,6 +5,7 @@
  * 以及可编辑的权益阶梯表（整表提交，门槛不可重复）。
  */
 import { onMounted, reactive, ref } from 'vue'
+import { Layers } from 'lucide-vue-next'
 import { useWalletStore } from '@/stores/wallet'
 
 const store = useWalletStore()
@@ -258,26 +259,26 @@ onMounted(async () => {
         </p>
 
         <div v-if="!form.tiers.length" class="empty-state mt-4">
-          <div class="empty-state__icon" aria-hidden="true">🪜</div>
+          <div class="empty-state__icon" aria-hidden="true"><Layers :size="22" class="text-ink-3" /></div>
           <h3 class="empty-state__title">暂无阶梯</h3>
           <p class="empty-state__copy">点击「添加一行」新增第一档权益。</p>
         </div>
 
         <div v-else class="mt-4 overflow-x-auto">
-          <table class="w-full min-w-[720px] border-collapse text-left text-sm">
+          <table class="data-table min-w-[720px]">
             <thead>
-              <tr class="text-xs uppercase tracking-[0.08em] text-ink-3">
-                <th class="px-2 py-2 font-medium">保证金门槛（元）</th>
-                <th class="px-2 py-2 font-medium">接单等待（秒）</th>
-                <th class="px-2 py-2 font-medium">每日接单量（0点刷新）</th>
-                <th class="px-2 py-2 font-medium">接单免冻结赔付金</th>
-                <th class="px-2 py-2 font-medium">结账时效（小时，留空=按订单）</th>
-                <th class="px-2 py-2 font-medium">启用</th>
-                <th class="px-2 py-2 font-medium">操作</th>
+              <tr>
+                <th>保证金门槛（元）</th>
+                <th>接单等待（秒）</th>
+                <th>每日接单量（0点刷新）</th>
+                <th>接单免冻结赔付金</th>
+                <th>结账时效（小时，留空=按订单）</th>
+                <th>启用</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(tier, index) in form.tiers" :key="index" class="border-t border-line-1">
+              <tr v-for="(tier, index) in form.tiers" :key="index">
                 <td class="px-2 py-2">
                   <input v-model.number="tier.threshold" type="number" min="0" step="0.01" class="input h-10 w-28" />
                 </td>

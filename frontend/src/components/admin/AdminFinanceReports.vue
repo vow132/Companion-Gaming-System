@@ -161,19 +161,19 @@ onMounted(() => {
       </div>
 
       <div class="mt-4 overflow-x-auto">
-        <table class="w-full min-w-[1200px] text-sm">
+        <table class="data-table min-w-[1200px]">
           <thead>
-            <tr class="text-left text-xs text-ink-3">
-              <th v-for="col in tableColumns" :key="col.key" class="whitespace-nowrap py-2 pr-3 font-medium">{{ col.label }}</th>
+            <tr>
+              <th v-for="col in tableColumns" :key="col.key" class="whitespace-nowrap">{{ col.label }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in summary.rows" :key="row.period" class="border-t border-line-1 tabular-nums">
-              <td v-for="col in tableColumns" :key="col.key" class="whitespace-nowrap py-2 pr-3">{{ cell(row, col.key) }}</td>
+            <tr v-for="row in summary.rows" :key="row.period" class="tabular-nums">
+              <td v-for="col in tableColumns" :key="col.key" class="whitespace-nowrap">{{ cell(row, col.key) }}</td>
             </tr>
             <tr v-if="summary.rows.length" class="border-t-2 border-line-2 font-semibold tabular-nums">
-              <td class="py-2 pr-3">合计</td>
-              <td v-for="col in tableColumns.slice(1)" :key="col.key" class="whitespace-nowrap py-2 pr-3">{{ formatPrice(summary.totals[col.key]) }}</td>
+              <td>合计</td>
+              <td v-for="col in tableColumns.slice(1)" :key="col.key" class="whitespace-nowrap">{{ formatPrice(summary.totals[col.key]) }}</td>
             </tr>
           </tbody>
         </table>
@@ -195,15 +195,15 @@ onMounted(() => {
       </div>
       <p v-if="boosterError" class="message-error mt-4">{{ boosterError }}</p>
       <div class="mt-4 overflow-x-auto">
-        <table class="w-full min-w-[760px] text-sm">
+        <table class="data-table min-w-[760px]">
           <thead>
-            <tr class="text-left text-xs text-ink-3">
-              <th v-for="col in boosterColumns" :key="col.key" class="whitespace-nowrap py-2 pr-3 font-medium">{{ col.label }}</th>
+            <tr>
+              <th v-for="col in boosterColumns" :key="col.key" class="whitespace-nowrap">{{ col.label }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in boosters" :key="row.user_id" class="border-t border-line-1 tabular-nums">
-              <td v-for="col in boosterColumns" :key="col.key" class="whitespace-nowrap py-2 pr-3">{{ cell(row, col.key) }}</td>
+            <tr v-for="row in boosters" :key="row.user_id" class="tabular-nums">
+              <td v-for="col in boosterColumns" :key="col.key" class="whitespace-nowrap">{{ cell(row, col.key) }}</td>
             </tr>
           </tbody>
         </table>

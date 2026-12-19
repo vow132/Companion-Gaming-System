@@ -107,7 +107,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
             :to="item.to"
             class="bx-navlink"
             :class="{ 'bx-navlink--active': isActive(item) }"
-          ><span>{{ item.label }}</span><span v-if="item.badge" class="ml-1 bx-tag bx-tag-quiet">{{ item.badge > 99 ? '99+' : item.badge }}</span></router-link>
+          ><span>{{ item.label }}</span><span v-if="item.badge" class="bx-nav-badge ml-1.5">{{ item.badge > 99 ? '99+' : item.badge }}</span></router-link>
         </nav>
 
         <div class="ml-auto flex items-center gap-1">
@@ -123,7 +123,7 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
             class="bx-btn bx-btn-ghost bx-btn-sm ml-1 hidden md:inline-flex"
           >{{ authStore.isAdmin ? '管理后台' : '打手工作台' }}</router-link>
           <router-link v-if="!user" :to="{ name: 'login', query: { redirect: route.fullPath } }" class="bx-btn bx-btn-primary bx-btn-sm ml-1">登录</router-link>
-          <router-link v-else :to="{ name: 'boss-me' }" class="ml-1 hidden md:block" aria-label="我的">
+          <router-link v-else :to="{ name: 'boss-me' }" class="ml-1 hidden rounded-full ring-1 ring-transparent transition-all hover:ring-[color:var(--bx-line-strong)] md:block" aria-label="我的">
             <img v-if="user.avatar_url" :src="user.avatar_url" class="h-9 w-9 rounded-full object-cover" alt="" />
             <span v-else class="bx-avatar h-9 w-9 text-sm">{{ (user.username || '?').slice(0, 1) }}</span>
           </router-link>
@@ -199,6 +199,20 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
 }
 .bx-navlink:hover { color: var(--bx-ink); }
 .bx-navlink--active { color: var(--bx-ink); background: var(--bx-surface-2); box-shadow: inset 0 0 0 1px var(--bx-line); }
+.bx-nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bx-accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
 .bx-icon-btn {
   width: 40px;
   height: 40px;

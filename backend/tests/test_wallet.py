@@ -338,3 +338,111 @@ async def test_wallet_adjust_reads_current_locked_balance(db_session, registered
         await wallets.admin_adjust(cached, amount=Decimal("-30"), operator_id=uid, reason="test")
     assert insufficient.value.status_code == 400
     assert cached.available_balance == Decimal("20.00")
+
+
+async def test_wallet_spending_summary_and_category_filter(
+    client: AsyncClient, registered_user: dict, db_session
+):
+    """GET /wallet returns net total_recharged/total_spent and /transactions supports category."""
+    from app.models.wallet import WalletTransaction, WalletTransactionType
+
+    uid = registered_user["user"]["id"]
+    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    assert resp.status_code == 200
+    wallet = (await db_session.execute(select(Wallet).where(Wallet.user_id == uid))).scalar_one()
+
+    db_session.add_all(
+        [
+            WalletTransaction(
+                wallet_id=wallet.id,
+                type=WalletTransactionType.RECHARGE,
+                amount=Decimal("200.00"),
+                balance_before=Decimal("0.00"),
+                balance_after=Decimal("200.00"),
+                remark="充值",
+            ),
+            WalletTransaction(
+                wallet_id=wallet.id,
+                type=WalletTransactionType.RECHARGE_REVERSAL,
+                amount=Decimal("-20.00"),
+                balance_before=Decimal("200.00"),
+                balance_after=Decimal("180.00"),
+                remark="充值冲正",
+            ),
+            WalletTransaction(
+                wallet_id=wallet.id,
+                type=WalletTransactionType.ORDER_PAYMENT,
+                amount=Decimal("-80.00"),
+                balance_before=Decimal("180.00"),
+                balance_after=Decimal("100.00"),
+                remark="订单打款",
+            ),
+            WalletTransaction(
+                wallet_id=wallet.id,
+                type=WalletTransactionType.SERVICE_FEE_SETTLE,
+                amount=Decimal("-10.00"),
+                balance_before=Decimal("100.00"),
+                balance_after=Decimal("100.00"),
+                remark="平台服务费",
+            ),
+            WalletTransaction(
+                wallet_id=wallet.id,
+                type=WalletTransactionType.COUPON_SUBSIDY,
+                amount=Decimal("5.00"),
+                balance_before=Decimal("100.00"),
+                balance_after=Decimal("100.00"),
+                remark="优惠券补贴",
+            ),
+            WalletTransaction(
+                wallet_id=wallet.id,
+                type=WalletTransactionType.TIP_PAYMENT,
+                amount=Decimal("-10.00"),
+                balance_before=Decimal("100.00"),
+                balance_after=Decimal("90.00"),
+                remark="订单打赏",
+            ),
+            WalletTransaction(
+                wallet_id=wallet.id,
+                type=WalletTransactionType.AFTERSALE_REFUND,
+                amount=Decimal("30.00"),
+                balance_before=Decimal("90.00"),
+                balance_after=Decimal("120.00"),
+                remark="售后退款",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    summary_resp = await client.get("/wallet", headers=auth_header(registered_user))
+    assert summary_resp.status_code == 200
+    summary = summary_resp.json()
+    assert Decimal(str(summary["total_recharged"])) == Decimal("180.00")
+    assert Decimal(str(summary["total_spent"])) == Decimal("65.00")
+
+    spend_resp = await client.get(
+        "/wallet/transactions?category=spend", headers=auth_header(registered_user)
+    )
+    assert spend_resp.status_code == 200
+    assert {tx["type"] for tx in spend_resp.json()["items"]} == {
+        "ORDER_PAYMENT",
+        "SERVICE_FEE_SETTLE",
+        "COUPON_SUBSIDY",
+        "TIP_PAYMENT",
+    }
+
+    recharge_resp = await client.get(
+        "/wallet/transactions?category=recharge", headers=auth_header(registered_user)
+    )
+    assert recharge_resp.status_code == 200
+    assert {tx["type"] for tx in recharge_resp.json()["items"]} == {
+        "RECHARGE",
+        "RECHARGE_REVERSAL",
+    }
+
+    refund_resp = await client.get(
+        "/wallet/transactions?category=refund", headers=auth_header(registered_user)
+    )
+    assert refund_resp.status_code == 200
+    assert {tx["type"] for tx in refund_resp.json()["items"]} == {
+        "AFTERSALE_REFUND",
+    }

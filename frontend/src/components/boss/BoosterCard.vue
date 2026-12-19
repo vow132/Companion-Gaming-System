@@ -226,6 +226,7 @@ onBeforeUnmount(() => { voiceElement.value?.pause() })
 
 <style scoped>
 .booster-card {
+  position: relative;
   --card-border: var(--bx-line-strong);
   --card-surface: var(--bx-surface);
   --plate: #324850;
@@ -234,9 +235,14 @@ onBeforeUnmount(() => { voiceElement.value?.pause() })
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--card-border);
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--card-surface);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--bx-ink) 6%, transparent);
+  box-shadow: var(--bx-shadow);
+  transition: transform 0.35s var(--bx-ease), border-color 0.25s, box-shadow 0.35s var(--bx-ease);
+}
+.booster-card:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--bx-shadow-pop);
 }
 .booster-card--ace {
   --card-border: var(--bx-ace-line);
@@ -244,7 +250,16 @@ onBeforeUnmount(() => { voiceElement.value?.pause() })
   --plate: #6c5431;
   --plate-edge: #382e22;
   --plate-ink: #f9e4b4;
-  box-shadow: 0 0 20px var(--bx-ace-aura);
+  box-shadow: 0 0 24px var(--bx-ace-aura);
+}
+.booster-card--ace::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #e8c97a, transparent);
+  pointer-events: none;
 }
 .booster-card__profile { display: block; }
 .booster-card__cover {
@@ -253,10 +268,12 @@ onBeforeUnmount(() => { voiceElement.value?.pause() })
   display: grid;
   place-items: center;
   aspect-ratio: 1 / 1.06;
+  overflow: hidden;
   color: #fff;
   background: linear-gradient(135deg, var(--plate), var(--plate-edge));
 }
-.booster-card__photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 36%; }
+.booster-card__photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 36%; transition: transform 0.6s var(--bx-ease); }
+.booster-card:hover .booster-card__photo { transform: scale(1.03); }
 .booster-card__cover::after {
   content: '';
   position: absolute;
@@ -291,7 +308,11 @@ onBeforeUnmount(() => { voiceElement.value?.pause() })
   font-weight: 600;
   line-height: 16px;
 }
-.booster-card--ace .booster-card__tier { color: #453015; background: #f4d99d; }
+.booster-card--ace .booster-card__tier {
+  color: #3a270f;
+  background: linear-gradient(135deg, #f8e4b2, #dfba6d);
+  box-shadow: 0 4px 12px -4px rgba(209, 165, 75, 0.55);
+}
 .booster-card__cover-meta {
   inset: auto 12px 12px;
   display: flex;

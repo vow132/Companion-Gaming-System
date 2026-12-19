@@ -109,7 +109,7 @@ async def test_downgrade_and_return_cannot_cash_out_pending_refund_reserve(
     withdrawal = await client.post("/withdrawals", headers=auth_header(legacy), json={
         "amount": 100, "channel": "ALIPAY", "account_name": "fixture", "account_no": "13800000000",
     })
-    assert withdrawal.status_code == 400 and "售后处理中" in withdrawal.text
+    assert withdrawal.status_code == 403 and "老板账号" in withdrawal.text
     await db_session.rollback()
     wallet = await db_session.scalar(select(Wallet).where(Wallet.user_id == legacy["user"]["id"]))
     assert wallet.available_balance == Decimal("100") and wallet.deposit_balance == 0

@@ -1,7 +1,8 @@
 <script>
 import { inject } from 'vue'
+import { ReceiptText } from 'lucide-vue-next'
 
-export default { name: 'AdminAfterSalesPanel', components: {  }, setup() { return inject('admin-panel-context') } }
+export default { name: 'AdminAfterSalesPanel', components: { ReceiptText }, setup() { return inject('admin-panel-context') } }
 </script>
 
 <template>
@@ -37,7 +38,7 @@ export default { name: 'AdminAfterSalesPanel', components: {  }, setup() { retur
       </div>
 
       <div v-else-if="!afterSalesStore.adminAfterSales.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">🧾</div>
+        <div class="empty-state__icon" aria-hidden="true"><ReceiptText :size="22" class="text-ink-3" /></div>
         <h3 class="empty-state__title">暂无售后申请</h3>
         <p class="empty-state__copy">用户提交售后后，会按状态出现在这里。</p>
       </div>
@@ -46,7 +47,7 @@ export default { name: 'AdminAfterSalesPanel', components: {  }, setup() { retur
         <article
           v-for="item in afterSalesStore.adminAfterSales"
           :key="item.id"
-          class="catalog-card cyber-corner"
+          class="catalog-card"
         >
           <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="min-w-0 max-w-full space-y-2">

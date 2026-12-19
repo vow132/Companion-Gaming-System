@@ -2,6 +2,7 @@
 import { publisherPaidAmount } from '@/utils/publisherPaidAmount'
 
 import { provide } from 'vue'
+import { Gamepad2, Inbox } from 'lucide-vue-next'
 import PublishedOrderCard from '@/components/order/PublishedOrderCard.vue'
 
 
@@ -256,7 +257,7 @@ provide('PublishedOrderCard-context', { canManageFunds, goToOrder, getMetaLine, 
       </section>
 
       <section v-else-if="!claimsLoading" class="empty-state">
-        <div class="empty-state__icon" aria-hidden="true">🎮</div>
+        <div class="empty-state__icon" aria-hidden="true"><Gamepad2 :size="22" class="text-ink-3" /></div>
         <!-- 筛选/搜索命中 0 条时不能再说「还没接过单」，否则用户以为数据丢了 -->
         <h2 class="empty-state__title">{{ claimsEmptyTitle }}</h2>
         <p class="empty-state__copy">{{ claimsEmptyCopy }}</p>
@@ -320,7 +321,7 @@ provide('PublishedOrderCard-context', { canManageFunds, goToOrder, getMetaLine, 
       </section>
 
       <section v-else-if="!loading" class="empty-state">
-        <div class="empty-state__icon" aria-hidden="true">🗂️</div>
+        <div class="empty-state__icon" aria-hidden="true"><Inbox :size="22" class="text-ink-3" /></div>
         <!-- 同上：筛选命中 0 条时说「没有符合条件的订单」，不要说「还没有派过单」 -->
         <h2 class="empty-state__title">{{ publishedEmptyTitle }}</h2>
         <p class="empty-state__copy">{{ publishedEmptyCopy }}</p>

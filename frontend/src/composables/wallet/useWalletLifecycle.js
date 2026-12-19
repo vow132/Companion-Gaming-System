@@ -24,7 +24,17 @@ export function useWalletLifecycle(context) {
       // 并行拉取：钱包数据与审核中报名单互不依赖，串行会放大远程库延迟
       // 渠道开关单独一路：拉不到（如 403）不阻塞页面，isChannelEnabled 会按默认全开兜底
       // 售后闸门同样单独一路：拉不到只当无进行中售后，不阻塞钱包页
-      Promise.all([context.refreshAll(), context.fetchReviewClaims(), context.fetchRechargeData(), context.fetchDepositData(), withdrawalSettings.fetchChannels(), context.fetchAfterSaleGuard()])
+      const initTasks = [
+        context.refreshAll(),
+        context.fetchReviewClaims(),
+        context.fetchRechargeData(),
+        context.fetchDepositData(),
+        context.fetchAfterSaleGuard(),
+      ]
+      if (!authStore.isBoss) {
+        initTasks.push(withdrawalSettings.fetchChannels())
+      }
+      Promise.all(initTasks)
       context.countdownTimer = window.setInterval(() => {
         context.now.value = serverNow()
       }, 1000)

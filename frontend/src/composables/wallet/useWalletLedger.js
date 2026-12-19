@@ -19,13 +19,46 @@ export function useWalletLedger(context) {
   const balanceReady = computed(() => walletStore.wallet != null && !walletStore.walletError && !walletStore.walletLoading)
 
   // 统计卡＝白卡同款，仅数字颜色区分语义（文档 5 节：可用余额/提现=ink-1、冻结=warning、收入=success）
-  // 老板只下单不接单：没有「订单收入」，冻结的钱就是发单托管，按老板的说法展示
-  const statCards = computed(() => [
-    { label: '可用余额', field: 'available_balance', valueClass: 'text-ink-1' },
-    { label: authStore.isBoss ? '托管中' : '冻结金额', field: 'frozen_balance', valueClass: 'text-warning' },
-    ...(authStore.isBoss ? [] : [{ label: '累计收入', field: 'total_income', valueClass: 'text-success' }]),
-    { label: '累计提现', field: 'total_withdrawn', valueClass: 'text-ink-1' },
-  ])
+  // 老板只下单不接单：无「累计收入/累计提现」，展示老板视角的「托管中/累计消费/累计充值」
+  const statCards = computed(() => (
+    authStore.isBoss
+      ? [
+          { label: '可用余额', field: 'available_balance', valueClass: 'text-ink-1' },
+          { label: '订单托管中', field: 'frozen_balance', valueClass: 'text-warning' },
+          { label: '累计消费', field: 'total_spent', valueClass: 'text-ink-1' },
+          { label: '累计充值', field: 'total_recharged', valueClass: 'text-success' },
+        ]
+      : [
+          { label: '可用余额', field: 'available_balance', valueClass: 'text-ink-1' },
+          { label: '冻结金额', field: 'frozen_balance', valueClass: 'text-warning' },
+          { label: '累计收入', field: 'total_income', valueClass: 'text-success' },
+          { label: '累计提现', field: 'total_withdrawn', valueClass: 'text-ink-1' },
+        ]
+  ))
+
+  const txCategory = ref('all')
+
+  const txCategoryOptions = computed(() => (
+    authStore.isBoss
+      ? [
+          { value: 'all', label: '全部' },
+          { value: 'spend', label: '点单消费' },
+          { value: 'recharge', label: '充值入账' },
+          { value: 'refund', label: '退款与退回' },
+        ]
+      : [
+          { value: 'all', label: '全部' },
+          { value: 'income', label: '接单收入' },
+          { value: 'withdraw', label: '提现' },
+          { value: 'recharge', label: '充值' },
+        ]
+  ))
+
+  function setTxCategory(category) {
+    if (txCategory.value === category) return
+    txCategory.value = category
+    walletStore.fetchTransactions({ page: 1, category })
+  }
 
   const transactions = computed(() => walletStore.transactions)
 
@@ -67,7 +100,7 @@ export function useWalletLedger(context) {
     if (page < 1 || page > transactionsPagination.value.pages || page === transactionsPagination.value.page) {
       return
     }
-    walletStore.fetchTransactions({ page })
+    walletStore.fetchTransactions({ page, category: txCategory.value })
   }
 
   function handleWithdrawalsPage(page) {
@@ -78,14 +111,21 @@ export function useWalletLedger(context) {
   }
 
   async function refreshAll() {
-    await Promise.all([
+    const tasks = [
       walletStore.fetchMyRecharges({ page: 1 }),
       context.checkCheckoutPayment(),
       walletStore.fetchWallet(),
-      walletStore.fetchTransactions({ page: 1 }),
-      walletStore.fetchMyWithdrawals({ page: 1 }),
-      walletStore.fetchQuota(),
-    ])
+      walletStore.fetchTransactions({ page: 1, category: txCategory.value }),
+    ]
+    if (authStore.isBoss) {
+      tasks.push(context.fetchBossInsights?.())
+    } else {
+      tasks.push(
+        walletStore.fetchMyWithdrawals({ page: 1 }),
+        walletStore.fetchQuota(),
+      )
+    }
+    await Promise.all(tasks)
   }
 
   return {
@@ -95,6 +135,9 @@ export function useWalletLedger(context) {
     balanceText,
     balanceReady,
     statCards,
+    txCategory,
+    txCategoryOptions,
+    setTxCategory,
     transactions,
     transactionsPagination,
     myWithdrawals,

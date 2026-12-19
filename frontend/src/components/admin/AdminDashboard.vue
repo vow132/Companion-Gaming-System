@@ -107,11 +107,11 @@ const pipelineItems = computed(() => {
   if (!overview.value) return []
   const o = overview.value
   return [
-    { key: 'pending', label: '待接单', value: o.pending_orders ?? 0, dot: 'bg-warning', valueClass: 'text-ink-1' },
-    { key: 'active', label: '进行中', value: o.active_orders ?? 0, dot: 'bg-info', valueClass: 'text-ink-1' },
-    { key: 'delivered', label: '待审核', value: o.delivered_orders ?? 0, dot: 'bg-primary', valueClass: 'text-primary' },
-    { key: 'completed', label: '已完成', value: o.completed_orders ?? 0, dot: 'bg-success', valueClass: 'text-success' },
-    { key: 'disputed', label: '争议中', value: o.disputed_orders ?? 0, dot: 'bg-danger', valueClass: Number(o.disputed_orders) > 0 ? 'text-danger' : 'text-ink-1' },
+    { key: 'pending', status: 'PENDING', label: '待接单', value: o.pending_orders ?? 0, dot: 'bg-warning', valueClass: 'text-ink-1' },
+    { key: 'active', status: 'LOCKED', label: '进行中', value: o.active_orders ?? 0, dot: 'bg-info', valueClass: 'text-ink-1' },
+    { key: 'delivered', status: 'DELIVERED', label: '待审核', value: o.delivered_orders ?? 0, dot: 'bg-primary', valueClass: 'text-primary' },
+    { key: 'completed', status: 'COMPLETED', label: '已完成', value: o.completed_orders ?? 0, dot: 'bg-success', valueClass: 'text-success' },
+    { key: 'disputed', status: 'DISPUTED', label: '争议中', value: o.disputed_orders ?? 0, dot: 'bg-danger', valueClass: Number(o.disputed_orders) > 0 ? 'text-danger' : 'text-ink-1' },
   ]
 })
 
@@ -352,8 +352,8 @@ function changeTrendPeriod(period) {
   loadSection('orderTrend')
 }
 
-function goOrders() {
-  router.push({ name: 'admin', query: { tab: 'orders' } })
+function goOrders(status = '') {
+  router.push({ name: 'admin', query: status ? { tab: 'orders', status } : { tab: 'orders' } })
 }
 
 function rankBadgeClass(idx) {
@@ -429,7 +429,7 @@ onBeforeUnmount(() => {
           :key="item.key"
           type="button"
           class="admin-pipeline__cell"
-          @click="goOrders"
+          @click="goOrders(item.status)"
         >
           <span class="flex items-center gap-2 text-xs font-medium text-ink-2">
             <span class="h-2 w-2 rounded-full" :class="item.dot" aria-hidden="true"></span>

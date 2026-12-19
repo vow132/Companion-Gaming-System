@@ -177,28 +177,28 @@ onMounted(() => {
       <button type="button" class="btn-secondary min-h-[40px] !px-4" @click="loadBoosters">搜索</button>
     </div>
     <div class="mt-4 overflow-x-auto">
-      <table class="w-full min-w-[640px] text-sm">
-        <thead class="text-left text-ink-3">
-          <tr class="border-b border-line-1">
-            <th class="py-2 pr-3">打手</th>
-            <th class="py-2 pr-3">等级</th>
-            <th class="py-2 pr-3">状态</th>
-            <th class="py-2 pr-3">可接服务</th>
-            <th class="py-2 text-right">操作</th>
+      <table class="data-table min-w-[640px]">
+        <thead>
+          <tr>
+            <th>打手</th>
+            <th>等级</th>
+            <th>状态</th>
+            <th class="text-right">可接服务</th>
+            <th class="text-right">操作</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="booster in boosters" :key="booster.id" class="border-b border-line-1">
-            <td class="py-3 pr-3"><span class="font-medium text-ink-1">{{ booster.username }}</span> <span class="text-xs text-ink-3">#{{ booster.id }}</span></td>
-            <td class="py-3 pr-3">
+          <tr v-for="booster in boosters" :key="booster.id">
+            <td><span class="font-medium text-ink-1">{{ booster.username }}</span> <span class="font-mono text-xs text-ink-3">#{{ booster.id }}</span></td>
+            <td>
               <select :value="booster.booster_level" class="input min-h-[36px] !w-auto" @change="setLevel(booster, $event.target.value)">
                 <option value="NORMAL">{{ LEVEL_LABEL.NORMAL }}</option>
                 <option value="ACE">{{ LEVEL_LABEL.ACE }}</option>
               </select>
             </td>
-            <td class="py-3 pr-3 text-ink-2">{{ WORK_STATUS_LABEL[booster.work_status] }}</td>
-            <td class="py-3 pr-3 text-ink-2">{{ booster.service_count }} 项</td>
-            <td class="py-3 text-right">
+            <td class="text-ink-2">{{ WORK_STATUS_LABEL[booster.work_status] }}</td>
+            <td class="text-right tabular-nums text-ink-2">{{ booster.service_count }} 项</td>
+            <td class="whitespace-nowrap text-right">
               <a :href="`/boosters/${booster.id}`" target="_blank" rel="noopener" class="btn-ghost !px-3 text-sm">主页</a>
               <button type="button" class="btn-ghost !px-3 text-sm text-danger" @click="demote(booster)">降为老板</button>
             </td>

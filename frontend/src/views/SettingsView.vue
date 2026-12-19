@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { Bell, Database, Lock, User } from 'lucide-vue-next'
 import AccountSettings from '@/components/settings/AccountSettings.vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -18,10 +19,10 @@ const saving = ref(false)
 const message = ref({ type: '', text: '' })
 
 const tabs = [
-  { key: 'account', label: '资料与密码', icon: '' },
-  { key: 'notifications', label: '通知偏好', icon: '🔔' },
-  { key: 'privacy', label: '隐私', icon: '🔒' },
-  { key: 'cache', label: '缓存与数据', icon: '💾' },
+  { key: 'account', label: '资料与密码', icon: User },
+  { key: 'notifications', label: '通知偏好', icon: Bell },
+  { key: 'privacy', label: '隐私', icon: Lock },
+  { key: 'cache', label: '缓存与数据', icon: Database },
 ]
 
 const NOTIFICATION_TYPES = [
@@ -182,11 +183,12 @@ onMounted(async () => {
         <button
           v-for="tab in tabs"
           :key="tab.key"
-          class="filter-pill whitespace-nowrap"
+          class="filter-pill inline-flex items-center gap-1.5 whitespace-nowrap"
           :class="activeTab === tab.key ? 'filter-pill-active' : ''"
           @click="activeTab = tab.key"
         >
-          <span>{{ tab.icon }} {{ tab.label }}</span>
+          <component :is="tab.icon" :size="14" aria-hidden="true" />
+          <span>{{ tab.label }}</span>
         </button>
       </div>
 

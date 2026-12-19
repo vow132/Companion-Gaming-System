@@ -1,6 +1,19 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  ClipboardList,
+  Handshake,
+  Megaphone,
+  MessageSquare,
+  Package,
+  PartyPopper,
+  Star,
+  XCircle,
+} from 'lucide-vue-next'
 
 import ChatConversationList from '@/components/chat/ChatConversationList.vue'
 import ChatUnreadBadge from '@/components/chat/ChatUnreadBadge.vue'
@@ -47,22 +60,22 @@ const notifUnreadSummary = computed(() => (
 ))
 
 const NOTIFICATION_TYPE_META = {
-  ORDER_ACCEPTED: { icon: '📋', label: '接单通知' },
-  ORDER_DELIVERED: { icon: '📦', label: '交付通知' },
-  ORDER_CONFIRMED: { icon: '✅', label: '完成通知' },
-  ORDER_DISPUTED: { icon: '⚠️', label: '争议通知' },
-  ORDER_CANCELLED: { icon: '❌', label: '取消通知' },
-  ORDER_CANCEL_REQUESTED: { icon: '🤝', label: '取消申请待确认' },
-  ORDER_CANCEL_REQUEST_RESOLVED: { icon: '🤝', label: '取消协商结果' },
-  NEW_MESSAGE: { icon: '💬', label: '消息通知' },
-  APPLICATION_APPROVED: { icon: '🎉', label: '申请通过' },
-  APPLICATION_REJECTED: { icon: '😞', label: '申请拒绝' },
-  REVIEW_RECEIVED: { icon: '⭐', label: '评价通知' },
-  SYSTEM_ANNOUNCEMENT: { icon: '📢', label: '系统公告' },
+  ORDER_ACCEPTED: { icon: ClipboardList, tone: 'bg-info-soft text-info', label: '接单通知' },
+  ORDER_DELIVERED: { icon: Package, tone: 'bg-primary-soft text-primary', label: '交付通知' },
+  ORDER_CONFIRMED: { icon: CheckCircle2, tone: 'bg-success-soft text-success', label: '完成通知' },
+  ORDER_DISPUTED: { icon: AlertTriangle, tone: 'bg-warning-soft text-warning', label: '争议通知' },
+  ORDER_CANCELLED: { icon: XCircle, tone: 'bg-danger-soft text-danger', label: '取消通知' },
+  ORDER_CANCEL_REQUESTED: { icon: Handshake, tone: 'bg-warning-soft text-warning', label: '取消申请待确认' },
+  ORDER_CANCEL_REQUEST_RESOLVED: { icon: Handshake, tone: 'bg-info-soft text-info', label: '取消协商结果' },
+  NEW_MESSAGE: { icon: MessageSquare, tone: 'bg-primary-soft text-primary', label: '消息通知' },
+  APPLICATION_APPROVED: { icon: PartyPopper, tone: 'bg-success-soft text-success', label: '申请通过' },
+  APPLICATION_REJECTED: { icon: XCircle, tone: 'bg-danger-soft text-danger', label: '申请拒绝' },
+  REVIEW_RECEIVED: { icon: Star, tone: 'bg-warning-soft text-warning', label: '评价通知' },
+  SYSTEM_ANNOUNCEMENT: { icon: Megaphone, tone: 'bg-primary-soft text-primary', label: '系统公告' },
 }
 
 function typeMeta(type) {
-  return NOTIFICATION_TYPE_META[type] || { icon: '🔔', label: '通知' }
+  return NOTIFICATION_TYPE_META[type] || { icon: Bell, tone: 'bg-surface-3 text-ink-2', label: '通知' }
 }
 
 function formatTime(dateStr) {
@@ -164,7 +177,7 @@ onMounted(async () => {
 
     <!-- Chat Tab -->
     <template v-if="activeTab === 'chat'">
-      <section class="surface-card cyber-corner p-5 sm:p-6 lg:p-8">
+      <section class="surface-card p-5 sm:p-6 lg:p-8">
         <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div>
             <p class="text-sm uppercase tracking-[0.12em] text-primary">列表</p>
@@ -233,29 +246,31 @@ onMounted(async () => {
       </section>
 
       <section v-else-if="notifications.length === 0" class="empty-state !py-14">
-        <div class="empty-state__icon" aria-hidden="true">🔔</div>
+        <div class="empty-state__icon" aria-hidden="true"><Bell :size="22" class="text-ink-3" /></div>
         <h2 class="empty-state__title">暂无通知</h2>
         <p class="empty-state__copy">订单进展和系统公告都会推送到这里。</p>
       </section>
 
-      <section v-else class="space-y-3">
+      <section v-else class="space-y-2.5">
         <button
           v-for="n in notifications"
           :key="n.id"
           type="button"
-          class="surface-card flex w-full items-start gap-4 !rounded-tile p-4 text-left transition-colors duration-base hover:bg-surface-3 sm:p-5"
-          :class="n.is_read ? 'opacity-60' : 'border-l-2 !border-l-primary'"
+          class="surface-card flex w-full items-start gap-3.5 !rounded-[16px] p-4 text-left transition-colors duration-base hover:border-line-2 hover:bg-surface-2 sm:p-5"
+          :class="n.is_read ? 'opacity-65' : 'border-l-[3px] !border-l-primary'"
           @click="handleNotifClick(n)"
         >
-          <span class="mt-0.5 text-2xl">{{ typeMeta(n.type).icon }}</span>
+          <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px]" :class="typeMeta(n.type).tone" aria-hidden="true">
+            <component :is="typeMeta(n.type).icon" :size="17" :stroke-width="1.8" />
+          </span>
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-2">
-              <span class="text-xs text-primary">{{ typeMeta(n.type).label }}</span>
-              <span v-if="!n.is_read" class="h-2 w-2 rounded-full bg-primary"></span>
+              <span class="text-xs font-medium text-primary">{{ typeMeta(n.type).label }}</span>
+              <span v-if="!n.is_read" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
             </div>
             <h3 class="mt-1 text-sm font-semibold text-ink-1">{{ n.title }}</h3>
-            <p class="mt-1 text-sm text-ink-2">{{ n.content }}</p>
-            <p class="mt-2 text-xs text-ink-3">{{ formatTime(n.created_at) }}</p>
+            <p class="mt-1 text-sm leading-6 text-ink-2">{{ n.content }}</p>
+            <p class="mt-2 text-xs tabular-nums text-ink-3">{{ formatTime(n.created_at) }}</p>
           </div>
         </button>
       </section>

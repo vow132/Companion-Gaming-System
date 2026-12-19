@@ -24,7 +24,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.mysql import insert
@@ -34,7 +34,7 @@ from app.core.money import is_whole_yuan, resolve_service_fee_rate
 from app.core.product_time import product_local_date, product_noon_utc, product_wall_text
 from app.models.order import Order
 from app.models.recharge import RechargeOrder, RechargeStatus
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
 from app.models.withdrawal import WithdrawalChannel, WithdrawalRequest, WithdrawalStatus
 from app.models.withdrawal_rule import WithdrawalRefreshMode
@@ -1421,6 +1421,17 @@ class WalletService:
         qrcode_url is expected to be pre-validated by the endpoint (must
         live under the caller's own /uploads/withdrawals/{user_id}/ folder).
         """
+        if user.role == UserRole.USER:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="老板账号暂不支持自助提现，如需退回余额请联系平台客服",
+            )
+        if user.role == UserRole.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="管理员账号不支持自助提现",
+            )
+
         amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
         if amount < Decimal("1.00"):
             raise HTTPException(
@@ -1629,26 +1640,128 @@ class WalletService:
     # Queries
     # ------------------------------------------------------------------
 
+    async def get_wallet_spending_summary(
+        self, wallet_id: int
+    ) -> tuple[Decimal, Decimal]:
+        """Compute cumulative net recharged and net spent amounts from ledger."""
+        abs_amount = func.abs(WalletTransaction.amount)
+        stmt = select(
+            func.coalesce(
+                func.sum(case((WalletTransaction.type == WalletTransactionType.RECHARGE, abs_amount), else_=0)),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((WalletTransaction.type == WalletTransactionType.RECHARGE_REVERSAL, abs_amount), else_=0)),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            WalletTransaction.type.in_(
+                                (
+                                    WalletTransactionType.ORDER_PAYMENT,
+                                    WalletTransactionType.SERVICE_FEE_SETTLE,
+                                    WalletTransactionType.TIP_PAYMENT,
+                                )
+                            ),
+                            abs_amount,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((WalletTransaction.type == WalletTransactionType.COUPON_SUBSIDY, abs_amount), else_=0)),
+                0,
+            ),
+            func.coalesce(
+                func.sum(
+                    case((WalletTransaction.type == WalletTransactionType.COUPON_SUBSIDY_REVERSAL, abs_amount), else_=0)
+                ),
+                0,
+            ),
+            func.coalesce(
+                func.sum(case((WalletTransaction.type == WalletTransactionType.AFTERSALE_REFUND, abs_amount), else_=0)),
+                0,
+            ),
+        ).where(WalletTransaction.wallet_id == wallet_id)
+        (
+            recharged_raw,
+            reversed_raw,
+            spent_raw,
+            subsidy_raw,
+            subsidy_reversed_raw,
+            refunded_raw,
+        ) = (await self._db.execute(stmt)).one()
+        total_recharged = max(
+            _ZERO,
+            (_to_decimal(recharged_raw) - _to_decimal(reversed_raw)).quantize(_CENT, rounding=ROUND_HALF_UP),
+        )
+        net_subsidy = _to_decimal(subsidy_raw) - _to_decimal(subsidy_reversed_raw)
+        total_spent = max(
+            _ZERO,
+            (_to_decimal(spent_raw) - net_subsidy - _to_decimal(refunded_raw)).quantize(_CENT, rounding=ROUND_HALF_UP),
+        )
+        return total_recharged, total_spent
+
     async def list_transactions(
         self,
         user_id: int,
         *,
         page: int = 1,
         page_size: int = 20,
+        category: str | None = None,
     ) -> tuple[list[WalletTransaction], int]:
         """Paginated ledger entries for a user's wallet, newest first."""
         wallet = await self.get_or_create_wallet(user_id)
+        category_types = {
+            "spend": (
+                WalletTransactionType.ESCROW_HOLD,
+                WalletTransactionType.ORDER_PAYMENT,
+                WalletTransactionType.SERVICE_FEE_SETTLE,
+                WalletTransactionType.TIP_PAYMENT,
+                WalletTransactionType.COUPON_SUBSIDY,
+                WalletTransactionType.COUPON_SUBSIDY_REVERSAL,
+            ),
+            "recharge": (
+                WalletTransactionType.RECHARGE,
+                WalletTransactionType.RECHARGE_REVERSAL,
+            ),
+            "refund": (
+                WalletTransactionType.ESCROW_RELEASE,
+                WalletTransactionType.AFTERSALE_REFUND,
+                WalletTransactionType.CANCEL_COMPENSATION_IN,
+                WalletTransactionType.ADMIN_ADJUST,
+            ),
+            "income": (
+                WalletTransactionType.ORDER_INCOME,
+                WalletTransactionType.TIP_INCOME,
+            ),
+            "withdraw": (
+                WalletTransactionType.WITHDRAWAL_FREEZE,
+                WalletTransactionType.WITHDRAWAL_REFUND,
+                WalletTransactionType.WITHDRAWAL_PAID,
+            ),
+        }
+        allowed_types = category_types.get(category) if category and category != "all" else None
 
-        count_result = await self._db.execute(
-            select(func.count(WalletTransaction.id)).where(
-                WalletTransaction.wallet_id == wallet.id
-            )
+        count_query = select(func.count(WalletTransaction.id)).where(
+            WalletTransaction.wallet_id == wallet.id
         )
+        data_query = select(WalletTransaction).where(
+            WalletTransaction.wallet_id == wallet.id
+        )
+        if allowed_types:
+            count_query = count_query.where(WalletTransaction.type.in_(allowed_types))
+            data_query = data_query.where(WalletTransaction.type.in_(allowed_types))
+
+        count_result = await self._db.execute(count_query)
         total = int(count_result.scalar() or 0)
 
         result = await self._db.execute(
-            select(WalletTransaction)
-            .where(WalletTransaction.wallet_id == wallet.id)
+            data_query
             .order_by(WalletTransaction.created_at.desc(), WalletTransaction.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)

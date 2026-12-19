@@ -1,7 +1,8 @@
 <script>
 import { inject } from 'vue'
+import { Gamepad2 } from 'lucide-vue-next'
 
-export default { name: 'AdminGamesPanel', components: {  }, setup() { return inject('admin-panel-context') } }
+export default { name: 'AdminGamesPanel', components: { Gamepad2 }, setup() { return inject('admin-panel-context') } }
 </script>
 
 <template>
@@ -29,7 +30,7 @@ export default { name: 'AdminGamesPanel', components: {  }, setup() { return inj
       </div>
 
       <div v-else-if="!gamesStore.adminGames.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">🎮</div>
+        <div class="empty-state__icon" aria-hidden="true"><Gamepad2 :size="22" class="text-ink-3" /></div>
         <h3 class="empty-state__title">{{ gameStatusFilter ? '该状态下暂无游戏' : '暂无游戏' }}</h3>
         <p class="empty-state__copy">
           {{ gameStatusFilter ? '换个状态筛选试试；也可以新建游戏（默认下架，需手动上架）。' : '点击右上角「新建游戏」创建第一款游戏；新游戏默认下架，需手动上架后才对外展示。' }}
@@ -37,7 +38,7 @@ export default { name: 'AdminGamesPanel', components: {  }, setup() { return inj
       </div>
 
       <div v-else class="mt-6 grid gap-4 xl:grid-cols-2">
-        <article v-for="game in gamesStore.adminGames" :key="game.id" class="catalog-card cyber-corner">
+        <article v-for="game in gamesStore.adminGames" :key="game.id" class="catalog-card">
           <div class="mb-3 flex items-center gap-3"><input v-model="selectedGameIds" type="checkbox" :value="game.id" aria-label="选择游戏" /><img v-if="game.logo_url" :src="game.logo_url" class="h-10 w-10 rounded-tile object-cover" alt="" /><span v-else class="flex h-10 w-10 items-center justify-center rounded-tile bg-surface-3 text-ink-2">{{ game.name.slice(0, 1) }}</span></div>
           <div class="flex items-start justify-between gap-4">
             <div class="min-w-0">

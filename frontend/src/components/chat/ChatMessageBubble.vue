@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { CheckCheck, RotateCcw, ShieldAlert } from 'lucide-vue-next'
 import { formatShortDate } from '@/utils/display'
 
 const props = defineProps({
@@ -106,7 +107,7 @@ function closePreview() {
       </div>
 
       <div
-        class="chat-bubble"
+        class="chat-bubble group/bubble"
         :class="{
           'chat-bubble-self': isSelf,
           'chat-bubble-other': !isSelf && !isAdmin,
@@ -119,13 +120,14 @@ function closePreview() {
           class="chat-bubble-action"
           @click="handleRecall"
         >
-          撤回
+          <RotateCcw :size="11" aria-hidden="true" />
+          <span>撤回</span>
         </button>
 
         <button
           v-if="isImage"
           type="button"
-          class="block overflow-hidden rounded-tile"
+          class="block overflow-hidden rounded-[12px]"
           @click="openPreview"
         >
           <img
@@ -137,22 +139,26 @@ function closePreview() {
 
         <p
           v-else
-          class="whitespace-pre-wrap break-words text-sm leading-7"
+          class="whitespace-pre-wrap break-words text-sm leading-6"
         >
           {{ message.content }}
         </p>
       </div>
 
-      <p v-if="message.meta_json?.risk_reminder" class="mt-2 max-w-full text-xs text-warning" role="status">
-        请通过平台完成交易，勿向陌生人转账。此消息已交运营核查。
+      <p v-if="message.meta_json?.risk_reminder" class="mt-1.5 inline-flex max-w-full items-center gap-1.5 rounded-lg bg-warning-soft px-2.5 py-1 text-xs text-warning" role="status">
+        <ShieldAlert :size="13" class="shrink-0" aria-hidden="true" />
+        <span>请通过平台完成交易，勿向陌生人转账。此消息已交运营核查。</span>
       </p>
 
       <div
-        class="mt-2 flex items-center gap-2 text-[11px] text-ink-3"
+        class="mt-1.5 flex items-center gap-1.5 text-[11px] tabular-nums text-ink-3"
         :class="isSelf ? 'justify-end' : 'justify-start'"
       >
         <span>{{ displayTime }}</span>
-        <span v-if="showReadReceipt && isSelf" class="text-primary">已读</span>
+        <span v-if="showReadReceipt && isSelf" class="inline-flex items-center gap-0.5 text-primary">
+          <CheckCheck :size="13" aria-hidden="true" />
+          <span>已读</span>
+        </span>
       </div>
     </div>
   </div>

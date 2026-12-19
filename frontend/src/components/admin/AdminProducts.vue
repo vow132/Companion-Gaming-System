@@ -268,28 +268,28 @@ onMounted(async () => {
       <p class="empty-state__copy">点击右上角「新建商品」上架第一个平台商品。</p>
     </div>
     <div v-else class="mt-5 overflow-x-auto">
-      <table class="w-full min-w-[720px] text-sm">
-        <thead class="text-left text-ink-3">
-          <tr class="border-b border-line-1">
-            <th class="py-2 pr-3">商品</th>
-            <th class="py-2 pr-3">分类</th>
-            <th class="py-2 pr-3">起价</th>
-            <th class="py-2 pr-3">已售</th>
-            <th class="py-2 pr-3">状态</th>
-            <th class="py-2 text-right">操作</th>
+      <table class="data-table min-w-[720px]">
+        <thead>
+          <tr>
+            <th>商品</th>
+            <th>分类</th>
+            <th class="text-right">起价</th>
+            <th class="text-right">已售</th>
+            <th>状态</th>
+            <th class="text-right">操作</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="item in products" :key="item.id" class="border-b border-line-1">
-            <td class="py-3 pr-3">
+          <tr v-for="item in products" :key="item.id">
+            <td>
               <p class="font-medium text-ink-1">{{ item.title }}</p>
-              <p class="mt-0.5 text-xs text-ink-3">#{{ item.id }}<span v-if="item.is_featured"> · 精选</span><span v-if="item.daily_limit"> · 每日限购 {{ item.daily_limit }}</span></p>
+              <p class="mt-0.5 text-xs tabular-nums text-ink-3">#{{ item.id }}<span v-if="item.is_featured"> · 精选</span><span v-if="item.daily_limit"> · 每日限购 {{ item.daily_limit }}</span></p>
             </td>
-            <td class="py-3 pr-3 text-ink-2">{{ item.category_name || '未分类' }}</td>
-            <td class="py-3 pr-3 text-price">¥{{ formatMoney(item.min_price) }}</td>
-            <td class="py-3 pr-3 text-ink-2">{{ item.sold_count }}</td>
-            <td class="py-3 pr-3"><span class="tag" :class="item.is_active ? '!bg-success-soft !text-success' : ''">{{ item.is_active ? '上架中' : '已下架' }}</span></td>
-            <td class="py-3 text-right">
+            <td class="text-ink-2">{{ item.category_name || '未分类' }}</td>
+            <td class="text-right font-semibold tabular-nums text-price">¥{{ formatMoney(item.min_price) }}</td>
+            <td class="text-right tabular-nums text-ink-2">{{ item.sold_count }}</td>
+            <td><span class="tag" :class="item.is_active ? '!bg-success-soft !text-success' : ''">{{ item.is_active ? '上架中' : '已下架' }}</span></td>
+            <td class="whitespace-nowrap text-right">
               <button type="button" class="btn-ghost !px-3 text-sm" @click="startEdit(item)">编辑</button>
               <button type="button" class="btn-ghost !px-3 text-sm" @click="toggleActive(item)">{{ item.is_active ? '下架' : '上架' }}</button>
               <a :href="`/products/${item.id}`" target="_blank" rel="noopener" class="btn-ghost !px-3 text-sm">预览</a>

@@ -229,13 +229,26 @@ describe('composed page domains execute during real Vue setup', () => {
     expect(hall.hallDigestRetryAt).toBe(0)
   })
 
-  it('renders the real wallet template, routes historical returns and focuses the withdrawal form', async () => {
+  it('renders the real boss wallet template without withdrawal controls and routes historical returns', async () => {
     const view = mountView(WalletView)
     await settle()
     expect(view.text()).toContain('退回历史保证金')
+    expect(view.text()).toContain('快捷充值')
+    expect(view.text()).toContain('我的优惠券')
     expect(view.text()).not.toContain('转入保证金')
+    expect(view.text()).not.toContain('申请提现')
     const link = view.nodes().find(n => n.type === 'a' && n.props.to?.name === 'deposit')
     expect(link).toBeDefined()
+    const withdraw = view.nodes().find(n => n.type === 'button' && n.text.trim() === '提现')
+    expect(withdraw).toBeUndefined()
+  })
+
+  it('renders the booster wallet template and focuses the withdrawal form', async () => {
+    fixture.auth.user.role = 'BOOSTER'
+    fixture.auth.isBooster = true
+    fixture.auth.isBoss = false
+    const view = mountView(WalletView)
+    await settle()
     const withdraw = view.nodes().find(n => n.type === 'button' && n.text.trim() === '提现')
     expect(withdraw?.props.onClick).toBeTypeOf('function')
     view.state.withdrawSectionRef = { scrollIntoView: vi.fn() }

@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { Inbox } from 'lucide-vue-next'
 import { formatCount, formatDateTime, formatOrderPrice, formatPrice } from '@/utils/display'
 import { getClaimSettlementMeta } from '@/utils/order'
 const props = defineProps({ claims: { type:Array,default:()=>[] }, loading:Boolean, pagination:{type:Object,required:true}, now:Number })
@@ -24,7 +25,7 @@ const pendingSettlementClaims = computed(() => props.claims.filter(claim => getC
         <div v-for="n in 2" :key="`review-skeleton-${n}`" class="skeleton h-14 !rounded-tile"></div>
       </div>
       <div v-else-if="!claims.length" class="empty-state mt-4">
-        <div class="empty-state__icon" aria-hidden="true">📭</div>
+        <div class="empty-state__icon" aria-hidden="true"><Inbox :size="22" class="text-ink-3" /></div>
         <h4 class="empty-state__title">暂无交付结算中的订单</h4>
         <p class="empty-state__copy">完成订单并提交汇报后，会在这里查看审核和自动结算进度。</p>
       </div>

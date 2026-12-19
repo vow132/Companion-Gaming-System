@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Layers } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/utils/api'
 import OrderMemoryControls from '@/components/order/OrderMemoryControls.vue'
@@ -387,7 +388,7 @@ onMounted(async () => {
     </template>
 
     <section v-else class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">🃏</div>
+      <div class="empty-state__icon" aria-hidden="true"><Layers :size="22" class="text-ink-3" /></div>
       <h2 class="empty-state__title">服务不存在或暂时不可见</h2>
       <p class="empty-state__copy">这张服务卡片可能已被下架，或者你暂时没有权限查看。</p>
     </section>

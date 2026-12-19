@@ -1,5 +1,6 @@
 <script setup>
 import { safeNote } from '@/utils/safeHtml'
+import { AlertTriangle, Clock, Search } from 'lucide-vue-next'
 
 
 import Lightbox from '@/components/Lightbox.vue'
@@ -902,7 +903,7 @@ const {
     <!-- 拉取 403/404：该订单对本用户已不可见（被其他打手接走/下架/名额满）。
          必须丢掉陈旧快照，明确引导回大厅，而不是留一个点了必失败的接手按钮。 -->
     <section v-else-if="detailGone" class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">⏳</div>
+      <div class="empty-state__icon" aria-hidden="true"><Clock :size="22" class="text-ink-3" /></div>
       <h2 class="empty-state__title">该单已被接走或已下架</h2>
       <p class="empty-state__copy">这条订单刚刚被其他打手接走或已停止接单，看看大厅里的其他订单吧。</p>
       <button type="button" class="btn-secondary mt-4 !px-5 !py-2.5" @click="returnToOrderList">
@@ -913,7 +914,7 @@ const {
     <!-- 拉取失败（多为跨境链路抖动）不能笼统说「订单不存在」：订单还在，
          只是没拿到。给出真实原因和重试入口，避免老板以为订单被删了。 -->
     <section v-else-if="detailError" class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">⚠️</div>
+      <div class="empty-state__icon" aria-hidden="true"><AlertTriangle :size="22" class="text-warning" /></div>
       <h2 class="empty-state__title">订单加载失败</h2>
       <p class="empty-state__copy">{{ detailError }}</p>
       <button type="button" class="btn-secondary mt-4 !px-5 !py-2.5" @click="loadDetail(props.id)">
@@ -922,7 +923,7 @@ const {
     </section>
 
     <section v-else class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">🔍</div>
+      <div class="empty-state__icon" aria-hidden="true"><Search :size="22" class="text-ink-3" /></div>
       <h2 class="empty-state__title">订单不存在</h2>
       <p class="empty-state__copy">这条订单可能已被删除，或没有访问权限。</p>
     </section>

@@ -1188,19 +1188,335 @@
     .od-step { flex-basis: 96px; min-width: 96px; max-width: 96px; }
   }
 
-  /* 钱包页：minmax(0, 1fr) 防止文件上传控件在手机端撑宽页面 */
+  /* 钱包页：显式分区类替代脆弱的 nth-child，避免老板/打手条件渲染错位 */
   .wallet-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .wallet-grid > section { min-width: 0; }
   @media (min-width: 1280px) {
     .wallet-grid {
-      grid-template-columns: 0.92fr 1.08fr;
-      grid-template-areas:
-        "withdraw records"
-        "tx tx";
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+      align-items: start;
     }
-    .wallet-grid > section:nth-child(1) { grid-area: withdraw; }
-    .wallet-grid > section:nth-child(2) { grid-area: tx; }
-    .wallet-grid > section:nth-child(3) { grid-area: records; }
+    .wallet-grid--single {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .wallet-grid__full {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .wallet-hero {
+    position: relative;
+    overflow: hidden;
+    border-radius: 24px;
+    border: 1px solid var(--line-1);
+    background:
+      radial-gradient(640px 260px at 92% -10%, rgba(var(--primary-rgb) / 0.11), transparent 62%),
+      radial-gradient(480px 220px at 0% 110%, rgba(var(--info-rgb) / 0.06), transparent 65%),
+      var(--surface);
+    box-shadow: var(--shadow-card);
+  }
+
+  .wallet-stat-card {
+    position: relative;
+    overflow: hidden;
+    border-radius: 16px;
+    border: 1px solid var(--line-1);
+    background: var(--surface-2);
+    padding: 16px;
+    transition: border-color 0.2s var(--ease-smooth), background-color 0.2s var(--ease-smooth);
+  }
+
+  .wallet-stat-card:hover {
+    border-color: var(--line-2);
+  }
+
+  .wallet-stat-card--primary {
+    border-color: rgba(var(--primary-rgb) / 0.28);
+    background:
+      linear-gradient(180deg, rgba(var(--primary-rgb) / 0.07) 0%, transparent 56%),
+      var(--surface);
+  }
+
+  .wallet-stat-card--primary::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 2px;
+    background: linear-gradient(90deg, var(--primary), rgba(var(--primary-rgb) / 0.25));
+  }
+
+  .wallet-stat-icon {
+    display: inline-flex;
+    height: 30px;
+    width: 30px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9px;
+    border: 1px solid var(--line-1);
+    background: var(--surface);
+    color: var(--text-2);
+  }
+
+  .wallet-stat-card--primary .wallet-stat-icon {
+    border-color: transparent;
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+
+  .wallet-tx-icon {
+    display: inline-flex;
+    height: 36px;
+    width: 36px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    border: 1px solid var(--line-1);
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+
+  .wallet-tx-icon--in {
+    border-color: transparent;
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .wallet-tx-icon--out {
+    border-color: transparent;
+    background: var(--surface-3);
+    color: var(--text-2);
+  }
+
+  .wallet-quick-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    padding: 0 11px;
+    border-radius: 9999px;
+    border: 1px solid var(--line-1);
+    background: var(--surface-2);
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    transition: all 0.16s var(--ease-smooth);
+  }
+
+  .wallet-quick-chip:hover:not(:disabled) {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+
+  .wallet-quick-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .upload-drop-trigger {
+    display: flex;
+    width: 100%;
+    min-height: 52px;
+    cursor: pointer;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border-radius: 14px;
+    border: 1px dashed var(--line-2);
+    background: var(--surface-2);
+    padding: 12px 16px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-2);
+    transition: border-color 0.18s var(--ease-smooth), background-color 0.18s var(--ease-smooth), color 0.18s var(--ease-smooth);
+  }
+
+  .upload-drop-trigger:hover {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+
+  .upload-drop-trigger--disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    pointer-events: none;
+  }
+
+  /* ── Club Boss Wallet (Obsidian & Champagne Gold editorial card) ── */
+  .wallet-boss-hero {
+    position: relative;
+    overflow: hidden;
+    border-radius: 26px;
+    border: 1px solid rgba(243, 223, 176, 0.16);
+    background:
+      linear-gradient(150deg, #1b1815 0%, #141210 58%, #0e0d0b 100%);
+    color: #f7f5f1;
+    box-shadow: 0 22px 48px -26px rgba(15, 13, 10, 0.65);
+  }
+
+  .wallet-boss-hero__glow {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(560px 260px at 94% -12%, rgba(212, 175, 106, 0.24), transparent 62%),
+      radial-gradient(420px 220px at 0% 110%, rgba(235, 120, 88, 0.14), transparent 65%);
+  }
+
+  .wallet-boss-trust {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: 9999px;
+    border: 1px solid rgba(243, 223, 176, 0.22);
+    background: rgba(255, 255, 255, 0.06);
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 500;
+    color: rgba(247, 245, 241, 0.84);
+  }
+
+  .wallet-boss-kpi {
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.045);
+    padding: 11px 10px;
+    backdrop-filter: blur(6px);
+  }
+
+  @media (min-width: 640px) {
+    .wallet-boss-kpi {
+      padding: 14px 16px;
+    }
+  }
+
+  .wallet-boss-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 22px;
+    border-radius: 9999px;
+    background: linear-gradient(135deg, #f3dfb0 0%, #d4af6a 100%);
+    color: #17130d;
+    font-size: 14px;
+    font-weight: 600;
+    transition: transform 0.18s ease, filter 0.18s ease;
+  }
+
+  .wallet-boss-cta:hover:not(:disabled) {
+    filter: brightness(1.05);
+    transform: translateY(-1px);
+  }
+
+  .wallet-boss-cta:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .wallet-boss-cta-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 18px;
+    border-radius: 9999px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f7f5f1;
+    font-size: 14px;
+    font-weight: 500;
+    transition: background-color 0.18s ease, border-color 0.18s ease;
+  }
+
+  .wallet-boss-cta-ghost:hover {
+    border-color: rgba(243, 223, 176, 0.45);
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .wallet-preset-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-height: 62px;
+    border-radius: 16px;
+    border: 1px solid var(--line-1);
+    background: var(--surface-2);
+    color: var(--text-1);
+    padding: 10px 8px;
+    font-variant-numeric: tabular-nums;
+    transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease, color 0.16s ease;
+  }
+
+  .wallet-preset-tile:hover {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+    color: var(--primary);
+    transform: translateY(-1px);
+  }
+
+  .wallet-perk-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    border-radius: 20px;
+    border: 1px solid var(--line-1);
+    background: var(--surface);
+    padding: 18px 20px;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.18s ease, transform 0.18s ease, background-color 0.18s ease;
+  }
+
+  .wallet-perk-card:hover {
+    border-color: var(--line-2);
+    transform: translateY(-2px);
+  }
+
+  .wallet-perk-icon {
+    display: inline-flex;
+    height: 36px;
+    width: 36px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 12px;
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+
+  .wallet-filter-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 0 12px;
+    border-radius: 9999px;
+    border: 1px solid var(--line-1);
+    background: var(--surface-2);
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 500;
+    transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+  }
+
+  .wallet-filter-pill:hover {
+    border-color: var(--line-2);
+    color: var(--text-1);
+  }
+
+  .wallet-filter-pill--active {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 600;
   }
 
 
@@ -1386,41 +1702,77 @@
   }
 
   .chat-panel-header {
-    @apply relative flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:gap-4 sm:px-6;
+    @apply relative flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3.5 sm:gap-4 sm:px-6;
     border-color: var(--line-1);
-  }
-
-  .chat-status-pill {
-    @apply inline-flex items-center rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-primary;
-    background: var(--primary-soft);
-  }
-
-  .chat-conversation-list {
-    @apply space-y-3;
-  }
-
-  .chat-conversation-card {
-    @apply relative w-full rounded-tile p-4 text-left transition-all duration-base ease-smooth;
     background: var(--surface-2);
   }
 
-  .chat-conversation-card:hover {
-    transform: translateY(-1px);
+  .chat-status-pill {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-[0.04em];
     background: var(--surface-3);
+    color: var(--text-2);
+  }
+
+  .chat-status-pill--online,
+  .chat-status-pill:has(.chat-status-dot--online) {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .chat-status-pill--connecting,
+  .chat-status-pill:has(.chat-status-dot--connecting) {
+    background: var(--warning-soft);
+    color: var(--warning);
+  }
+
+  .chat-status-dot {
+    height: 6px;
+    width: 6px;
+    border-radius: 9999px;
+    background: currentColor;
+  }
+
+  .chat-conversation-list {
+    @apply space-y-2;
+  }
+
+  .chat-conversation-card {
+    @apply relative w-full rounded-[14px] p-3.5 text-left transition-all duration-base ease-smooth;
+    border: 1px solid var(--line-1);
+    background: var(--surface);
+  }
+
+  .chat-conversation-card:hover {
+    border-color: var(--line-2);
+    background: var(--surface-2);
   }
 
   .chat-conversation-card-active {
+    border-color: rgba(var(--primary-rgb) / 0.28);
     background: var(--primary-soft);
   }
 
+  .chat-conversation-card-active::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 10px;
+    bottom: 10px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--primary);
+  }
+
   .chat-avatar {
-    @apply flex h-12 w-12 shrink-0 items-center justify-center rounded-tile text-sm font-semibold text-ink-1;
-    background: var(--surface-3);
+    @apply flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] text-sm font-semibold text-ink-1;
+    border: 1px solid var(--line-1);
+    background: var(--surface-2);
   }
 
   .chat-unread-badge {
-    @apply inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-1 text-[10px] font-bold text-on-primary;
+    @apply inline-flex min-w-6 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold text-on-primary;
     background: var(--primary);
+    font-variant-numeric: tabular-nums;
   }
 
   .chat-unread-badge-dot {
@@ -1453,88 +1805,119 @@
   }
 
   .chat-bubble {
-    @apply relative rounded-bubble px-5 py-4 text-left;
+    @apply relative px-4 py-2.5 text-left;
+    border-radius: 18px;
     border: 1px solid var(--line-1);
     background: var(--surface-2);
     color: var(--text-1);
   }
 
   .chat-bubble-self {
+    border-bottom-right-radius: 6px;
     color: var(--on-primary);
-    background: var(--primary);
+    background: linear-gradient(135deg, var(--primary), color-mix(in srgb, var(--primary) 88%, #b93818));
     border-color: transparent;
+    box-shadow: 0 6px 16px -10px rgba(var(--primary-rgb) / 0.55);
   }
 
   .chat-bubble-other {
+    border-bottom-left-radius: 6px;
     color: var(--text-1);
     background: var(--surface-2);
     border-color: var(--line-1);
   }
 
   .chat-bubble-admin {
+    border-bottom-left-radius: 6px;
     color: var(--warning);
     background: var(--warning-soft);
-    border-color: transparent;
+    border-color: rgba(var(--warning-rgb) / 0.25);
   }
 
   .chat-bubble-action {
-    @apply absolute rounded-full px-3 py-1 text-[11px] font-semibold text-primary transition-colors duration-base;
+    @apply absolute inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium text-ink-2 transition-all duration-base;
     top: -12px;
-    right: 16px;
+    right: 12px;
     border: 1px solid var(--line-2);
     background: var(--elevated);
+    box-shadow: var(--shadow-card);
+  }
+
+  @media (min-width: 640px) {
+    .chat-bubble-action {
+      opacity: 0;
+    }
+    .chat-bubble:hover .chat-bubble-action,
+    .chat-bubble:focus-within .chat-bubble-action,
+    .chat-bubble-action:focus-visible {
+      opacity: 1;
+    }
   }
 
   .chat-bubble-action:hover {
+    border-color: rgba(var(--primary-rgb) / 0.35);
+    color: var(--primary);
     background: var(--primary-soft);
   }
 
   .chat-system-message {
-    @apply px-4 py-2 text-center text-xs tracking-[0.04em] text-ink-3;
+    @apply rounded-full px-3.5 py-1 text-center text-[11px] tracking-[0.02em] text-ink-3;
+    background: var(--surface-2);
+    border: 1px solid var(--line-1);
   }
 
   .chat-composer {
-    @apply space-y-1.5 sm:space-y-4;
+    @apply space-y-2;
+  }
+
+  .chat-composer-shell {
+    @apply flex items-center gap-1.5 rounded-[16px] p-1.5 transition-all duration-base sm:gap-2;
+    border: 1px solid var(--line-2);
+    background: var(--surface-2);
+  }
+
+  .chat-composer-shell:focus-within {
+    border-color: var(--primary);
+    background: var(--surface);
+    box-shadow: 0 0 0 3px var(--primary-soft);
   }
 
   .chat-security-notice {
-    @apply rounded-tile px-3 py-1 text-[11px] leading-4 sm:text-xs;
-    color: var(--warning);
-    background: var(--warning-soft);
+    @apply inline-flex items-center gap-1.5 px-1 text-[11px] leading-4 text-ink-3;
   }
 
   .chat-icon-button {
-    @apply inline-flex h-11 min-w-11 items-center justify-center rounded-field px-3 text-sm font-semibold text-primary transition-colors duration-base;
-    background: var(--surface-3);
+    @apply inline-flex h-10 min-w-10 items-center justify-center rounded-[11px] px-2.5 text-sm font-medium text-ink-2 transition-colors duration-base;
+    background: transparent;
   }
 
   .chat-icon-button:hover:not(:disabled) {
-    background: var(--primary-soft);
+    background: var(--surface-3);
+    color: var(--primary);
   }
 
   .chat-icon-button:disabled {
-    opacity: 0.6;
+    opacity: 0.45;
     cursor: not-allowed;
   }
 
   .chat-textarea {
-    @apply w-full resize-none overflow-y-auto rounded-field px-3 text-sm leading-6 text-ink-1 outline-none transition sm:px-4;
-    height: 44px;
-    min-height: 44px;
+    @apply w-full resize-none overflow-y-auto bg-transparent px-2 text-sm leading-6 text-ink-1 outline-none transition placeholder:text-ink-3;
+    height: 40px;
+    min-height: 40px;
     max-height: 120px;
-    padding-top: 10px;
-    padding-bottom: 10px;
-    background: var(--surface-3);
+    padding-top: 8px;
+    padding-bottom: 8px;
     border: none;
   }
 
   @media (min-width: 640px) {
-    .chat-textarea { min-height: 44px; }
+    .chat-textarea { min-height: 40px; }
   }
 
   .chat-textarea:focus {
-    background: var(--surface);
-    box-shadow: 0 0 0 2px var(--primary);
+    outline: none;
+    box-shadow: none;
   }
 
   .chat-search-bar {

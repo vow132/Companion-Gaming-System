@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { Headset, Maximize2, MessageSquare, Search, X } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { resolveConversationTitle } from '@/utils/chat'
@@ -449,7 +450,14 @@ onBeforeUnmount(() => {
         <div class="min-w-0 flex-1">
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <h1 class="truncate text-lg font-semibold text-ink-1">{{ conversationTitle }}</h1>
-            <span class="chat-status-pill shrink-0">{{ socketStatusText }}</span>
+            <span class="chat-status-pill shrink-0">
+              <span
+                class="chat-status-dot"
+                :class="chatStore.socketStatus === 'connected' ? 'chat-status-dot--online' : chatStore.socketStatus === 'connecting' ? 'chat-status-dot--connecting' : ''"
+                aria-hidden="true"
+              ></span>
+              {{ socketStatusText }}
+            </span>
           </div>
           <p class="mt-0.5 truncate text-xs text-ink-2">{{ conversationSubtitle }}</p>
         </div>
@@ -471,23 +479,23 @@ onBeforeUnmount(() => {
             aria-label="搜索消息"
             @click="toggleSearch"
           >
-            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-4.35-4.35M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0z" />
-            </svg>
+            <Search :size="16" aria-hidden="true" />
           </button>
           <button
             v-if="!compact && !hasAdmin && !authStore.isAdmin"
             type="button"
-            class="btn-secondary shrink-0 !min-h-[36px] !px-4 text-xs"
+            class="btn-secondary inline-flex shrink-0 items-center gap-1.5 !min-h-[36px] !px-3.5 text-xs"
             :disabled="invitingAdmin"
             @click="handleInviteAdmin"
           >
-            {{ invitingAdmin ? '呼叫中...' : '呼叫客服' }}
+            <Headset :size="14" aria-hidden="true" />
+            <span>{{ invitingAdmin ? '呼叫中...' : '呼叫客服' }}</span>
           </button>
           <span
             v-else-if="!compact && hasAdmin"
             class="chat-status-pill !bg-warning-soft !text-warning"
           >
+            <Headset :size="12" aria-hidden="true" />
             客服已加入
           </span>
           <button
@@ -499,9 +507,7 @@ onBeforeUnmount(() => {
             data-chat-expand
             @click="emit('expand')"
           >
-            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
-            </svg>
+            <Maximize2 :size="15" aria-hidden="true" />
           </button>
           <button
             v-if="showClose"
@@ -512,9 +518,7 @@ onBeforeUnmount(() => {
             data-chat-close
             @click="emit('close')"
           >
-            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6 6 18" />
-            </svg>
+            <X :size="16" aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -584,11 +588,9 @@ onBeforeUnmount(() => {
         data-chat-close
         @click="emit('close')"
       >
-        <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12M18 6 6 18" />
-        </svg>
+        <X :size="16" aria-hidden="true" />
       </button>
-      <div class="empty-state__icon" aria-hidden="true">💬</div>
+      <div class="empty-state__icon" aria-hidden="true"><MessageSquare :size="22" class="text-ink-3" /></div>
       <p class="empty-state__title">会话不存在</p>
       <p class="empty-state__copy">这个会话可能已被移除，或没有访问权限。</p>
     </div>

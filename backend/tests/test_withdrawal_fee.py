@@ -91,13 +91,13 @@ async def test_withdrawal_fee_snapshot_and_net_payout(
 
 async def test_withdrawal_fee_zero_keeps_legacy_amount(
     client: AsyncClient,
-    registered_user: dict,
+    booster_user: dict,
     admin_user: dict,
     db_session: AsyncSession,
 ):
     """费率为 0 时手续费 0、实际到账=申请金额，保持旧行为。"""
     await _set_fee_rate(db_session, "0.00")
-    user_id = registered_user["user"]["id"]
+    user_id = booster_user["user"]["id"]
     await _fund_wallet(client, admin_user, user_id, "100.00")
 
     resp = await client.post(
@@ -108,7 +108,7 @@ async def test_withdrawal_fee_zero_keeps_legacy_amount(
             "account_name": "张三",
             "account_no": "13800000000",
         },
-        headers=auth_header(registered_user),
+        headers=auth_header(booster_user),
     )
     assert resp.status_code == 201, resp.text
     data = resp.json()

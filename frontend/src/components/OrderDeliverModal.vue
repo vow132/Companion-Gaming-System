@@ -1,6 +1,7 @@
 <script setup>
 import SignedImage from '@/components/SignedImage.vue'
 import { computed, ref, watch } from 'vue'
+import { Upload } from 'lucide-vue-next'
 import { useOrdersStore } from '@/stores/orders'
 import { compressImageFile } from '@/utils/imageCompress'
 
@@ -305,14 +306,21 @@ async function handleSubmit() {
 
           <div>
             <label class="label">汇报图片（{{ requireDeliveryImage ? '本单必传：至少 1 张，' : '可选，' }}常见图片格式，最多 5 张，单张 ≤10MB）</label>
-            <input
-              type="file"
-              accept="image/*,.heic,.heif,.avif,.bmp,.gif"
-              multiple
-              class="block w-full text-sm text-ink-2 file:mr-3 file:rounded-full file:border-0 file:bg-surface-3 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-ink-1 hover:file:bg-[var(--surface-3-hover)]"
-              :disabled="submitting || remainingSlots <= 0"
-              @change="onPick"
-            />
+            <label
+              class="upload-drop-trigger"
+              :class="{ 'upload-drop-trigger--disabled': submitting || remainingSlots <= 0 }"
+            >
+              <Upload :size="16" aria-hidden="true" />
+              <span>{{ remainingSlots <= 0 ? '已达上传上限' : '选择或拍摄汇报图片' }}</span>
+              <input
+                type="file"
+                accept="image/*,.heic,.heif,.avif,.bmp,.gif"
+                multiple
+                class="sr-only"
+                :disabled="submitting || remainingSlots <= 0"
+                @change="onPick"
+              />
+            </label>
             <p class="helper-text">当前已有 {{ effectiveCount }} 张，最多还能上传 {{ remainingSlots }} 张；超过 2MB 会自动压缩，上传失败可重试或移除。</p>
             <p v-if="serverAttachmentCount > 0 && existingAttachments.length === 0" class="helper-text mt-1">
               已保存 {{ serverAttachmentCount }} 张草稿附件；当前页面未传入附件明细，弹窗无法显示具体图片，但可通过删除按钮事件接入服务器删除。

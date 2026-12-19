@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { Layers } from 'lucide-vue-next'
 
 import { useWithdrawalPayoutStore } from '@/stores/withdrawalPayout'
 import { WITHDRAWAL_STATUS_META } from '@/stores/wallet'
@@ -224,13 +225,13 @@ onMounted(() => {
     </div>
 
     <div v-else-if="!batches.length" class="empty-state mt-6">
-      <div class="empty-state__icon" aria-hidden="true">🧾</div>
+      <div class="empty-state__icon" aria-hidden="true"><Layers :size="22" class="text-ink-3" /></div>
       <h3 class="empty-state__title">暂无打款批次</h3>
       <p class="empty-state__copy">在「提现处理」勾选提现单即可创建。</p>
     </div>
 
     <div v-else class="mt-6 space-y-4">
-      <article v-for="batch in batches" :key="batch.id" class="catalog-card cyber-corner">
+      <article v-for="batch in batches" :key="batch.id" class="catalog-card">
         <div class="flex flex-wrap items-start justify-between gap-4">
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">

@@ -83,28 +83,28 @@ onMounted(load)
       <p v-if="commission.enabled" class="mt-2 text-xs text-ink-3">档位只影响按平台统一费率收费的订单；发单人单独设了服务费的订单按订单费率结算。</p>
 
       <h3 class="mt-6 text-sm font-semibold text-ink-1">收入月报（近 6 个月）</h3>
-      <div class="mt-2 overflow-x-auto">
-        <table class="w-full min-w-[520px] text-sm">
+      <div class="mt-3 overflow-x-auto">
+        <table class="data-table min-w-[520px]">
           <thead>
-            <tr class="text-left text-xs text-ink-3">
-              <th class="py-2 pr-3 font-medium">月份</th>
-              <th class="py-2 pr-3 font-medium">结算单数</th>
-              <th class="py-2 pr-3 font-medium">结算收入</th>
-              <th class="py-2 pr-3 font-medium">平台服务费</th>
-              <th class="py-2 pr-3 font-medium">赔偿与扣划</th>
-              <th class="py-2 pr-3 font-medium">净收入</th>
-              <th class="py-2 font-medium">提现到账</th>
+            <tr>
+              <th class="whitespace-nowrap">月份</th>
+              <th class="whitespace-nowrap text-right">结算单数</th>
+              <th class="whitespace-nowrap text-right">结算收入</th>
+              <th class="whitespace-nowrap text-right">平台服务费</th>
+              <th class="whitespace-nowrap text-right">赔偿与扣划</th>
+              <th class="whitespace-nowrap text-right">净收入</th>
+              <th class="whitespace-nowrap text-right">提现到账</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in months" :key="row.month" class="border-t border-line-1 tabular-nums">
-              <td class="py-2 pr-3 text-ink-1">{{ row.month }}</td>
-              <td class="py-2 pr-3">{{ row.settled_orders }}</td>
-              <td class="py-2 pr-3">{{ formatPrice(row.income) }}</td>
-              <td class="py-2 pr-3 text-ink-2">{{ formatPrice(row.service_fee) }}</td>
-              <td class="py-2 pr-3" :class="Number(row.deductions) > 0 ? 'text-danger' : 'text-ink-2'">{{ formatPrice(row.deductions) }}</td>
-              <td class="py-2 pr-3 font-semibold text-success">{{ formatPrice(row.net) }}</td>
-              <td class="py-2 text-ink-2">{{ formatPrice(row.withdrawn) }}</td>
+            <tr v-for="row in months" :key="row.month" class="tabular-nums">
+              <td class="text-ink-1">{{ row.month }}</td>
+              <td class="text-right">{{ row.settled_orders }}</td>
+              <td class="text-right">{{ formatPrice(row.income) }}</td>
+              <td class="text-right text-ink-2">{{ formatPrice(row.service_fee) }}</td>
+              <td class="text-right" :class="Number(row.deductions) > 0 ? 'text-danger' : 'text-ink-2'">{{ formatPrice(row.deductions) }}</td>
+              <td class="text-right font-semibold text-success">{{ formatPrice(row.net) }}</td>
+              <td class="text-right text-ink-2">{{ formatPrice(row.withdrawn) }}</td>
             </tr>
           </tbody>
         </table>

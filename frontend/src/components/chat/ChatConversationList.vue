@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { MessageSquare, Pin } from 'lucide-vue-next'
 import { formatShortDate } from '@/utils/display'
 import { resolveConversationTitle } from '@/utils/chat'
 import { useAuthStore } from '@/stores/auth'
@@ -146,7 +147,7 @@ async function handleTogglePin(event, conversation) {
       v-else-if="!sortedItems.length"
       class="empty-state !py-10"
     >
-      <div class="empty-state__icon" aria-hidden="true">💬</div>
+      <div class="empty-state__icon" aria-hidden="true"><MessageSquare :size="22" class="text-ink-3" /></div>
       <p class="empty-state__title">{{ emptyTitle }}</p>
       <p class="empty-state__copy">{{ emptyDescription }}</p>
     </div>
@@ -186,9 +187,7 @@ async function handleTogglePin(event, conversation) {
                     title="已置顶"
                     aria-label="已置顶"
                   >
-                    <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="m14 4 6 6-3 1-4 5v4l-2-2-2 2v-4l-5-5-1-3 6 1 5-5z" />
-                    </svg>
+                    <Pin :size="13" aria-hidden="true" />
                   </span>
                 </div>
                 <p class="mt-0.5 truncate text-xs text-ink-3">
@@ -206,9 +205,7 @@ async function handleTogglePin(event, conversation) {
                   :aria-label="conversation.is_pinned ? '取消置顶' : '置顶会话'"
                   @click="handleTogglePin($event, conversation)"
                 >
-                  <svg viewBox="0 0 24 24" class="mx-auto h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="m14 4 6 6-3 1-4 5v4l-2-2-2 2v-4l-5-5-1-3 6 1 5-5z" />
-                  </svg>
+                  <Pin :size="14" class="mx-auto" aria-hidden="true" />
                 </button>
               </div>
             </div>

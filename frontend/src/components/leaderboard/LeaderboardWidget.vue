@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Radio, Trophy } from 'lucide-vue-next'
 
 import api from '@/utils/api'
 import { formatPrice } from '@/utils/display'
@@ -349,14 +350,14 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else-if="error && !data" class="leaderboard-empty">
-            <p class="leaderboard-empty__icon" aria-hidden="true">📡</p>
+            <p class="leaderboard-empty__icon flex items-center justify-center" aria-hidden="true"><Radio :size="24" class="text-ink-3" /></p>
             <p class="leaderboard-empty__title">排行榜加载失败</p>
             <p class="leaderboard-empty__copy">{{ error }}</p>
             <button type="button" class="leaderboard-retry" @click="fetchLeaderboard">重新加载</button>
           </div>
 
           <div v-else-if="!hasAnyEntry" class="leaderboard-empty">
-            <p class="leaderboard-empty__icon" aria-hidden="true">🏆</p>
+            <p class="leaderboard-empty__icon flex items-center justify-center" aria-hidden="true"><Trophy :size="24" class="text-ink-3" /></p>
             <p class="leaderboard-empty__title">本期还没有人接单</p>
             <p class="leaderboard-empty__copy">快去大厅抢单，第一单就会出现在这里。</p>
           </div>

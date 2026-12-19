@@ -13,6 +13,7 @@
  * 音量与开关走 PUT 保存，交互保持简单——滑块松手（change）才提交一次。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { Upload } from 'lucide-vue-next'
 import api from '@/utils/api'
 
 const SLOTS = [
@@ -232,15 +233,22 @@ onBeforeUnmount(stopPreview)
         </div>
 
         <div class="mt-4 flex flex-wrap items-center gap-2">
-          <input
-            :ref="(el) => { fileInputRefs[meta.key] = el }"
-            type="file"
-            accept=".mp3,.wav,audio/mpeg,audio/wav"
-            class="input min-h-[44px] w-full sm:w-auto sm:flex-1"
-            :aria-label="`${meta.label} 音频文件`"
-            :disabled="saving === meta.key"
-            @change="fileInputs[meta.key] = $event.target.files?.[0] || null"
-          />
+          <label
+            class="upload-drop-trigger !min-h-[44px] w-full sm:w-auto sm:flex-1"
+            :class="{ 'upload-drop-trigger--disabled': saving === meta.key }"
+          >
+            <Upload :size="15" aria-hidden="true" />
+            <span class="truncate">{{ fileInputs[meta.key]?.name || `选择 ${meta.label} 音频（MP3/WAV）` }}</span>
+            <input
+              :ref="(el) => { fileInputRefs[meta.key] = el }"
+              type="file"
+              accept=".mp3,.wav,audio/mpeg,audio/wav"
+              class="sr-only"
+              :aria-label="`${meta.label} 音频文件`"
+              :disabled="saving === meta.key"
+              @change="fileInputs[meta.key] = $event.target.files?.[0] || null"
+            />
+          </label>
           <button
             type="button"
             class="btn-secondary min-h-[44px] !px-4"

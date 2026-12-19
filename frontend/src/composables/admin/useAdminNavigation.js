@@ -36,7 +36,13 @@ export function useAdminNavigation(context) {
   }
 
   function refreshDashboard(tab = activeTab.value) {
-    if (tab === 'orders') return Promise.all([context.fetchOrders(), context.fetchOrdersOverview()])
+    if (tab === 'orders') {
+      const statusParam = typeof route.query.status === 'string' ? route.query.status : ''
+      if (statusParam && context.orderStatusFilter) {
+        context.orderStatusFilter.value = statusParam
+      }
+      return Promise.all([context.fetchOrders(), context.fetchOrdersOverview()])
+    }
     if (tab === 'games') return context.fetchGamesWithFilter()
     if (tab === 'afterSales') return context.fetchAfterSales(1)
     if (tab === 'withdrawals') return context.fetchWithdrawals(1)

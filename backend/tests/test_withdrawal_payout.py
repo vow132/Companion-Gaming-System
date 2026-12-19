@@ -111,6 +111,18 @@ async def _apply_for_withdrawal(
     """
     user = await _register_user(client, make_captcha, email, username)
     user_id = user["user"]["id"]
+    promoted = await client.patch(
+        f"/admin/users/{user_id}",
+        json={"role": "BOOSTER"},
+        headers=auth_header(admin_user),
+    )
+    assert promoted.status_code == 200, promoted.text
+    relogin = await client.post(
+        "/auth/login",
+        json={"email": email, "password": "TestPass123"},
+    )
+    assert relogin.status_code == 200, relogin.text
+    user = relogin.json()
     await _fund_wallet(client, admin_user, user_id, f"{amount}.00")
     resp = await client.post(
         "/withdrawals",

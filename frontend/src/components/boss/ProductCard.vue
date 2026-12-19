@@ -68,21 +68,37 @@ defineProps({
   overflow: hidden;
   background: var(--bx-surface-2);
 }
+.product-card__media::after {
+  content: '';
+  position: absolute;
+  inset: 60% 0 0;
+  background: linear-gradient(transparent, rgba(12, 10, 9, 0.24));
+  pointer-events: none;
+}
 .product-card__badge {
   position: absolute;
   top: 10px;
   right: 10px;
+  z-index: 1;
   height: 24px;
   padding: 0 10px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   font-size: 11px;
   font-weight: 600;
-  color: #fff;
-  background: rgba(10, 10, 12, 0.55);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f8ecd0;
+  background: rgba(16, 14, 12, 0.68);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(237, 207, 136, 0.36);
+}
+.product-card__badge::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #edcf88;
 }
 @media (max-width: 767px) {
   .product-card--featured-row { display: grid; grid-template-columns: 32% minmax(0, 1fr); }

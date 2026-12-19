@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { Package, ReceiptText, Users } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAdminUsersStore } from '@/stores/adminUsers'
@@ -584,7 +585,7 @@ onMounted(async () => {
 
       <!-- 空态 -->
       <div v-if="!store.users.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">👥</div>
+        <div class="empty-state__icon" aria-hidden="true"><Users :size="22" class="text-ink-3" /></div>
         <h3 class="empty-state__title">暂无用户</h3>
         <p class="empty-state__copy">换个关键词或筛选条件试试。</p>
       </div>
@@ -1010,7 +1011,7 @@ onMounted(async () => {
           </div>
           <div v-else-if="transactionsModal.error" class="message-error mt-5">{{ transactionsModal.error }}</div>
           <div v-else-if="!transactionsModal.items.length" class="empty-state mt-5">
-            <div class="empty-state__icon" aria-hidden="true">🧾</div>
+            <div class="empty-state__icon" aria-hidden="true"><ReceiptText :size="22" class="text-ink-3" /></div>
             <h4 class="empty-state__title">暂无流水记录</h4>
             <p class="empty-state__copy">该用户产生收支后，明细会出现在这里。</p>
           </div>
@@ -1100,7 +1101,7 @@ onMounted(async () => {
           </div>
           <div v-else-if="userOrdersModal.error" class="message-error mt-5">{{ userOrdersModal.error }}</div>
           <div v-else-if="!userOrdersModal.items.length" class="empty-state mt-5">
-            <div class="empty-state__icon" aria-hidden="true">📦</div>
+            <div class="empty-state__icon" aria-hidden="true"><Package :size="22" class="text-ink-3" /></div>
             <h4 class="empty-state__title">暂无接单记录</h4>
             <p class="empty-state__copy">该用户以打手身份接单后，记录会出现在这里。</p>
           </div>

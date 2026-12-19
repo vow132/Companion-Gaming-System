@@ -1,6 +1,7 @@
 <script setup>
 
 import { provide } from 'vue'
+import { Inbox } from 'lucide-vue-next'
 import OrderHallCard from '@/components/order/OrderHallCard.vue'
 
 
@@ -198,7 +199,7 @@ provide('OrderHallCard-context', { isFullOrder, goToOrder, getDesignationBadgeLa
     </section>
 
     <section v-else class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">🗂️</div>
+      <div class="empty-state__icon" aria-hidden="true"><Inbox :size="22" class="text-ink-3" /></div>
       <h2 class="empty-state__title">暂无匹配的订单</h2>
       <p class="empty-state__copy">大厅按已开通的商品和达人等级展示可抢订单。你可以先核对可接服务，或稍后查看新单。</p>
       <router-link v-if="authStore.isBooster" :to="{ name: 'booster-desk' }" class="btn-secondary mt-4">设置可接商品</router-link>

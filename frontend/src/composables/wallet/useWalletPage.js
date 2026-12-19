@@ -12,6 +12,7 @@ import { useDeliveredClaims } from './useDeliveredClaims'
 import { useWalletRecharge } from './useWalletRecharge'
 import { useWalletDeposit } from './useWalletDeposit'
 import { useWalletAfterSaleGuard } from './useWalletAfterSaleGuard'
+import { useBossWalletInsights } from './useBossWalletInsights'
 import { useWalletWithdrawal } from './useWalletWithdrawal'
 import { useWalletLifecycle } from './useWalletLifecycle'
 
@@ -32,6 +33,7 @@ export function useWalletPage() {
   attachPageDomain(context, useWalletRecharge(context))
   attachPageDomain(context, useWalletDeposit(context))
   attachPageDomain(context, useWalletAfterSaleGuard(context))
+  attachPageDomain(context, useBossWalletInsights(context))
   attachPageDomain(context, useWalletWithdrawal(context))
   attachPageDomain(context, useWalletLifecycle(context))
   context.installWalletRechargeEffects()

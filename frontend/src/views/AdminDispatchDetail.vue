@@ -1,6 +1,7 @@
 <script setup>
 import { safeNote } from '@/utils/safeHtml'
 import { computed, onMounted, ref } from 'vue'
+import { Inbox, Search, Upload, Users } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 
 import Lightbox from '@/components/Lightbox.vue'
@@ -930,15 +931,23 @@ onMounted(async () => {
 
           <div>
             <label class="label" for="edit-new-files">补充图片（保存时上传，最多 5 张）</label>
-            <input
-              id="edit-new-files"
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              multiple
-              class="input"
-              :disabled="editPanel.submitting"
-              @change="editPanel.newFiles = $event.target.files"
-            />
+            <label
+              for="edit-new-files"
+              class="upload-drop-trigger"
+              :class="{ 'upload-drop-trigger--disabled': editPanel.submitting }"
+            >
+              <Upload :size="16" aria-hidden="true" />
+              <span>{{ editPanel.newFiles?.length ? `已选择 ${editPanel.newFiles.length} 张新图片（点击重选）` : '选择要补充的订单图片' }}</span>
+              <input
+                id="edit-new-files"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                class="sr-only"
+                :disabled="editPanel.submitting"
+                @change="editPanel.newFiles = $event.target.files"
+              />
+            </label>
             <p v-if="editPanel.newFiles && editPanel.newFiles.length" class="mt-1 text-xs text-ink-2">
               已选择 {{ editPanel.newFiles.length }} 张新图片，保存时上传。
             </p>
@@ -965,7 +974,7 @@ onMounted(async () => {
           <div v-for="n in 2" :key="`claim-skeleton-${n}`" class="skeleton h-14 !rounded-tile"></div>
         </div>
         <div v-else-if="!claims.length" class="empty-state mt-4">
-          <div class="empty-state__icon" aria-hidden="true">🙋</div>
+          <div class="empty-state__icon" aria-hidden="true"><Users :size="22" class="text-ink-3" /></div>
           <h4 class="empty-state__title">暂无接单</h4>
           <p class="empty-state__copy">打手接手订单后会出现在这里。</p>
         </div>
@@ -1008,7 +1017,7 @@ onMounted(async () => {
         </div>
 
         <div v-else-if="!pendingReviewClaims.length && !settledClaims.length" class="empty-state mt-4">
-          <div class="empty-state__icon" aria-hidden="true">📭</div>
+          <div class="empty-state__icon" aria-hidden="true"><Inbox :size="22" class="text-ink-3" /></div>
           <h4 class="empty-state__title">暂无提交</h4>
           <p class="empty-state__copy">打手点击「提交结单」提交汇报后，会出现在这里等待审核。</p>
         </div>
@@ -1148,7 +1157,7 @@ onMounted(async () => {
     </template>
 
     <section v-else class="empty-state">
-      <div class="empty-state__icon" aria-hidden="true">🔍</div>
+      <div class="empty-state__icon" aria-hidden="true"><Search :size="22" class="text-ink-3" /></div>
       <h2 class="empty-state__title">订单不存在</h2>
       <p class="empty-state__copy">这条订单可能已被删除，或没有访问权限。</p>
     </section>

@@ -4,7 +4,7 @@ User-facing endpoints for wallet balances, ledger history and withdrawals.
 """
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 
@@ -52,7 +52,14 @@ async def get_my_wallet(
 ) -> WalletResponse:
     wallet_service = get_wallet_service(db)
     wallet = await wallet_service.get_or_create_wallet(current_user.id)
-    return WalletResponse.model_validate(wallet)
+    total_recharged, total_spent = await wallet_service.get_wallet_spending_summary(wallet.id)
+    base = WalletResponse.model_validate(wallet)
+    return base.model_copy(
+        update={
+            "total_recharged": total_recharged,
+            "total_spent": total_spent,
+        }
+    )
 
 
 @router.get(
@@ -66,12 +73,17 @@ async def list_my_transactions(
     db: DatabaseSession,
     page: Annotated[int, Query(ge=1, description="页码")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="每页数量")] = 20,
+    category: Annotated[
+        Literal["all", "spend", "recharge", "refund", "income", "withdraw"] | None,
+        Query(description="流水分类筛选"),
+    ] = None,
 ) -> WalletTransactionListResponse:
     wallet_service = get_wallet_service(db)
     transactions, total = await wallet_service.list_transactions(
         current_user.id,
         page=page,
         page_size=page_size,
+        category=category,
     )
     return WalletTransactionListResponse(
         items=[WalletTransactionResponse.model_validate(tx) for tx in transactions],
@@ -107,6 +119,11 @@ async def upload_withdrawal_qrcode(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="管理员无需上传提现二维码",
+        )
+    if current_user.role == UserRole.USER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="老板账号暂不支持自助提现，如需退回余额请联系平台客服",
         )
 
     await enforce_user_limit(current_user.id, "withdrawal_qrcode", 10, 60, code="upload_rate_limited")

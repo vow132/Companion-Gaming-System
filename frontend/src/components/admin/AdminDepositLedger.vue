@@ -198,20 +198,20 @@ onMounted(() => load(1))
     </div>
 
     <div class="mt-5 overflow-x-auto">
-      <table class="w-full min-w-[880px] text-left text-sm">
+      <table class="data-table min-w-[880px]">
         <thead>
-          <tr class="border-b border-line text-xs text-ink-3">
-            <th class="whitespace-nowrap px-2 py-3 font-medium">时间</th>
-            <th class="px-2 py-3 font-medium">用户</th>
-            <th class="whitespace-nowrap px-2 py-3 font-medium">方向</th>
-            <th class="whitespace-nowrap px-2 py-3 text-right font-medium">保证金变动</th>
-            <th class="whitespace-nowrap px-2 py-3 text-right font-medium">可用余额变动</th>
-            <th class="px-2 py-3 font-medium">备注</th>
-            <th class="whitespace-nowrap px-2 py-3 font-medium">操作人</th>
+          <tr>
+            <th class="whitespace-nowrap">时间</th>
+            <th>用户</th>
+            <th class="whitespace-nowrap">方向</th>
+            <th class="whitespace-nowrap text-right">保证金变动</th>
+            <th class="whitespace-nowrap text-right">可用余额变动</th>
+            <th>备注</th>
+            <th class="whitespace-nowrap">操作人</th>
           </tr>
         </thead>
         <tbody v-if="items.length">
-          <tr v-for="item in items" :key="item.id" class="border-b border-line/70 align-top">
+          <tr v-for="item in items" :key="item.id" class="align-top">
             <td class="whitespace-nowrap px-2 py-3 tabular-nums text-ink-2">{{ formatDateTime(item.created_at) }}</td>
             <td class="px-2 py-3">
               <p class="font-medium text-ink-1">{{ item.username || `用户 #${item.user_id}` }}</p>

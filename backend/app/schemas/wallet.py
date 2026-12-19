@@ -30,6 +30,8 @@ class WalletResponse(BaseModel):
     )
     total_income: Decimal = Field(description="累计收入")
     total_withdrawn: Decimal = Field(description="累计已提现")
+    total_recharged: Decimal = Field(default=Decimal("0.00"), description="累计充值")
+    total_spent: Decimal = Field(default=Decimal("0.00"), description="累计消费")
 
     model_config = ConfigDict(from_attributes=True)
 

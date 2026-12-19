@@ -51,7 +51,7 @@ export default { name: 'AdminOrdersPanel', components: { Package, Plus }, setup(
       </div>
 
       <div v-else class="mt-6 grid gap-4 xl:grid-cols-2">
-        <article v-for="order in orders" :key="order.id" class="catalog-card admin-order-card cyber-corner cursor-pointer" :class="order.claim_status === 'CLOSED' || order.is_archived || ['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(order.status) ? 'admin-order-card--ended' : ''" @click="goDispatchDetail(order)">
+        <article v-for="order in orders" :key="order.id" class="catalog-card admin-order-card cursor-pointer" :class="order.claim_status === 'CLOSED' || order.is_archived || ['COMPLETED', 'CANCELLED', 'EXPIRED'].includes(order.status) ? 'admin-order-card--ended' : ''" @click="goDispatchDetail(order)">
           <!-- 首行：订单标题 + 状态徽标；次行 #id · 游戏；再一行简介摘要 -->
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-2">
