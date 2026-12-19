@@ -1,6 +1,15 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import {
+  ClipboardList,
+  Coins,
+  Gamepad2,
+  Star,
+  TrendingUp,
+  Trophy,
+  Users,
+} from 'lucide-vue-next'
 
 import DashboardSection from '@/components/admin/DashboardSection.vue'
 import EChart from '@/components/charts/EChart.vue'
@@ -18,7 +27,6 @@ const trendPeriod = ref('day')
 const trendDays = 30
 const periodLabels = { day: '日', week: '周', month: '月' }
 
-// 主题感知：读 CSS 变量的实际值（亮/暗各自取色），class 翻转时 bump 让图表选项重算
 const themeTick = ref(0)
 let themeObserver = null
 
@@ -33,43 +41,92 @@ function cssVar(name, fallback = '#6e6e73') {
 const chartColors = computed(() => {
   void themeTick.value
   return {
-    ink1: cssVar('--text-1', '#1d1d1f'),
-    ink2: cssVar('--text-2', '#6e6e73'),
-    line1: cssVar('--line-1', 'rgba(0,0,0,0.06)'),
-    line2: cssVar('--line-2', 'rgba(0,0,0,0.12)'),
-    primary: cssVar('--primary', '#0071e3'),
-    price: cssVar('--price', '#e8003a'),
+    ink1: cssVar('--text-1', '#141210'),
+    ink2: cssVar('--text-2', '#5f5b55'),
+    ink3: cssVar('--text-3', '#9a958d'),
+    line1: cssVar('--line-1', 'rgba(20,18,16,0.08)'),
+    line2: cssVar('--line-2', 'rgba(20,18,16,0.16)'),
+    primary: cssVar('--primary', '#d9532b'),
+    price: cssVar('--price', '#d9532b'),
     success: cssVar('--success', '#248a3d'),
     warning: cssVar('--warning', '#b25000'),
     danger: cssVar('--danger', '#d70015'),
     info: cssVar('--info', '#0071e3'),
     surface: cssVar('--surface', '#ffffff'),
+    elevated: cssVar('--elevated', '#ffffff'),
   }
 })
 
-const overviewCards = computed(() => {
+const completionRate = computed(() => {
+  const total = Number(overview.value?.total_orders || 0)
+  const completed = Number(overview.value?.completed_orders || 0)
+  if (!total) return '0.0'
+  return ((completed / total) * 100).toFixed(1)
+})
+
+const northStarCards = computed(() => {
   if (!overview.value) return []
   const o = overview.value
   return [
-    { label: '总用户', value: o.total_users, color: 'text-ink-1' },
-    { label: '打手', value: o.total_boosters, color: 'text-info' },
-    { label: '总派单', value: o.total_orders, color: 'text-ink-1' },
-    { label: '成交额', value: formatMoneyFixed(o.total_revenue), color: 'text-price' },
-    // 平台服务费净收入（仅后台可见）：订单服务费收入减去售后退款时平台
-    // 承担的服务费，累计与本月同卡展示。后端金额可能以字符串下发（Decimal
-    // 序列化），统一交给 formatMoneyFixed 做数值归一。
+    {
+      label: '成交总额',
+      value: formatMoneyFixed(o.total_revenue),
+      hint: `累计完成 ${o.completed_orders ?? 0} 笔订单`,
+      icon: TrendingUp,
+      accent: 'text-price',
+      iconTone: 'text-primary bg-primary-soft border-transparent',
+    },
     {
       label: '服务费净收入',
       value: formatMoneyFixed(o.service_fee_total),
       hint: `本月净收入 ${formatMoneyFixed(o.service_fee_month)}`,
-      color: 'text-success',
+      icon: Coins,
+      accent: 'text-success',
+      iconTone: 'text-success bg-success-soft border-transparent',
     },
-    { label: '待接单', value: o.pending_orders, color: 'text-warning' },
-    { label: '进行中', value: o.active_orders, color: 'text-info' },
-    { label: '待审核', value: o.delivered_orders, color: 'text-warning' },
-    { label: '已完成', value: o.completed_orders, color: 'text-success' },
-    { label: '争议', value: o.disputed_orders, color: 'text-danger' },
+    {
+      label: '总派单量',
+      value: String(o.total_orders ?? 0),
+      hint: `整体完成率 ${completionRate.value}%`,
+      icon: ClipboardList,
+      accent: 'text-ink-1',
+      iconTone: 'text-info bg-info-soft border-transparent',
+    },
+    {
+      label: '平台用户',
+      value: String(o.total_users ?? 0),
+      hint: `认证打手 ${o.total_boosters ?? 0} 人`,
+      icon: Users,
+      accent: 'text-ink-1',
+      iconTone: 'text-ink-1 bg-surface-3 border-transparent',
+    },
   ]
+})
+
+const pipelineItems = computed(() => {
+  if (!overview.value) return []
+  const o = overview.value
+  return [
+    { key: 'pending', label: '待接单', value: o.pending_orders ?? 0, dot: 'bg-warning', valueClass: 'text-ink-1' },
+    { key: 'active', label: '进行中', value: o.active_orders ?? 0, dot: 'bg-info', valueClass: 'text-ink-1' },
+    { key: 'delivered', label: '待审核', value: o.delivered_orders ?? 0, dot: 'bg-primary', valueClass: 'text-primary' },
+    { key: 'completed', label: '已完成', value: o.completed_orders ?? 0, dot: 'bg-success', valueClass: 'text-success' },
+    { key: 'disputed', label: '争议中', value: o.disputed_orders ?? 0, dot: 'bg-danger', valueClass: Number(o.disputed_orders) > 0 ? 'text-danger' : 'text-ink-1' },
+  ]
+})
+
+const totalGamesOrders = computed(() => {
+  if (!gameDist.value?.items?.length) return 0
+  return gameDist.value.items.reduce((sum, item) => sum + Number(item.count || 0), 0)
+})
+
+const baseTooltip = (c) => ({
+  backgroundColor: c.elevated,
+  borderColor: c.line2,
+  borderWidth: 1,
+  padding: [10, 14],
+  textStyle: { color: c.ink1, fontSize: 12 },
+  extraCssText: 'border-radius: 10px; box-shadow: 0 12px 28px rgba(0,0,0,0.12);',
 })
 
 const orderTrendOption = computed(() => {
@@ -79,44 +136,70 @@ const orderTrendOption = computed(() => {
   void themeTick.value
   return {
     backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis' },
-    legend: { data: ['派单数', '金额'], textStyle: { color: c.ink2 } },
-    grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+    tooltip: { ...baseTooltip(c), trigger: 'axis' },
+    legend: {
+      top: 0,
+      right: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: { color: c.ink2, fontSize: 12 },
+      data: ['派单数', '金额'],
+    },
+    grid: { left: 8, right: 12, top: 58, bottom: 8, containLabel: true },
     xAxis: {
       type: 'category',
       data: pts.map((p) => p.date),
-      axisLabel: { color: c.ink2, fontSize: 11 },
-      axisLine: { lineStyle: { color: c.line2 } },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: c.ink3, fontSize: 11, margin: 12 },
     },
     yAxis: [
-      { type: 'value', name: '派单数', axisLabel: { color: c.ink2 }, splitLine: { lineStyle: { color: c.line1 } } },
-      { type: 'value', name: '金额(¥)', axisLabel: { color: c.ink2 }, splitLine: { show: false } },
+      {
+        type: 'value',
+        name: '单数',
+        nameGap: 12,
+        nameTextStyle: { color: c.ink3, fontSize: 11 },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: c.ink3, fontSize: 11 },
+        splitLine: { lineStyle: { color: c.line1, type: 'dashed' } },
+      },
+      {
+        type: 'value',
+        name: '金额 (¥)',
+        nameGap: 12,
+        nameTextStyle: { color: c.ink3, fontSize: 11 },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: c.ink3, fontSize: 11 },
+        splitLine: { show: false },
+      },
     ],
     series: [
       {
         name: '派单数',
         type: 'bar',
+        barMaxWidth: 22,
         data: pts.map((p) => p.count),
-        itemStyle: { color: c.primary, borderRadius: [4, 4, 0, 0] },
+        itemStyle: { color: hexToRgba(c.info, 0.78), borderRadius: [6, 6, 0, 0] },
       },
       {
         name: '金额',
         type: 'line',
         yAxisIndex: 1,
         data: pts.map((p) => p.revenue),
-        smooth: true,
-        lineStyle: { color: c.price, width: 2 },
-        itemStyle: { color: c.price },
+        smooth: 0.35,
+        showSymbol: false,
+        symbolSize: 7,
+        lineStyle: { color: c.primary, width: 2.5 },
+        itemStyle: { color: c.primary },
         areaStyle: {
           color: {
             type: 'linear',
-            x: 0,
-            y: 0,
-            x2: 0,
-            y2: 1,
+            x: 0, y: 0, x2: 0, y2: 1,
             colorStops: [
-              { offset: 0, color: hexToRgba(c.price, 0.18) },
-              { offset: 1, color: hexToRgba(c.price, 0) },
+              { offset: 0, color: hexToRgba(c.primary, 0.22) },
+              { offset: 1, color: hexToRgba(c.primary, 0.0) },
             ],
           },
         },
@@ -130,19 +213,30 @@ const gameDistOption = computed(() => {
   const items = gameDist.value.items
   const c = chartColors.value
   void themeTick.value
+  const palette = [c.primary, c.info, c.success, '#7c6af0', '#e09f2d', '#1fa6a0', '#c75b7a', '#6b7280']
   return {
     backgroundColor: 'transparent',
-    tooltip: { trigger: 'item', formatter: '{b}: {c}单 ({d}%)' },
-    legend: { type: 'scroll', bottom: 0, textStyle: { color: c.ink2, fontSize: 11 } },
+    color: palette,
+    tooltip: { ...baseTooltip(c), trigger: 'item', formatter: '{b}: {c}单 ({d}%)' },
+    legend: {
+      type: 'scroll',
+      bottom: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: { color: c.ink2, fontSize: 11 },
+    },
     series: [
       {
         type: 'pie',
-        radius: ['35%', '65%'],
-        center: ['50%', '45%'],
+        radius: ['54%', '76%'],
+        center: ['50%', '43%'],
         avoidLabelOverlap: true,
-        itemStyle: { borderRadius: 6, borderColor: c.surface, borderWidth: 2 },
-        label: { color: c.ink1, fontSize: 11 },
-        emphasis: { label: { show: true, fontSize: 14, fontWeight: 'bold' } },
+        itemStyle: { borderRadius: 6, borderColor: c.surface, borderWidth: 3 },
+        label: { show: false },
+        emphasis: {
+          scaleSize: 6,
+          label: { show: false },
+        },
         data: items.map((g) => ({ value: g.count, name: g.game_name })),
       },
     ],
@@ -156,34 +250,72 @@ const userGrowthOption = computed(() => {
   void themeTick.value
   return {
     backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis' },
-    legend: { data: ['新增用户', '累计用户'], textStyle: { color: c.ink2 } },
-    grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+    tooltip: { ...baseTooltip(c), trigger: 'axis' },
+    legend: {
+      top: 0,
+      right: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: { color: c.ink2, fontSize: 12 },
+      data: ['新增用户', '累计用户'],
+    },
+    grid: { left: 8, right: 12, top: 58, bottom: 8, containLabel: true },
     xAxis: {
       type: 'category',
       data: pts.map((p) => p.date),
-      axisLabel: { color: c.ink2, fontSize: 11 },
-      axisLine: { lineStyle: { color: c.line2 } },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { color: c.ink3, fontSize: 11, margin: 12 },
     },
     yAxis: [
-      { type: 'value', name: '新增', axisLabel: { color: c.ink2 }, splitLine: { lineStyle: { color: c.line1 } } },
-      { type: 'value', name: '累计', axisLabel: { color: c.ink2 }, splitLine: { show: false } },
+      {
+        type: 'value',
+        name: '新增',
+        nameGap: 12,
+        nameTextStyle: { color: c.ink3, fontSize: 11 },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: c.ink3, fontSize: 11 },
+        splitLine: { lineStyle: { color: c.line1, type: 'dashed' } },
+      },
+      {
+        type: 'value',
+        name: '累计',
+        nameGap: 12,
+        nameTextStyle: { color: c.ink3, fontSize: 11 },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: c.ink3, fontSize: 11 },
+        splitLine: { show: false },
+      },
     ],
     series: [
       {
         name: '新增用户',
         type: 'bar',
+        barMaxWidth: 22,
         data: pts.map((p) => p.new_users),
-        itemStyle: { color: c.info, borderRadius: [4, 4, 0, 0] },
+        itemStyle: { color: hexToRgba(c.info, 0.78), borderRadius: [6, 6, 0, 0] },
       },
       {
         name: '累计用户',
         type: 'line',
         yAxisIndex: 1,
         data: pts.map((p) => p.cumulative),
-        smooth: true,
-        lineStyle: { color: c.success, width: 2 },
+        smooth: 0.35,
+        showSymbol: false,
+        lineStyle: { color: c.success, width: 2.5 },
         itemStyle: { color: c.success },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0, y: 0, x2: 0, y2: 1,
+            colorStops: [
+              { offset: 0, color: hexToRgba(c.success, 0.18) },
+              { offset: 1, color: hexToRgba(c.success, 0.0) },
+            ],
+          },
+        },
       },
     ],
   }
@@ -220,6 +352,17 @@ function changeTrendPeriod(period) {
   loadSection('orderTrend')
 }
 
+function goOrders() {
+  router.push({ name: 'admin', query: { tab: 'orders' } })
+}
+
+function rankBadgeClass(idx) {
+  if (idx === 0) return 'bg-[#fef3c7] text-[#92400e] dark:bg-[#451a03] dark:text-[#fcd34d]'
+  if (idx === 1) return 'bg-surface-3 text-ink-1'
+  if (idx === 2) return 'bg-[#ffedd5] text-[#9a3412] dark:bg-[#431407] dark:text-[#fdba74]'
+  return 'text-ink-3'
+}
+
 function levelColor(level) {
   const c = chartColors.value
   void themeTick.value
@@ -236,7 +379,7 @@ function levelColor(level) {
 function hexToRgba(hex, alpha) {
   const safe = String(hex || '').replace('#', '').trim()
   if (safe.length !== 6) {
-    return `rgba(0, 0, 0, ${alpha})`
+    return `rgba(217, 83, 43, ${alpha})`
   }
   const red = Number.parseInt(safe.slice(0, 2), 16)
   const green = Number.parseInt(safe.slice(2, 4), 16)
@@ -263,78 +406,127 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="space-y-6">
+  <div class="space-y-5">
     <DashboardSection :status="sectionStatus.overview" label="运营总览" @retry="loadSection('overview')">
-      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <article v-for="card in overviewCards" :key="card.label" class="stat-card">
-          <p class="text-[13px] text-ink-2">{{ card.label }}</p>
-          <p class="stat-value mt-1.5" :class="card.color">{{ card.value }}</p>
-          <p v-if="card.hint" class="mt-1 text-xs text-ink-3">{{ card.hint }}</p>
+      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <article v-for="card in northStarCards" :key="card.label" class="admin-kpi-card">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-[13px] font-medium text-ink-2">{{ card.label }}</p>
+              <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums" :class="card.accent">{{ card.value }}</p>
+            </div>
+            <span class="admin-kpi-icon" :class="card.iconTone">
+              <component :is="card.icon" :size="16" :stroke-width="1.85" aria-hidden="true" />
+            </span>
+          </div>
+          <p class="mt-3 text-xs tabular-nums text-ink-3">{{ card.hint }}</p>
         </article>
       </div>
 
+      <div class="admin-pipeline mt-4" role="group" aria-label="订单状态分布">
+        <button
+          v-for="item in pipelineItems"
+          :key="item.key"
+          type="button"
+          class="admin-pipeline__cell"
+          @click="goOrders"
+        >
+          <span class="flex items-center gap-2 text-xs font-medium text-ink-2">
+            <span class="h-2 w-2 rounded-full" :class="item.dot" aria-hidden="true"></span>
+            {{ item.label }}
+          </span>
+          <span class="text-xl font-semibold tabular-nums" :class="item.valueClass">{{ item.value }}</span>
+        </button>
+      </div>
     </DashboardSection>
 
     <!-- 派单趋势与游戏分布 -->
-    <div class="grid gap-6 xl:grid-cols-[1.2fr_0.8fr]">
+    <div class="grid gap-5 xl:grid-cols-[1.3fr_0.7fr]">
       <section class="surface-card p-5">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <h3 class="text-lg font-semibold text-ink-1">派单趋势</h3>
-          <div class="flex gap-2">
+          <div>
+            <h3 class="text-base font-semibold text-ink-1">派单趋势</h3>
+            <p class="mt-0.5 text-xs text-ink-3">最近 {{ trendDays }} 天 · 按{{ periodLabels[trendPeriod] }}汇总</p>
+          </div>
+          <div class="inline-flex rounded-[10px] border border-line-1 bg-surface-2 p-0.5">
             <button
               v-for="(label, p) in periodLabels"
               :key="p"
               type="button"
               :aria-pressed="trendPeriod === p"
-              class="filter-pill !py-1.5 text-xs"
-              :class="trendPeriod === p ? 'filter-pill-active' : ''"
+              class="rounded-[8px] px-3 py-1 text-xs font-medium transition-colors"
+              :class="trendPeriod === p ? 'bg-surface text-ink-1 shadow-sm' : 'text-ink-2 hover:text-ink-1'"
               @click="changeTrendPeriod(p)"
             >
               {{ label }}
             </button>
           </div>
         </div>
-        <p class="mt-2 text-xs text-ink-2">最近 {{ trendDays }} 天 · 按{{ periodLabels[trendPeriod] }}汇总</p>
         <DashboardSection :status="sectionStatus.orderTrend" label="派单趋势" @retry="loadSection('orderTrend')">
-          <EChart v-if="orderTrendOption" :option="orderTrendOption" height="320px" class="mt-4" />
+          <EChart v-if="orderTrendOption" :option="orderTrendOption" height="310px" class="mt-3" />
           <div v-else class="empty-state mt-4 !py-10">
-            <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">📈</div>
+            <div class="empty-state__icon !h-11 !w-11" aria-hidden="true">
+              <TrendingUp :size="20" class="text-ink-3" />
+            </div>
             <p class="empty-state__copy">暂无趋势数据</p>
           </div>
         </DashboardSection>
       </section>
 
       <section class="surface-card p-5">
-        <h3 class="text-lg font-semibold text-ink-1">游戏分布</h3>
+        <div>
+          <h3 class="text-base font-semibold text-ink-1">游戏分布</h3>
+          <p class="mt-0.5 text-xs text-ink-3">按历史派单占比</p>
+        </div>
         <DashboardSection :status="sectionStatus.gameDist" label="游戏分布" @retry="loadSection('gameDist')">
-          <EChart v-if="gameDistOption" :option="gameDistOption" height="320px" class="mt-4" />
+          <div v-if="gameDistOption" class="relative mt-3">
+            <EChart :option="gameDistOption" height="310px" />
+            <div class="pointer-events-none absolute inset-x-0 top-[43%] flex -translate-y-1/2 flex-col items-center justify-center text-center">
+              <span class="text-2xl font-bold tabular-nums text-ink-1">{{ totalGamesOrders }}</span>
+              <span class="mt-0.5 text-xs text-ink-3">总单量</span>
+            </div>
+          </div>
           <div v-else class="empty-state mt-4 !py-10">
-            <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">🎮</div>
+            <div class="empty-state__icon !h-11 !w-11" aria-hidden="true">
+              <Gamepad2 :size="20" class="text-ink-3" />
+            </div>
             <p class="empty-state__copy">暂无分布数据</p>
           </div>
         </DashboardSection>
       </section>
     </div>
 
-    <!-- Charts row: User Growth -->
+    <!-- 用户增长 -->
     <section class="surface-card p-5">
-      <h3 class="text-lg font-semibold text-ink-1">用户增长</h3>
+      <div>
+        <h3 class="text-base font-semibold text-ink-1">用户增长</h3>
+        <p class="mt-0.5 text-xs text-ink-3">最近 {{ trendDays }} 天新增与累计注册趋势</p>
+      </div>
       <DashboardSection :status="sectionStatus.userGrowth" label="用户增长" @retry="loadSection('userGrowth')">
-        <EChart v-if="userGrowthOption" :option="userGrowthOption" height="280px" class="mt-4" />
+        <EChart v-if="userGrowthOption" :option="userGrowthOption" height="270px" class="mt-3" />
         <div v-else class="empty-state mt-4 !py-10">
-          <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">👥</div>
+          <div class="empty-state__icon !h-11 !w-11" aria-hidden="true">
+            <Users :size="20" class="text-ink-3" />
+          </div>
           <p class="empty-state__copy">暂无增长数据</p>
         </div>
       </DashboardSection>
     </section>
 
-    <!-- Booster ranking table -->
+    <!-- 打手排行榜 -->
     <section class="surface-card p-5">
-      <h3 class="text-lg font-semibold text-ink-1">打手排行榜</h3>
+      <div class="flex items-center justify-between gap-3">
+        <div>
+          <h3 class="text-base font-semibold text-ink-1">打手排行榜</h3>
+          <p class="mt-0.5 text-xs text-ink-3">按累计营收排序 · Top 10</p>
+        </div>
+      </div>
 
       <DashboardSection :status="sectionStatus.boosterRank" label="打手排行榜" @retry="loadSection('boosterRank')">
         <div v-if="!boosterRank?.items?.length" class="empty-state mt-4 !py-10">
-          <div class="empty-state__icon !h-11 !w-11 !text-lg" aria-hidden="true">🏆</div>
+          <div class="empty-state__icon !h-11 !w-11" aria-hidden="true">
+            <Trophy :size="20" class="text-ink-3" />
+          </div>
           <p class="empty-state__copy">暂无排行数据</p>
         </div>
 
@@ -342,13 +534,13 @@ onBeforeUnmount(() => {
           <table class="data-table">
             <thead>
               <tr>
-                <th>#</th>
+                <th class="w-12">排名</th>
                 <th>打手</th>
-                <th>信誉</th>
+                <th class="text-right">信誉</th>
                 <th>等级</th>
-                <th>完成</th>
-                <th>评分</th>
-                <th>收入</th>
+                <th class="text-right">完成</th>
+                <th class="text-right">评分</th>
+                <th class="text-right">收入</th>
               </tr>
             </thead>
             <tbody>
@@ -358,24 +550,39 @@ onBeforeUnmount(() => {
                 class="cursor-pointer"
                 @click="router.push(`/booster/${b.user_id}`)"
               >
-                <td class="font-semibold" :class="idx < 3 ? 'text-price' : 'text-ink-2'">{{ idx + 1 }}</td>
                 <td>
-                  <div class="flex items-center gap-2">
-                    <div class="flex h-8 w-8 items-center justify-center rounded-tile border border-line-1 bg-primary-soft text-sm font-semibold text-primary">
+                  <span
+                    class="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums"
+                    :class="rankBadgeClass(idx)"
+                  >
+                    {{ idx + 1 }}
+                  </span>
+                </td>
+                <td>
+                  <div class="flex items-center gap-2.5">
+                    <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] border border-line-1 bg-surface-2 text-xs font-semibold text-ink-1">
                       {{ b.username?.slice(0, 1) }}
                     </div>
-                    <span class="text-ink-1">{{ b.username }}</span>
+                    <span class="font-medium text-ink-1">{{ b.username }}</span>
                   </div>
                 </td>
-                <td class="text-ink-1">{{ b.credit_score }}</td>
+                <td class="text-right tabular-nums text-ink-2">{{ b.credit_score }}</td>
                 <td>
-                  <span class="tag !px-2.5 !py-0.5 !text-[11px]" :style="{ color: levelColor(b.credit_level), borderColor: levelColor(b.credit_level) + '55', backgroundColor: levelColor(b.credit_level) + '1c' }">
+                  <span
+                    class="tag !px-2.5 !py-0.5 !text-[11px]"
+                    :style="{ color: levelColor(b.credit_level), borderColor: levelColor(b.credit_level) + '40', backgroundColor: levelColor(b.credit_level) + '14' }"
+                  >
                     {{ b.credit_level }}
                   </span>
                 </td>
-                <td class="text-ink-1">{{ b.total_completed }}</td>
-                <td class="text-warning">{{ Number(b.avg_rating).toFixed(1) }}</td>
-                <td class="font-semibold tabular-nums text-price">{{ formatMoneyFixed(b.total_revenue) }}</td>
+                <td class="text-right tabular-nums text-ink-1">{{ b.total_completed }}</td>
+                <td class="text-right tabular-nums text-warning">
+                  <span class="inline-flex items-center justify-end gap-1">
+                    <Star :size="12" class="fill-current" aria-hidden="true" />
+                    {{ Number(b.avg_rating).toFixed(1) }}
+                  </span>
+                </td>
+                <td class="text-right font-semibold tabular-nums text-price">{{ formatMoneyFixed(b.total_revenue) }}</td>
               </tr>
             </tbody>
           </table>

@@ -40,8 +40,17 @@
 #### 钱包与资金流水
 ![钱包与资金流水](docs/listing-assets/screenshots/13_wallet_desktop.png)
 
-#### 管理后台 · 数据看板
-![管理后台数据看板](docs/listing-assets/screenshots/17_admin_dashboard.png)
+#### 管理后台 · 数据看板（浅色）
+![管理后台数据看板（浅色）](docs/screenshots/08-admin-dashboard-light.png)
+
+#### 管理后台 · 数据看板（暗色）
+![管理后台数据看板（暗色）](docs/screenshots/09-admin-dashboard-dark.png)
+
+#### 管理后台 · 全局快捷跳转（`Ctrl+K`）
+![管理后台全局快捷跳转面板](docs/screenshots/10-admin-command-palette.png)
+
+#### 管理后台 · 审计日志与变更明细
+![管理后台审计日志与变更明细](docs/screenshots/11-admin-audit.png)
 
 #### 管理后台 · 内容审核与巡检
 ![管理后台内容审核与巡检](docs/screenshots/05-admin-moderation.png)
@@ -78,7 +87,7 @@
 
 ### 三、管理后台（运营、财务与风控）
 
-- **分权模块与数据看板**：按 `SUPER_ADMIN` / `OPERATOR` / `FINANCE` 划分可见模块，提供实时待办角标；数据看板展示成交额、服务费净收入、派单趋势、游戏分布、用户增长与打手营收排行。
+- **分权模块与数据看板**：按 `SUPER_ADMIN` / `OPERATOR` / `FINANCE` 划分可见模块，左侧可折叠分组导航并提供 `Ctrl+K` 全局快捷跳转与实时待办角标；数据看板展示成交额、服务费净收入、订单流转状态、派单趋势、游戏分布、用户增长与打手营收排行。
 - **游戏与商品目录**：游戏分类 / Logo / 服务模板管理，商品分类与多规格 SKU 编辑、首页精选、每日限购与上下架控制。
 - **订单调度与售后仲裁**：全站订单检索、人工派单 / 改派 / 批量操作、售后争议裁决、订单打赏流水查看。
 - **财务与批量打款**：

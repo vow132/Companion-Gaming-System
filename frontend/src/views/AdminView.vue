@@ -1,5 +1,8 @@
 <script setup>
-import { defineAsyncComponent, provide } from 'vue'
+import { computed, defineAsyncComponent, provide, ref } from 'vue'
+import { ChevronRight, RefreshCw, Search, X } from 'lucide-vue-next'
+import AdminSidebar from '@/components/admin/AdminSidebar.vue'
+import AdminCommandPalette from '@/components/admin/AdminCommandPalette.vue'
 
 
 import { AFTER_SALE_STATUS_OPTIONS, getAfterSaleStatusLabel, getAfterSaleStatusTagClass } from '@/stores/afterSales'
@@ -208,46 +211,118 @@ const {
 } = useAdminPage()
 
 provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_OPTIONS, ORDER_STATUS_OPTIONS, WITHDRAWAL_STATUS_OPTIONS, adjustForm, adjustMessage, afterSaleBoosterName, afterSaleBossName, afterSaleImageList, afterSaleOrderId, afterSaleOrderLabel, afterSaleReasonDetail, afterSaleSearch, afterSaleStatus, afterSalesStore, allPageSelected, buildOrderSummary, bulkGameAction, bulkOrderAction, canSelectWithdrawal, changeWithdrawalChannel, clearWithdrawalSelection, dispatchStatusLabel, fetchAfterSales, fetchGamesWithFilter, fetchOrders, fetchWithdrawals, formatDateTime, formatPrice, gameStatusFilter, gameStatusOptions, gamesStore, getAfterSaleStatusLabel, getAfterSaleStatusTagClass, getChannelLabel, getGameCategoryMeta, getGamePlatformLabel, getOrderDisplayStatus, getOrderStatusBadgeClass, getWithdrawalStatusLabel, getWithdrawalStatusTagClass, goDispatchDetail, handleGamePageChange, handleLogoChange, handleOrderSearch, isAdmin, isUserPublished, isWithdrawalSelected, loadingGames, loadingOrders, loadingWithdrawals, messageClass, normalizeOrderAttachments, openAfterSaleApproveModal, openAfterSaleCloseModal, openAfterSaleLightbox, openAfterSaleRejectModal, openGameCreateModal, openGameDeleteModal, openGameEditModal, openOrderLightbox, openPayoutBatchModal, openPublishModal, openWithdrawalDetail, orderCardTitle, orderClaimLabel, orderEscrowLabel, orderPriceLabel, orderPublisher, orderSearch, orderStatusFilter, orders, ordersOverview, ordersPagination, pageSelectableWithdrawals, resetOrderFilters, selectAllMatchingFilter, selectablePreview, selectedGameIds, selectedOrderIds, selectedWithdrawalIds, selectedWithdrawalTotal, submitAdjust, submittingKey, toggleGameStatus, togglePageSelection, toggleWithdrawalSelection, walletStore, withdrawalApplicant, withdrawalChannel, withdrawalChannelPills, withdrawalStatus })
+
+const SIDEBAR_COLLAPSE_KEY = 'gb.admin.sidebarCollapsed'
+function readCollapsedPref() {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const sidebarCollapsed = ref(readCollapsedPref())
+const paletteOpen = ref(false)
+function toggleSidebarCollapsed() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  try {
+    window.localStorage.setItem(SIDEBAR_COLLAPSE_KEY, sidebarCollapsed.value ? '1' : '0')
+  } catch { /* ignore storage errors */ }
+}
+const ADMIN_ROLE_LABELS = {
+  SUPER_ADMIN: '超级管理员',
+  OPERATOR: '运营管理员',
+  FINANCE: '财务管理员',
+}
+const adminRoleLabel = computed(() => ADMIN_ROLE_LABELS[authStore.user?.admin_role] || '运营管理员')
+const activeGroupLabel = computed(() => {
+  const key = activeModule.value?.key
+  return visibleGroups.value.find(g => g.items.some(i => i.key === key))?.label || '管理台'
+})
+const activeSubtabLabel = computed(() => {
+  const child = activeModule.value?.children?.find(c => c.key === activeTab.value)
+  return child?.label || ''
+})
+const totalTodoCount = computed(() => visibleGroups.value
+  .flatMap(g => g.items)
+  .reduce((sum, item) => sum + Number(moduleBadge(item) || 0), 0))
 </script>
 
 <template>
-  <div class="page-shell space-y-6">
-    <section v-if="activeTab !== 'orders'" class="admin-overview surface-card hidden md:block">
-      <h1 class="text-lg font-semibold text-ink-1">运营管理台</h1>
+  <div class="admin-shell" :class="{ 'admin-shell--collapsed': sidebarCollapsed }">
+    <div class="hidden md:block">
+      <AdminSidebar
+        :groups="visibleGroups"
+        :active-module-key="activeModule?.key || ''"
+        :collapsed="sidebarCollapsed"
+        :module-badge="moduleBadge"
+        :role-label="adminRoleLabel"
+        @select="selectModule"
+        @toggle-collapse="toggleSidebarCollapsed"
+        @open-palette="paletteOpen = true"
+      />
+    </div>
 
-    </section>
+    <main class="min-w-0 space-y-5">
+      <header class="admin-topbar">
+        <!-- Mobile selector keeps exact accessible combobox label for E2E -->
+        <label class="flex min-w-0 flex-1 items-center gap-2.5 md:hidden">
+          <span class="shrink-0 text-xs font-medium text-ink-2">切换模块</span>
+          <select class="input min-h-[42px] flex-1" :value="activeModule?.key" @change="selectModule($event.target.value)">
+            <optgroup v-for="group in visibleGroups" :key="group.label" :label="group.label">
+              <option v-for="item in group.items" :key="item.key" :value="item.key">{{ item.label }}</option>
+            </optgroup>
+          </select>
+        </label>
 
-    <div v-if="message.text" :class="messageClass(message.type)">{{ message.text }}</div>
-
-    <section class="surface-card p-4 sm:p-5">
-      <div class="flex items-center gap-3">
-        <div class="min-w-0 flex-1">
-          <label class="flex items-center gap-3 md:hidden">
-            <span class="shrink-0 text-sm text-ink-2">切换模块</span>
-            <select class="input min-h-[44px] flex-1" :value="activeModule?.key" @change="selectModule($event.target.value)">
-              <optgroup v-for="group in visibleGroups" :key="group.label" :label="group.label">
-                <option v-for="item in group.items" :key="item.key" :value="item.key">{{ item.label }}</option>
-              </optgroup>
-            </select>
-          </label>
-          <div class="hidden md:block">
-            <nav class="tab-bar tab-bar--grouped" aria-label="管理台模块">
-              <div v-for="group in visibleGroups" :key="group.label" class="tab-group" role="group" :aria-label="group.label">
-                <span class="tab-group__label">{{ group.label }}</span>
-                <button v-for="item in group.items" :key="item.key" type="button"
-                        :class="activeModule?.key === item.key ? 'tab-pill-active' : 'tab-pill'"
-                        :aria-current="activeModule?.key === item.key ? 'page' : undefined" @click="selectModule(item.key)">
-                  {{ item.label }} <span v-if="moduleBadge(item)" class="tag !bg-warning-soft !text-warning">{{ moduleBadge(item) }}</span>
-                </button>
-              </div>
-            </nav>
-          </div>
+        <!-- Desktop breadcrumb & summary -->
+        <div class="hidden min-w-0 flex-1 items-center gap-2 md:flex">
+          <span class="text-sm text-ink-3">{{ activeGroupLabel }}</span>
+          <ChevronRight :size="14" class="shrink-0 text-ink-3" aria-hidden="true" />
+          <h1 class="sr-only">运营管理台</h1>
+          <span class="truncate text-base font-semibold text-ink-1">{{ activeModule?.label || '运营管理台' }}</span>
+          <template v-if="activeSubtabLabel && activeSubtabLabel !== activeModule?.label">
+            <ChevronRight :size="14" class="shrink-0 text-ink-3" aria-hidden="true" />
+            <span class="truncate text-sm font-medium text-ink-2">{{ activeSubtabLabel }}</span>
+          </template>
+          <span v-if="totalTodoCount" class="admin-badge-count ml-1">待办 {{ totalTodoCount }}</span>
         </div>
-        <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard()">刷新</button>
-      </div>
-    </section>
 
-    <nav v-if="activeModule?.children?.length" class="flex flex-wrap gap-2" aria-label="模块子页面"><button v-for="child in activeModule.children" :key="child.key" type="button" :class="child.key === activeTab ? 'tab-pill-active' : 'tab-pill'" @click="selectModule(child.key)">{{ child.label }} <span v-if="todos[child.key]" class="ml-1">{{ todos[child.key] }}</span></button></nav>
+        <div class="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            class="admin-cmd-trigger md:hidden"
+            aria-label="搜索后台模块"
+            @click="paletteOpen = true"
+          >
+            <Search :size="15" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="btn-secondary inline-flex min-h-[36px] items-center gap-1.5 !px-3.5 !py-1.5 text-sm"
+            @click="refreshDashboard()"
+          >
+            <RefreshCw :size="14" aria-hidden="true" />
+            <span class="hidden sm:inline">刷新</span>
+          </button>
+        </div>
+      </header>
+
+      <div v-if="message.text" :class="messageClass(message.type)">{{ message.text }}</div>
+
+      <nav v-if="activeModule?.children?.length" class="admin-subtabs" aria-label="模块子页面">
+        <button
+          v-for="child in activeModule.children"
+          :key="child.key"
+          type="button"
+          class="admin-subtab"
+          :class="{ 'admin-subtab--active': child.key === activeTab }"
+          :aria-current="child.key === activeTab ? 'page' : undefined"
+          @click="selectModule(child.key)"
+        >
+          <span>{{ child.label }}</span>
+          <span v-if="todos[child.key]" class="admin-badge-count">{{ todos[child.key] }}</span>
+        </button>
+      </nav>
     <div :key="dashboardRefresh" class="contents">
     <AdminDashboard v-if="activeTab === 'dashboard'" />
     <AdminModeration v-else-if="activeTab === 'moderation'" />
@@ -381,27 +456,34 @@ provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_
       </div>
     </div>
 
-    <!-- 提现详情弹窗：申请全量信息 + 收款二维码 + 处理按钮 -->
-    <div v-if="withdrawalDetail" class="modal-scrim modal-scrim--sheet">
+    <!-- 提现详情侧滑抽屉：保留列表上下文，方便核验二维码与逐笔打款 -->
+    <div v-if="withdrawalDetail" class="admin-drawer-scrim">
       <div class="absolute inset-0" aria-hidden="true" @click="closeWithdrawalDetail"></div>
 
-      <div class="modal-card modal-sheet" role="dialog" aria-modal="true" aria-label="提现详情">
-        <div class="relative z-10">
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <h3 class="text-2xl font-semibold text-ink-1">提现详情</h3>
-              <p class="mt-2 text-sm text-ink-2">
-                #{{ withdrawalDetail.id }} · {{ withdrawalApplicant(withdrawalDetail) }} ·
-                <span class="font-semibold tabular-nums text-price">{{ formatPrice(withdrawalDetail.amount) }}</span>
-                <span v-if="Number(withdrawalDetail.fee_amount) > 0" class="ml-1 text-xs tabular-nums text-ink-3">
-                  （手续费 {{ formatPrice(withdrawalDetail.fee_amount) }} · 实际打款 {{ formatPrice(withdrawalDetail.net_amount) }}）
-                </span>
-              </p>
-            </div>
-            <button type="button" class="btn-ghost shrink-0 !px-4 !py-2" @click="closeWithdrawalDetail">关闭</button>
+      <div class="admin-drawer-panel" role="dialog" aria-modal="true" aria-label="提现详情">
+        <div class="flex items-start justify-between gap-3 border-b border-line-1 px-6 py-4">
+          <div class="min-w-0">
+            <h3 class="text-lg font-semibold text-ink-1">提现详情 #{{ withdrawalDetail.id }}</h3>
+            <p class="mt-1 text-sm text-ink-2">
+              {{ withdrawalApplicant(withdrawalDetail) }} ·
+              <span class="font-semibold tabular-nums text-price">{{ formatPrice(withdrawalDetail.amount) }}</span>
+              <span v-if="Number(withdrawalDetail.fee_amount) > 0" class="ml-1 text-xs tabular-nums text-ink-3">
+                （手续费 {{ formatPrice(withdrawalDetail.fee_amount) }} · 实际打款 {{ formatPrice(withdrawalDetail.net_amount) }}）
+              </span>
+            </p>
           </div>
+          <button
+            type="button"
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-1"
+            aria-label="关闭"
+            @click="closeWithdrawalDetail"
+          >
+            <X :size="18" aria-hidden="true" />
+          </button>
+        </div>
 
-          <div class="mt-5 grid gap-3 sm:grid-cols-2">
+        <div class="flex-1 overflow-y-auto px-6 py-5">
+          <div class="grid gap-3 sm:grid-cols-2">
             <div class="info-tile">
               <p class="info-tile__label">状态</p>
               <p class="info-tile__value"><span :class="['tag', getWithdrawalStatusTagClass(withdrawalDetail.status)]">{{ getWithdrawalStatusLabel(withdrawalDetail.status) }}</span></p>
@@ -416,22 +498,22 @@ provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_
             </div>
             <div class="info-tile">
               <p class="info-tile__label">收款账号</p>
-              <p class="info-tile__value break-words">{{ withdrawalDetail.account_no || '-' }}</p>
+              <p class="info-tile__value break-all font-mono text-xs">{{ withdrawalDetail.account_no || '-' }}</p>
             </div>
             <div class="info-tile">
               <p class="info-tile__label">申请时间</p>
-              <p class="info-tile__value">{{ formatDateTime(withdrawalDetail.created_at) }}</p>
+              <p class="info-tile__value tabular-nums">{{ formatDateTime(withdrawalDetail.created_at) }}</p>
             </div>
             <div v-if="withdrawalDetail.paid_at" class="info-tile">
               <p class="info-tile__label">打款时间</p>
-              <p class="info-tile__value">{{ formatDateTime(withdrawalDetail.paid_at) }}</p>
+              <p class="info-tile__value tabular-nums">{{ formatDateTime(withdrawalDetail.paid_at) }}</p>
             </div>
           </div>
 
           <div v-if="withdrawalDetail.status === 'REJECTED' && withdrawalDetail.reject_reason" class="message-error mt-4">
             驳回原因：{{ withdrawalDetail.reject_reason }}
           </div>
-          <div v-if="withdrawalDetail.payment_reference" class="message-info mt-4">
+          <div v-if="withdrawalDetail.payment_reference" class="message-info mt-4 font-mono text-xs">
             打款流水号：{{ withdrawalDetail.payment_reference }}
           </div>
 
@@ -445,39 +527,43 @@ provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_
               aria-label="放大查看收款二维码"
               @click="openWithdrawalQrcode(withdrawalDetail)"
             >
-              <SignedImage :raw-url="withdrawalDetail.qrcode_url" alt="收款二维码" class="h-40 w-40 object-cover" loading="lazy" />
+              <SignedImage :raw-url="withdrawalDetail.qrcode_url" alt="收款二维码" class="h-44 w-44 object-cover" loading="lazy" />
             </button>
             <p v-else class="mt-2 text-sm text-ink-3">未上传二维码</p>
           </div>
 
-          <p v-if="withdrawalDetail.in_transit_at && ['PENDING', 'APPROVED'].includes(withdrawalDetail.status)" class="mt-4 text-warning">渠道代付在途。请在批次 #{{ withdrawalDetail.payout_batch_id }} 导入回执后核销。</p>
-          <div class="mt-6 flex flex-wrap justify-end gap-3">
-            <button
-              v-if="withdrawalDetail.status === 'PENDING' && !withdrawalDetail.in_transit_at"
-              type="button"
-              class="btn-primary !px-5 !py-2"
-              :disabled="submittingKey === `withdrawal-${withdrawalDetail.id}`"
-              @click="approveWithdrawal(withdrawalDetail)"
-            >
-              {{ submittingKey === `withdrawal-${withdrawalDetail.id}` ? '提交中...' : '通过' }}
-            </button>
-            <button
-              v-if="withdrawalDetail.status === 'PENDING' && !withdrawalDetail.in_transit_at"
-              type="button"
-              class="btn-secondary !px-5 !py-2"
-              @click="openRejectModal(withdrawalDetail)"
-            >
-              驳回
-            </button>
-            <button
-              v-if="withdrawalDetail.status === 'APPROVED' && !withdrawalDetail.in_transit_at"
-              type="button"
-              class="btn-primary !px-5 !py-2"
-              @click="openMarkPaidModal(withdrawalDetail)"
-            >
-              标记已打款
-            </button>
-          </div>
+          <p v-if="withdrawalDetail.in_transit_at && ['PENDING', 'APPROVED'].includes(withdrawalDetail.status)" class="mt-4 rounded-tile bg-warning-soft px-3.5 py-2.5 text-sm text-warning">
+            渠道代付在途。请在批次 #{{ withdrawalDetail.payout_batch_id }} 导入回执后核销。
+          </p>
+        </div>
+
+        <div class="flex flex-wrap justify-end gap-2.5 border-t border-line-1 bg-surface-2 px-6 py-4">
+          <button type="button" class="btn-ghost min-h-[40px] !px-4" @click="closeWithdrawalDetail">关闭</button>
+          <button
+            v-if="withdrawalDetail.status === 'PENDING' && !withdrawalDetail.in_transit_at"
+            type="button"
+            class="btn-secondary min-h-[40px] !px-4"
+            @click="openRejectModal(withdrawalDetail)"
+          >
+            驳回
+          </button>
+          <button
+            v-if="withdrawalDetail.status === 'PENDING' && !withdrawalDetail.in_transit_at"
+            type="button"
+            class="btn-primary min-h-[40px] !px-5"
+            :disabled="submittingKey === `withdrawal-${withdrawalDetail.id}`"
+            @click="approveWithdrawal(withdrawalDetail)"
+          >
+            {{ submittingKey === `withdrawal-${withdrawalDetail.id}` ? '提交中...' : '通过' }}
+          </button>
+          <button
+            v-if="withdrawalDetail.status === 'APPROVED' && !withdrawalDetail.in_transit_at"
+            type="button"
+            class="btn-primary min-h-[40px] !px-5"
+            @click="openMarkPaidModal(withdrawalDetail)"
+          >
+            标记已打款
+          </button>
         </div>
       </div>
     </div>
@@ -921,6 +1007,16 @@ provide('admin-panel-context', { canManageFunds, canDispatch, AFTER_SALE_STATUS_
       </div>
     </div>
     </div>
+    </main>
+
+    <AdminCommandPalette
+      :open="paletteOpen"
+      :groups="visibleGroups"
+      :todos="todos"
+      @close="paletteOpen = false"
+      @toggle="paletteOpen = !paletteOpen"
+      @select="selectModule"
+    />
   </div>
 </template>
 

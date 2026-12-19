@@ -64,6 +64,7 @@ describe('营销 / 分成 / 财务报表页面', () => {
     expect(src.AdminFinanceReports).toMatch(/format: 'csv'/)
     expect(src.AdminFinanceReports).toMatch(/responseType: 'blob'/)
     const admin = read('../AdminView.vue')
+    const sidebar = read('../../components/admin/AdminSidebar.vue')
     expect(admin).toMatch(/<AdminFinanceReports v-else-if="activeTab === 'finance'" \/>/)
     expect(admin).toMatch(/<AdminMarketing v-else-if="activeTab === 'marketing'" \/>/)
     const groups = adminModuleGroups(true)
@@ -72,7 +73,8 @@ describe('营销 / 分成 / 财务报表页面', () => {
     expect(resolveAdminTab('products', groups)).toBe('products')
     expect(resolveAdminTab('boosterApplications', groups)).toBe('boosterApplications')
     expect(admin).toMatch(/<optgroup v-for="group in visibleGroups"/)
-    expect(admin).toMatch(/role="group" :aria-label="group.label"/)
+    expect(sidebar).toMatch(/role="group"/)
+    expect(sidebar).toMatch(/:aria-label="group\.label"/)
     expect(admin).toMatch(/router\.push\(\{ name: 'admin', query: \{ tab \} \}\)/)
   })
 

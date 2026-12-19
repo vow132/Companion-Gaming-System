@@ -1,7 +1,8 @@
 <script>
 import { inject } from 'vue'
+import { Package, Plus } from 'lucide-vue-next'
 
-export default { name: 'AdminOrdersPanel', components: {  }, setup() { return inject('admin-panel-context') } }
+export default { name: 'AdminOrdersPanel', components: { Package, Plus }, setup() { return inject('admin-panel-context') } }
 </script>
 
 <template>
@@ -11,7 +12,7 @@ export default { name: 'AdminOrdersPanel', components: {  }, setup() { return in
           <h2 class="text-xl font-semibold text-ink-1">派单列表</h2>
           <p class="text-sm text-ink-3">共 {{ ordersOverview.total }} 单 · {{ ordersOverview.pendingReview }} 单待审核</p>
         </div>
-        <button v-if="canDispatch" class="btn-primary shrink-0 !px-5 !py-2" @click="openPublishModal">发布订单</button>
+        <button v-if="canDispatch" class="btn-primary inline-flex shrink-0 items-center gap-1.5 !px-5 !py-2" @click="openPublishModal"><Plus :size="15" aria-hidden="true" />发布订单</button>
       </div>
       <!-- 搜索/筛选：订单号精确命中优先，其次标题/游戏/需求内容；状态与用户端同口径 -->
       <div class="admin-orders-filters">
@@ -44,7 +45,7 @@ export default { name: 'AdminOrdersPanel', components: {  }, setup() { return in
       </div>
 
       <div v-else-if="!orders.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">📦</div>
+        <div class="empty-state__icon" aria-hidden="true"><Package :size="22" class="text-ink-3" /></div>
         <h3 class="empty-state__title">{{ orderSearch || orderStatusFilter ? '没有符合条件的订单' : '暂无订单' }}</h3>
         <p class="empty-state__copy">{{ orderSearch || orderStatusFilter ? '换个关键词或状态试试。' : '有新订单进来后，会出现在这里等待处理。' }}</p>
       </div>

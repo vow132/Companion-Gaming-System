@@ -1,7 +1,8 @@
 <script>
 import { inject } from 'vue'
+import { Wallet } from 'lucide-vue-next'
 import SignedImage from '@/components/SignedImage.vue'
-export default { name: 'AdminWithdrawalsPanel', components: { SignedImage }, setup() { return inject('admin-panel-context') } }
+export default { name: 'AdminWithdrawalsPanel', components: { SignedImage, Wallet }, setup() { return inject('admin-panel-context') } }
 </script>
 
 <template>
@@ -88,7 +89,7 @@ export default { name: 'AdminWithdrawalsPanel', components: { SignedImage }, set
       </div>
 
       <div v-else-if="!walletStore.adminWithdrawals.length" class="empty-state mt-6">
-        <div class="empty-state__icon" aria-hidden="true">💰</div>
+        <div class="empty-state__icon" aria-hidden="true"><Wallet :size="22" class="text-ink-3" /></div>
         <h3 class="empty-state__title">暂无提现申请</h3>
         <p class="empty-state__copy">用户提交提现后，会按状态出现在这里。</p>
       </div>
