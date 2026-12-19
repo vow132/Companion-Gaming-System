@@ -1,133 +1,107 @@
-# 陪玩与游戏代练平台
+# 陪玩与游戏代练平台（Companion Gaming System）
 
-这是一套给游戏陪玩俱乐部使用的中文订单平台。老板可以选游戏、挑陪玩、按规格下单，也可以发布自定义需求。打手在大厅接单并提交交付凭证，老板验收后，俱乐部在后台核对分成、售后和提现。
+一套面向游戏陪玩与代练俱乐部的中文全栈订单平台。老板可以按游戏与等级选服务、挑陪玩、听语音、指定达人下单或发布自定义需求；打手在订单大厅接单、实时聊天并提交交付凭证；俱乐部管理员在后台统筹商品、派单调度、财务批量打款、内容审核与聊天风控。
 
-**使用本项目源码，须事先取得 vow132 的书面授权。** 下载后用于个人学习、内部测试、二次开发、部署运营或转售，均须申请。请在本仓库说明用途和使用范围，商务细节可私下沟通。[申请源码授权](https://github.com/vow132/Companion-Gaming-System/issues/new?template=license-request.md) · [完整授权条款](LICENSE)
+> **授权说明**：使用本项目源码，须事先取得 `vow132` 的书面授权。下载后用于个人学习、内部测试、二次开发、部署运营或转售，均须申请。[申请源码授权](https://github.com/vow132/Companion-Gaming-System/issues/new?template=license-request.md) · [完整授权条款](LICENSE)
 
-## 三个角色怎样完成一单
+---
 
-| 角色 | 常用入口 | 在一笔订单中可以做什么 |
+## 核心角色闭环
+
+| 角色 | 常用入口 | 核心能力 |
 | --- | --- | --- |
-| 老板 | 商城 `/`、我的订单 `/me/orders` | 挑选服务和规格，按需指定达人、使用优惠券，确认实付金额。交付后查看凭证、验收、评价或申请售后。 |
-| 打手 | 订单大厅 `/hall`、钱包 `/wallet` | 查看可接订单与多人单剩余名额，接单后通过订单聊天沟通，提交交付凭证，在钱包查看结算、保证金和提现进度。 |
-| 管理员 | 管理后台 `/admin` | 配置商品、接单权限和服务费，处理改派与争议。财务人员可汇总提现申请、导出打款批次，再导入渠道回执逐笔核对。 |
+| **老板（客户端）** | 商城 `/`、达人 `/boosters`、我的订单 `/orders` | 浏览服务与达人、试听语音介绍、指定达人下单或发布自定义需求、资金托管支付、凭证验收评价、申请售后与关注收藏。 |
+| **打手（陪玩端）** | 达人资料 `/booster-desk`、订单大厅 `/hall`、钱包 `/wallet` | 提交入驻与试音、管理排班状态与个人服务卡、在大厅抢单或处理指定单、订单内实时聊天交付、查看结算收益与申请提现。 |
+| **管理员（运营 / 财务）** | 管理后台 `/admin` | 分角色管理商品与游戏目录、派单改派、售后仲裁、批量打款与回执核销、内容与语音审核、聊天风控、运营预警、营销活动及系统配置。 |
 
-## 授权后的部署
+---
 
-首次部署需要 Docker Compose v2、Bash 和 Python 3。下列命令从仓库根目录运行，Windows 用户可以在已连接 Docker 的 WSL 环境中执行。
+## 界面示例
 
-后端采用 Python 3.13、FastAPI、异步 SQLAlchemy 和 Alembic。前端采用 Vue 3、Pinia 和 Vite。生产栈使用 MySQL 8.4、Redis 和 Nginx。文件支持本地卷与腾讯云 COS。AI 需求分析、邮件验证码、Web Push 和支付网关按需配置。
+> 以下截图均使用虚构演示数据（品牌名「竞界」），不包含任何真实用户信息或生产数据。
 
-### 首次配置
+### 桌面端
 
-```bash
-./scripts/init-env.sh
-```
+#### 老板端 · 俱乐部首页
+![老板端俱乐部首页](docs/screenshots/01-boss-home.png)
 
-脚本会生成权限为 600 的 `.env` 并显示初始管理员密码。设置 `DEFAULT_ADMIN_EMAIL` 为可用邮箱，`BACKEND_CORS_ORIGINS` 为浏览器实际访问的地址，包含协议和非默认端口。本机试用可设 `FRONTEND_PORT=8080`、`BACKEND_CORS_ORIGINS=http://127.0.0.1:8080`。单独备份 `.env`，已有数据的站点需要保留原有 `DATA_ENCRYPTION_KEYS`。以下两种启动方式任选其一。
+#### 老板端 · 达人广场与语音试听
+![达人广场与自定义语音条](docs/screenshots/02-booster-discovery.png)
 
-### 使用已发布的镜像
+#### 打手端 · 达人资料工作台
+![打手端达人工作台](docs/screenshots/03-booster-desk.png)
 
-| 包说明 | 部署变量 | GHCR 镜像地址 |
-| --- | --- | --- |
-| Companion Gaming System-前端 | `FRONTEND_IMAGE` | `ghcr.io/vow132/companion-gaming-system-frontend` |
-| Companion Gaming System-后端 | `BACKEND_IMAGE` | `ghcr.io/vow132/companion-gaming-system-backend` |
+#### 打手端 · 实时订单大厅
+![实时订单大厅](docs/screenshots/04-order-hall.png)
 
-已有部署如果在 `.env` 或服务器环境变量中指定了旧镜像地址，请在下次拉取前替换为上表的地址，并选用新包已发布的标签。
+#### 订单实时聊天
+![订单实时聊天](docs/listing-assets/screenshots/11_chat_desktop.png)
 
-1. 在 `.env` 中设置 `BACKEND_IMAGE` 和 `FRONTEND_IMAGE`。两个地址都追加同一次发布的 `:sha-<完整提交号>` 标签。已获得包读取权限的账号可先运行 `docker login ghcr.io`。
-2. 执行 `docker compose pull && docker compose up -d --wait`。后端启动时执行数据库迁移。按上述本机端口配置打开[俱乐部首页](http://127.0.0.1:8080)，使用初始化信息登录管理员账户。
-3. 执行 `docker compose ps` 查看服务状态，或用 `docker compose logs --tail=100 backend frontend` 查看启动日志。后端容器的 `/health` 会探测数据库，前端的 `/nginx-health` 检查 Nginx。
+#### 钱包与资金流水
+![钱包与资金流水](docs/listing-assets/screenshots/13_wallet_desktop.png)
 
-### 从源码构建镜像
+#### 管理后台 · 数据看板
+![管理后台数据看板](docs/listing-assets/screenshots/17_admin_dashboard.png)
 
-```bash
-docker build --target production -t gbp-backend:local ./backend
-docker build --target production -t gbp-frontend:local ./frontend
-export BACKEND_IMAGE=gbp-backend:local FRONTEND_IMAGE=gbp-frontend:local
-docker compose pull db redis
-docker compose up -d --pull never --wait
-docker compose ps
-```
+#### 管理后台 · 内容审核与巡检
+![管理后台内容审核与巡检](docs/screenshots/05-admin-moderation.png)
 
-用浏览器打开同一个[俱乐部首页](http://127.0.0.1:8080)。再次使用本地镜像启动时，保留 `--pull never`，并确保这两个镜像名仍在当前终端或 `.env` 中生效。
+### 移动端（390px 响应式适配）
 
-### 对外服务与升级
+| 俱乐部首页 | 达人广场与语音条 |
+| :---: | :---: |
+| ![移动端俱乐部首页](docs/screenshots/06-mobile-home.png) | ![移动端达人广场](docs/screenshots/07-mobile-boosters.png) |
 
-- **站点和支付。** 前端端口绑定在宿主机回环地址。使用支持 WebSocket 的 HTTPS 反向代理提供公网访问。支付回调从 `BACKEND_CORS_ORIGINS` 选择可信来源，未匹配时取首个具体地址。将外网 HTTPS 站点放在首位，并与支付网关配置核对。
-- **文件与备份。** 媒体桶保持私有，为历史公开素材配置 CDN 时限制可读取的对象前缀。数据库备份使用独立私有桶，通过 `BACKUP_COS_BUCKET`、`BACKUP_COS_REGION`、`BACKUP_COS_SECRET_ID`、`BACKUP_COS_SECRET_KEY` 配置。恢复历史备份需要保留原媒体桶及其读取权限。
-- **COS 暂存清理。** 媒体凭据需允许读取桶版本控制状态、列出 `staging/` 对象及其版本，并删除该前缀下的对象版本。版本控制已启用或暂停、或无法确认状态时，图片上传自动使用服务端校验路径。清理任务逐个删除过期暂存版本和删除标记，失败会重试，清空前保留对应暂存配额。迁移 `099` 会保存版本清单的双游标。
-- **邮件。** 使用内部 SMTP 中继时，可在部署环境中显式设置 `SMTP_INTERNAL_RELAY=主机名:端口`。
+---
 
-升级前先保存数据库备份、上传卷和加密密钥，记录当前两个镜像标签。升级后核验 `docker compose exec backend alembic current`、登录、订单详情和钱包流水。已有负余额的钱包会阻断资金约束迁移，应先按流水对账。旧提现批次缺少历史导出标记，升级后按已导出处理，仍可导入回执。数据库迁移与镜像版本需配套回滚。
+## 完整功能清单
 
-```bash
-# 在维护容器中验证最近一次成功的 COS 备份
-docker compose run --rm restore-drill python -m scripts.verify_backup_restore
-# 启用 Prometheus（宿主机回环端口默认 9090）
-docker compose --profile monitoring up -d prometheus
-```
+### 一、老板端（选人、下单与售后）
 
-部署会建立只读备份核对账号与独立的 MySQL 演练实例。演练库仅使用容器间共享的 Unix 套接字，每次导入单独的临时库。任务失败计入错误指标，最近通过时间由 `backup_restore_last_success_timestamp_seconds` 暴露。
+- **俱乐部商城与分类**：主视觉首页、精选推荐、全站搜索、游戏分类筛选、多规格 SKU（支持普通 / 王牌打手分级定价、每日限购）、再来一单 / 续单快捷复购。
+- **达人广场与主页**：支持按游戏分类、在线状态（可接单 / 忙碌 / 休息）、打手等级、是否有语音、是否常驻中、擅长英雄、段位标签及昵称 / ID 多维筛选；卡片内置自定义无障碍语音条（互斥播放、进度拖拽与键盘微调），展示评分、完成单量、常驻时段（UTC+8）、个人服务与评价；支持关注 / 收藏达人。
+- **自定义需求发单**：支持公开抢单、指定达人派单、多人拼单名额、常用订单模板保存与复用、附件图片上传、可选炸单赔付保障、AI 需求解析辅助，以及发单权限自助申请与发单黑名单管控。
+- **托管支付与交易闭环**：下单余额托管冻结（支持在线充值）、交付凭证大图灯箱预览、验收打分评价、售后争议申诉（全额 / 部分退款及平台介入裁决）。
+- **营销、榜单与消息**：优惠券领取与核销、邀请好友返利、老板消费榜 / 达人接单榜（日 / 周 / 总榜）、我的发单数据分析、统一消息中心（订单聊天 + 系统通知 + Web Push 浏览器后台推送）。
 
-完整的审查对应关系及旧钱包、提现批次、备份的处理方式见[审查修复与升级说明](docs/AUDIT.md)。
+### 二、打手端（入驻、接单与结算）
 
-### GitHub 自动部署
+- **陪玩自助入驻**：在线提交主玩游戏、段位、擅长英雄、战绩截图及 60 秒试音，支持查看历次申请与审核意见留痕。
+- **达人资料工作台**：
+  - 接单状态切换（可接单 / 忙碌 / 休息）与常驻时段排班（UTC+8，支持跨午夜及自动切换接单状态）；
+  - 头像、性别与个人简介编辑，标签式管理擅长英雄与段位（兼容中文输入法）；
+  - 语音介绍上传（MP3 / WAV，最长 60 秒）与独立版本审核，审核期间不中断原已通过公开语音；
+  - 勾选可接平台服务与管理个人服务卡（按单 / 按小时定价、封面上传、上下架开关）。
+- **实时订单大厅**：顶部全量实时统计与今日 / 在途接单配额进度条，支持新单提示音与断线自动对账、指定单专属标识（可接单或合并弹窗拒单并一键屏蔽该老板）、接单图形验证码及防自动化限流。
+- **履约沟通与售后**：订单内 WebSocket 实时聊天（文字 / 图片 / 撤回 / 浮动聊天窗 / 呼叫平台客服）、提交结单图文凭证、查看协商售后记录与「联系平台协助」入口。
+- **钱包、收益与黑名单**：可用余额 / 冻结金额 / 待结算收入与资金流水明细、多渠道提现申请、历史保证金查看与退回、打手接单排行榜、无发单权限亦可管理老板黑名单（支持解除屏蔽）。
 
-当前已接入的服务器用于演示，尚未正式投入商业运营。GitHub 环境名 `production` 和变量 `PRODUCTION_DEPLOY_ENABLED` 是现有 CD 的配置名称；Actions 使用该环境内已有的部署 Secrets 更新演示站，无需为每次部署重新提供 SSH 信息。
+### 三、管理后台（运营、财务与风控）
 
-推送到 `main` 后，GitHub Actions 先运行测试并发布前后端私有镜像，再用这次发布的两个镜像摘要更新服务器。部署完成前，工作流会检查容器健康状态，并通过前端访问游戏目录，确认数据库查询可以返回。
+- **分权模块与数据看板**：按 `SUPER_ADMIN` / `OPERATOR` / `FINANCE` 划分可见模块，提供实时待办角标；数据看板展示成交额、服务费净收入、派单趋势、游戏分布、用户增长与打手营收排行。
+- **游戏与商品目录**：游戏分类 / Logo / 服务模板管理，商品分类与多规格 SKU 编辑、首页精选、每日限购与上下架控制。
+- **订单调度与售后仲裁**：全站订单检索、人工派单 / 改派 / 批量操作、售后争议裁决、订单打赏流水查看。
+- **财务与批量打款**：
+  - 全局与逐单服务费率配置、提现规则与收款分类管理；
+  - 提现批次全流程：创建打款批次 → 导出付款表 → 导入渠道回执逐笔核销与异常人工复核；
+  - 充值记录对账、钱包与保证金人工调账（含流水留痕）、财务报表导出、易支付多网关配置与切换。
+- **内容与语音审核**：统一巡检服务卡、评价、达人资料与独立语音提交队列（支持版本并发冲突防覆盖、操作原因必填与逐行错误反馈）。
+- **聊天文本风控**：自定义联系方式词与引流语境词，双因子命中提醒并进入人工审核，支持放行误报 / 确认风险与处理历史追溯。
+- **运营异常预警**：自动监控超时未接单订单及高取消、高退款、高争议用户指标，支持多轮跟进与人工关闭本轮预警。
+- **营销与系统管理**：优惠券与邀请返利活动配置、全站公告弹窗、发单权限审批、用户等级与权限管理、完整操作审计日志（含 IP、目标与变更前后值）、站点品牌 / Logo / 页脚 / 来单提示音配置、本地与腾讯云 COS 私有存储迁移及动态签名、邮件 SMTP、数据库定时加密备份与恢复演练。
 
-首次接入服务器时，安装 Docker Engine、Compose 插件、Bash、curl 和 Python 3。以 root 创建 `/opt/companion-gaming-system`，将已初始化的生产 `.env` 放在该目录下，设置权限为 `600`。已有站点应先核对原 Compose 项目名和数据卷。CD 使用的项目名为 `companion-gaming-system`。
+### 四、交互体验与安全保障
 
-1. 将本仓库的 `scripts/deploy-production.sh` 安装到服务器的 `/usr/local/sbin/companion-deploy`，属主为 root，权限为 `700`。为 GitHub 单独生成 SSH 密钥。在 root 的 `authorized_keys` 中，仅给这把公钥添加前缀 `restrict,command="/usr/local/sbin/companion-deploy"`。部署入口脚本变更时，需同步更新服务器上的副本。
-2. 在仓库的 GitHub 环境 `production` 中仅允许 `main` 部署。将 `DEPLOY_HOST`、`DEPLOY_PORT`、`DEPLOY_USER`、`DEPLOY_SSH_KEY` 和 `DEPLOY_KNOWN_HOSTS` 写入该环境的 Secrets。最后一项使用经云控制台核对的 SSH 主机公钥记录；SSH 私钥仅用于触发受限的发布命令。拉取私有镜像使用当次工作流的短期令牌。
-3. 服务器准备就绪后，将仓库 Actions 变量 `PRODUCTION_DEPLOY_ENABLED` 设为 `true`。在 Actions 的 **Deploy production** 作业查看结果。重跑当前 `main` 的失败作业可以重试发布。
+- **全端体验**：桌面端 + 移动端响应式布局、深色 / 浅色主题切换、站内统一确认与输入弹窗（替代原生 `prompt` / 高频 `confirm`）、自定义无障碍语音播放条与统一上传按钮。
+- **安全机制**：资金托管与并发事务锁、敏感后台操作二次密码认证、多端登录设备上限与实时会话 / WebSocket 吊销、私有媒体短期动态签名鉴权、Web Push 域名白名单防 SSRF、写接口防刷限流与数量上限、Nginx HTTPS 协议头透传及安全响应头。
 
-服务器直连 GHCR 较慢时，可将 `scripts/warm-production-layers.py` 安装为 root 拥有的 `/usr/local/libexec/companion-warm-layers`，权限设为 `700`，再将仓库变量 `PRODUCTION_STREAM_LAYERS` 设为 `true`。使用 containerd 镜像存储的 Linux amd64 服务器可通过同一条部署 SSH 连接接收缺失的镜像层。两端根据 GHCR 发布清单核对摘要和字节数，已缓存的层会跳过。
+---
 
-服务器上的 `/opt/companion-gaming-system/current` 指向最近开始迁移的版本。进入该目录运行 `docker compose ps` 可查看服务状态。每次发布的日志保存在同级 `logs/`。升级已有实例前会将数据库、上传文件和生产配置保存到 `backups/`，请将重要备份另外保存到受限的异地存储。
+## 相关文档
 
-内存较小的演示服务器可在生产 `.env` 中设置 `BACKUP_RESTORE_ENABLED=false`，由部署入口停用常驻恢复演练程序及其独立 MySQL。部署前的备份仍会执行。需要恢复演练时，将此值改为 `true` 并重新部署。
-
-### 加密异地备份
-
-`Encrypted offsite backup` 工作流每天北京时间 03:30 运行，也支持在 Actions 手动触发。它通过受限 SSH 命令 `backup` 获取 OpenPGP 加密的数据库、上传文件、生产配置和版本清单。复制数据库和文件期间会短暂暂停应用，随后立即恢复，以保持两者一致。此流程要求本地媒体模式；切到 COS 前需配置对象存储独立复制或备份，工作流在 COS 模式下会报错。工作流验证解密、数据库校验和及压缩文件完整性后，将加密文件保留 14 天。定时任务可能受 GitHub 调度延迟、Actions 用量和仓库停用影响，请关注失败通知并定期检查成功记录。
-
-接入时，将 `scripts/offsite-backup.sh` 安装为 root 拥有、权限 `700` 的 `/usr/local/libexec/companion-offsite-backup`，并同步安装新版部署入口。服务器需有 GnuPG。只将备份公钥导入 `/opt/companion-gaming-system/backup-keyring`（root、`700`），将完整公钥指纹写入同目录的 `backup-recipient` 文件（root、`600`）。将可导出的备份私钥写入 GitHub 的 `production` 环境 Secret `BACKUP_GPG_PRIVATE_KEY`，另行保管离线副本，再启用仓库变量 `OFFSITE_BACKUP_ENABLED=true`。工作流沿用部署用 SSH Secrets，服务器仅持有加密公钥。
-
-恢复时下载对应 Actions 的加密备份及 `SHA256SUMS`，核对校验和，使用备份私钥解密，并先在独立环境恢复数据库和上传文件。生产配置含数据解密密钥，应与数据库一起受限保存。工作流的解密校验覆盖文件完整性，完整数据库恢复演练仍需单独执行。
-
-## 开发与测试
-
-前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。需要联调时，按上面的源码方式构建本地后端镜像，准备好独立的开发环境配置，再在根目录运行以下命令。Vite 默认在宿主机回环地址的 3000 端口提供热更新，调试文档位于 `/api/v1/docs`，开发数据库使用回环地址的 3306 端口。
-
-```bash
-export BACKEND_IMAGE=gbp-backend:local
-docker compose -f docker-compose.yml -f docker-compose.dev.yml pull db redis frontend-dev
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --pull never frontend-dev
-```
-
-后端在 `backend/` 安装 `requirements-dev.txt`。为测试进程设置 `SECRET_KEY`，并将 `DB_URL` 指向独立的 MySQL 实例。迁移和索引检查针对 `DB_URL` 中指定的库，pytest 在同一实例的 `game_boosting_test` 中建表、重置数据并在结束时删表。可预建测试库并授予测试账号所需权限，或提供测试实例的 `MYSQL_ROOT_PASSWORD` 供测试程序建库授权。要按 CI 的 Redis 模式运行整套测试，请设置 `TEST_SHARED_STATE=redis`，并将 `TEST_REDIS_URL` 指向可清空的专用 Redis 测试库。
-
-```bash
-python -m ruff check app scripts --select E9,F
-python -m alembic upgrade head
-python -m scripts.check_schema_indexes
-python -m pytest -q
-```
-
-GitHub Actions 检查后端、迁移、前端及 Compose 端到端流程。三角色浏览器测试覆盖老板下单、打手接单与交付、老板验收、打手申请提现及管理员查看打款批次。只有 `main` 推送的检查全部通过，才会发布 GHCR 镜像。[工作流](.github/workflows/ci.yml) · [三角色测试脚本](scripts/e2e_role_browser.py)
-
-## 仓库导航
-
-| 路径 | 用途 |
+| 文档 | 说明 |
 | --- | --- |
-| [backend/app](backend/app) | API、数据模型和业务服务 |
-| [backend/alembic](backend/alembic) | 数据库结构迁移 |
-| [frontend/src](frontend/src) | 老板端、大厅与管理端 |
-| [部署配置示例](.env.example) | 环境变量和密钥轮换说明 |
-| [docker/monitoring](docker/monitoring) | 监控抓取和告警规则 |
-| [设计说明](docs/DESIGN.md) · [路线图](docs/ROADMAP.md) · [界面截图](docs/listing-assets/README.md) | 产品设计与界面资料 |
-| [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md) | 提交变更与报告问题 |
-| [源码授权条款](LICENSE) · [在本仓库申请授权](https://github.com/vow132/Companion-Gaming-System/issues/new?template=license-request.md) | 申请学习、测试、部署、二次开发或商业使用权限 |
+| [完整授权条款](LICENSE) · [申请源码授权](https://github.com/vow132/Companion-Gaming-System/issues/new?template=license-request.md) | 源码授权范围与申请入口 |
+| [部署、运维与开发说明](docs/DEPLOYMENT.md) | Docker / GHCR 部署、自动发布、加密备份与本地开发测试 |
+| [更多界面截图素材](docs/listing-assets/README.md) | 24 张桌面端与移动端完整功能截图清单 |
+| [设计说明](docs/DESIGN.md) · [路线图](docs/ROADMAP.md) · [安全反馈](SECURITY.md) | 架构设计、演进规划与安全问题反馈渠道 |
