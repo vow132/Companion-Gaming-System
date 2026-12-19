@@ -8,6 +8,7 @@ const inputRef = ref(null)
 function handleKeydown(event) {
   if (event.key === 'Escape' && dialogState.open) {
     event.preventDefault()
+    event.stopImmediatePropagation()
     cancelDialog()
   }
 }

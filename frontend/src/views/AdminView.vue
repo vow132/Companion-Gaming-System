@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, re
 import { ChevronRight, RefreshCw, Search, X } from 'lucide-vue-next'
 import AdminSidebar from '@/components/admin/AdminSidebar.vue'
 import AdminCommandPalette from '@/components/admin/AdminCommandPalette.vue'
+import { dialogState } from '@/utils/dialog'
 
 
 import { AFTER_SALE_STATUS_OPTIONS, getAfterSaleStatusLabel, getAfterSaleStatusTagClass } from '@/stores/afterSales'
@@ -252,7 +253,15 @@ function refreshCurrentView() {
 }
 
 function handleAdminKeydown(event) {
-  if (event.key !== 'Escape' || paletteOpen.value) return
+  if (
+    event.key !== 'Escape'
+    || event.defaultPrevented
+    || paletteOpen.value
+    || dialogState.open
+    || orderLightbox.value?.visible
+  ) {
+    return
+  }
   if (modal.value) {
     event.preventDefault()
     closeModal()
@@ -261,6 +270,21 @@ function handleAdminKeydown(event) {
   if (showPayoutBatchModal.value) {
     event.preventDefault()
     closePayoutBatchModal()
+    return
+  }
+  if (publishModal.value) {
+    event.preventDefault()
+    closePublishModal()
+    return
+  }
+  if (gameDeleteModal.value) {
+    event.preventDefault()
+    closeGameDeleteModal()
+    return
+  }
+  if (gameModal.value) {
+    event.preventDefault()
+    closeGameModal()
     return
   }
   if (afterSaleReasonDetail.value) {

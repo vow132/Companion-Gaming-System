@@ -11,7 +11,12 @@ import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 let echartsPromise = null
 function loadEcharts() {
   if (!echartsPromise) {
-    echartsPromise = import('./echartsBundle').then((m) => m.default)
+    echartsPromise = import('./echartsBundle')
+      .then((m) => m.default)
+      .catch((err) => {
+        echartsPromise = null
+        throw err
+      })
   }
   return echartsPromise
 }
@@ -26,6 +31,7 @@ let chartInstance = null
 let themeObserver = null
 let resizeObserver = null
 let initSeq = 0
+let lastDark = false
 let disposed = false
 
 function isDark() {
@@ -59,6 +65,7 @@ watch(
 )
 
 onMounted(() => {
+  lastDark = isDark()
   initChart()
   if (typeof ResizeObserver !== 'undefined' && chartRef.value) {
     resizeObserver = new ResizeObserver(() => {
@@ -72,6 +79,9 @@ onMounted(() => {
   // 跟随主题切换重建图表；等待 nextTick 让父组件依赖主题变量的 option 先更新，避免旧色闪烁与竞态
   if (typeof MutationObserver !== 'undefined') {
     themeObserver = new MutationObserver(async () => {
+      const nextDark = isDark()
+      if (nextDark === lastDark) return
+      lastDark = nextDark
       await nextTick()
       if (!disposed && chartRef.value) {
         initChart()

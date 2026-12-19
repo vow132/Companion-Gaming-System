@@ -94,7 +94,11 @@ function close() {
 }
 
 function onKeydown(event) {
-  if (event.key === 'Escape') close()
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    close()
+  }
   else if (event.key === 'ArrowLeft') prev()
   else if (event.key === 'ArrowRight') next()
 }
