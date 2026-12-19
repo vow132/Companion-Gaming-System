@@ -341,15 +341,42 @@ async def test_wallet_adjust_reads_current_locked_balance(db_session, registered
 
 
 async def test_wallet_spending_summary_and_category_filter(
-    client: AsyncClient, registered_user: dict, db_session
+    client: AsyncClient, registered_user: dict, booster_user: dict, db_session
 ):
     """GET /wallet returns net total_recharged/total_spent and /transactions supports category."""
+    from app.models.order_tip import OrderTip
     from app.models.wallet import WalletTransaction, WalletTransactionType
 
     uid = registered_user["user"]["id"]
     resp = await client.get("/wallet", headers=auth_header(registered_user))
     assert resp.status_code == 200
     wallet = (await db_session.execute(select(Wallet).where(Wallet.user_id == uid))).scalar_one()
+
+    order = Order(
+        user_id=uid,
+        title="summary test",
+        game_name="王者荣耀",
+        price=Decimal("100.00"),
+        current_rank="钻石",
+        target_rank="王者",
+        max_claims=1,
+        claimed_count=1,
+    )
+    db_session.add(order)
+    await db_session.flush()
+    tip = OrderTip(
+        order_id=order.id,
+        sender_id=uid,
+        recipient_id=booster_user["user"]["id"],
+        sender_name=registered_user["user"]["username"],
+        recipient_name=booster_user["user"]["username"],
+        amount=Decimal("10.00"),
+        service_fee=Decimal("0.00"),
+        idempotency_key="summary-tip-1",
+        fingerprint="summary-tip-fp-1",
+    )
+    db_session.add(tip)
+    await db_session.flush()
 
     db_session.add_all(
         [
@@ -399,6 +426,8 @@ async def test_wallet_spending_summary_and_category_filter(
                 amount=Decimal("-10.00"),
                 balance_before=Decimal("100.00"),
                 balance_after=Decimal("90.00"),
+                order_id=order.id,
+                tip_id=tip.id,
                 remark="订单打赏",
             ),
             WalletTransaction(
