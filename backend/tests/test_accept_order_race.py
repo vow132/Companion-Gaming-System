@@ -6,8 +6,8 @@
 1. ``max_claims=1`` 并发接单：订单行 ``SELECT ... FOR UPDATE`` 串行化后，
    恰好一个 200、一个 400「订单已被其他代练接单」，库里只有一条 claim；
 2. 旧快照竞态：先 ``GET /orders/{id}`` 看到 PENDING，别人接单后再用该
-   快照接单必须 400（锁顺序不回归，详情页数据不再陈旧也有后端兜底）；
-3. ``max_claims=3`` 满员后第 4 人接单 → 400「订单接单人数已满」，
+   快照接单必须被拒；Redis 满额提示命中返回 409，原数据库路径返回 400；
+3. ``max_claims=3`` 满员后第 4 人接单 → 同样按路径拒绝「订单接单人数已满」，
    且订单 ``claim_status`` 置 FULL；
 4. ``GET /orders/{id}`` 对未报名打手返回的 claim_status/claimed_count/
    max_claims 与 accept 判定一致（防前后端判据漂移）；
@@ -19,6 +19,7 @@ import asyncio
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
+from app.core import redis_client
 from app.models.order import (
     ClaimLifecycleStatus,
     Order,
@@ -26,6 +27,7 @@ from app.models.order import (
     OrderStatus,
 )
 from app.models.user import User, UserRole
+from app.services import claim_cache_service
 from tests.conftest import auth_header
 
 BOOSTER_PASSWORD = "Passw0rd123"
@@ -94,8 +96,15 @@ async def _accept(client: AsyncClient, order_id: int, booster: dict):
     )
 
 
+async def _full_order_rejection_status(order_id: int) -> int:
+    """Healthy Redis must publish the committed FULL hint; memory keeps the DB path."""
+    hint_present = await claim_cache_service.is_full(order_id)
+    assert hint_present == redis_client.redis_enabled()
+    return 409 if hint_present else 400
+
+
 async def test_concurrent_accept_single_slot_allows_exactly_one(
-    client: AsyncClient, admin_user: dict, db_session, make_captcha
+    client: AsyncClient, admin_user: dict, db_session, make_captcha, monkeypatch
 ):
     """max_claims=1：两个打手同时接单，行锁保证恰好一个成功、一个被拒。"""
     order = await _create_order(client, admin_user, max_claims=1)
@@ -108,6 +117,25 @@ async def test_concurrent_accept_single_slot_allows_exactly_one(
         client, db_session, make_captcha, "race_b@example.com", "RaceB"
     )
 
+    # Both contenders pass the real cache precheck before either enters MySQL.
+    # This case specifically verifies the DB lock loser, while the sequential
+    # cases below verify the committed Redis hint's distinct 409 response.
+    original_precheck = claim_cache_service.is_full
+    prechecks_complete = asyncio.Event()
+    prechecks = 0
+
+    async def simultaneous_precheck(candidate_order_id):
+        nonlocal prechecks
+        assert candidate_order_id == order_id
+        hint_present = await original_precheck(candidate_order_id)
+        assert not hint_present
+        prechecks += 1
+        if prechecks == 2:
+            prechecks_complete.set()
+        await asyncio.wait_for(prechecks_complete.wait(), timeout=5)
+        return hint_present
+
+    monkeypatch.setattr(claim_cache_service, "is_full", simultaneous_precheck)
     resp_a, resp_b = await asyncio.gather(
         _accept(client, order_id, booster_a),
         _accept(client, order_id, booster_b),
@@ -116,6 +144,7 @@ async def test_concurrent_accept_single_slot_allows_exactly_one(
     # 恰好一个 200、一个 400，且 400 属于「已被抢走」家族而不是配额/重复报名
     statuses = sorted([resp_a.status_code, resp_b.status_code])
     assert statuses == [200, 400], (resp_a.status_code, resp_b.status_code)
+    assert prechecks == 2
     winner, loser = (
         (resp_a, resp_b) if resp_a.status_code == 200 else (resp_b, resp_a)
     )
@@ -150,7 +179,7 @@ async def test_concurrent_accept_single_slot_allows_exactly_one(
 async def test_stale_snapshot_accept_is_rejected_after_another_booster(
     client: AsyncClient, admin_user: dict, db_session, make_captcha
 ):
-    """竞态时序：拿着 accept 前的 PENDING 快照后接单必须 400。"""
+    """旧 PENDING 快照必须被 Redis 满额提示或原 MySQL 判据拒绝。"""
     order = await _create_order(client, admin_user, max_claims=1)
     order_id = order["id"]
 
@@ -172,10 +201,14 @@ async def test_stale_snapshot_accept_is_rejected_after_another_booster(
     # B 在这之后抢到单
     assert (await _accept(client, order_id, booster_b)).status_code == 200
 
-    # A 再凭旧快照接单：行锁重新读取最新行版本，必须被拒
+    # The successful commit must publish a FULL hint when Redis is available.
+    expected_status = await _full_order_rejection_status(order_id)
+    # A 再凭旧快照接单：缓存或数据库重新核对当前满额状态，必须被拒
     resp = await _accept(client, order_id, booster_a)
-    assert resp.status_code == 400
+    assert resp.status_code == expected_status
     assert resp.json()["detail"] in TAKEN_MESSAGES
+    if expected_status == 409:
+        assert resp.json()["detail"] == "订单接单人数已满"
 
     # 只有 B 的 claim，订单归属 B
     claims = (
@@ -243,7 +276,7 @@ async def test_locked_single_slot_order_reports_taken_by_other_booster(
 async def test_accept_rejected_once_multi_slot_quota_is_full(
     client: AsyncClient, admin_user: dict, db_session, make_captcha
 ):
-    """max_claims=3：前三名接单成功，第 4 人 400「订单接单人数已满」。"""
+    """前三人成功；第 4 人按 Redis/DB 路径精确返回满额拒绝。"""
     order = await _create_order(client, admin_user, max_claims=3)
     order_id = order["id"]
 
@@ -264,8 +297,9 @@ async def test_accept_rejected_once_multi_slot_quota_is_full(
         assert resp.json()["claimed_count"] <= 3
 
     # 第 4 人：名额已满
+    expected_status = await _full_order_rejection_status(order_id)
     resp = await _accept(client, order_id, boosters[3])
-    assert resp.status_code == 400
+    assert resp.status_code == expected_status
     assert resp.json()["detail"] == "订单接单人数已满"
 
     # 订单翻成 FULL，且仍然只有 3 条 claim
@@ -324,8 +358,9 @@ async def test_order_detail_claim_fields_match_accept_gate(
     fourth = await _register_booster(
         client, db_session, make_captcha, "fields_4@example.com", "FieldsFour"
     )
+    expected_status = await _full_order_rejection_status(order_id)
     resp = await _accept(client, order_id, fourth)
-    assert resp.status_code == 400
+    assert resp.status_code == expected_status
     assert resp.json()["detail"] == "订单接单人数已满"
 
     # 满员订单对未报名打手不再大厅可见（403），由发布人视角核对字段

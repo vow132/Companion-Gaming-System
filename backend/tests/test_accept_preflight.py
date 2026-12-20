@@ -23,6 +23,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
+from app.core import redis_client
 from app.models.order import (
     ClaimLifecycleStatus,
     ClaimStatus,
@@ -31,6 +32,7 @@ from app.models.order import (
     OrderStatus,
 )
 from app.models.user import User, UserRole
+from app.services import claim_cache_service
 from app.services.order_service import get_order_service
 from tests.conftest import auth_header
 
@@ -209,9 +211,13 @@ async def test_preflight_rejects_full_order_without_touching_db(
         )
     ).one()
 
+    # A confirmed last-slot commit publishes the Redis hint before returning.
+    # The hint's 409 contract is distinct from the original MySQL-only 400.
+    hint_enabled = redis_client.redis_enabled()
+    assert await claim_cache_service.is_full(order_id) is hint_enabled
     resp = await _accept(client, order_id, loser)
-    assert resp.status_code == 400
-    assert resp.json()["detail"] in {"订单接单人数已满", "订单已被其他代练接单"}
+    assert resp.status_code == (409 if hint_enabled else 400)
+    assert resp.json()["detail"] == "订单接单人数已满"
 
     await db_session.commit()
     after = (
@@ -295,9 +301,9 @@ async def test_preflight_does_not_leak_stale_snapshot_into_locked_recheck(
 
 
 async def test_concurrent_accept_still_exactly_one_with_preflight(
-    client: AsyncClient, admin_user: dict, db_session, make_captcha
+    client: AsyncClient, admin_user: dict, db_session, make_captcha, in_process_state
 ):
-    """加预检后并发语义不变：max_claims=1 时恰好一人成功。"""
+    """MySQL 竞争兜底：关闭 Redis 提示后，max_claims=1 仍恰好一人成功。"""
     order = await _create_order(client, admin_user, max_claims=1)
     order_id = order["id"]
 
@@ -427,8 +433,10 @@ async def test_multi_slot_accept_still_works_until_full(
         assert resp.status_code == 200, resp.text
 
     # 第 4 人：预检拒绝
+    hint_enabled = redis_client.redis_enabled()
+    assert await claim_cache_service.is_full(order_id) is hint_enabled
     resp = await _accept(client, order_id, boosters[3])
-    assert resp.status_code == 400
+    assert resp.status_code == (409 if hint_enabled else 400)
     assert resp.json()["detail"] == "订单接单人数已满"
 
     detail = await client.get(f"/orders/{order_id}", headers=auth_header(admin_user))

@@ -61,4 +61,6 @@ T6 采用任务书允许的短期复合筛选索引方案，保留中文子串�
 
 提交后的 GitHub 容器 E2E 首轮暴露 CI 本地镜像配置遗漏：新增 scheduler 继承 `pull_policy: always`，试图从远端拉取本地标签 `gbp-backend:ci`。工作流现对 scheduler 与 backend/frontend 一样使用 `pull_policy: never`，并同步 Mailpit 内部中继；新增测试直接读取工作流生成的 override 再执行真实 Compose 渲染，整个 Compose/部署契约文件 8 项通过，见 `.test_tmp/publish-ci-regression.log`。GitHub 容器 E2E 最终结果以 PR 的 CI 状态为准。
 
+GitHub 在 `63e6435` 的两轮真实容器 E2E 已通过，迁移、镜像备份恢复和前端也通过。Redis 模式的两个测试分片暴露五处旧断言仍要求满额返回 400，而新的 Redis 提示路径按 T5 返回 409。`test_accept_order_race.py` 与 `test_accept_preflight.py` 现先检查真实满额提示，再分别精确验证 Redis 409 与数据库 400，并保留满额文案和无名额副作用断言；专门验证 MySQL 竞争的用例同步预检或关闭提示，避免缓存命中时序干扰。两个文件在 memory/redis 模式分别为 6/21 项全部通过，日志为 `.test_tmp/racefix-*.log` 与 `preflightfix-*.log`。
+
 本地未运行 Docker 容器 E2E 或生产压力测试，Compose 验证使用无需 daemon 的真实 CLI；GitHub CI 会执行真实容器 E2E。因此当前交付验证功能、安全边界与配置兼容性，不构成千人并发吞吐保证。真实部署时按 T8 文档演练物理恢复，并按监控数据扩容。
