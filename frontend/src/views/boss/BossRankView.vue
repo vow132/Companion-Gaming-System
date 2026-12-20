@@ -105,18 +105,23 @@ onUnmounted(() => { loadSeq += 1 })
 
       <template v-else>
         <ol class="podium mt-8">
-          <li v-for="row in podium" :key="row.rank" class="podium__item" :class="`podium__item--${row.rank}`">
-            <span class="bx-display text-6xl md:text-7xl" :style="row.rank === 1 ? 'color: var(--bx-accent)' : ''">{{ row.rank }}</span>
-            <p class="mt-3 truncate font-semibold">{{ row.name }}</p>
-            <p class="mt-1 bx-num text-sm bx-muted">¥{{ formatMoney(row.value) }}</p>
+          <li v-for="row in podium" :key="row.rank" class="podium__item min-w-0" :class="`podium__item--${row.rank}`">
+            <span class="podium__badge" :class="`podium__badge--${row.rank}`">{{ row.rank }}</span>
+            <img v-if="row.avatar" :src="row.avatar" :alt="row.name" class="podium__avatar" />
+            <span v-else class="podium__avatar podium__avatar--initial" aria-hidden="true">{{ (row.name || '?').slice(0, 1) }}</span>
+            <p class="mt-2.5 w-full truncate text-center text-sm font-semibold sm:text-base">{{ row.name }}</p>
+            <p class="mt-1 bx-num text-xs bx-muted sm:text-sm">¥{{ formatMoney(row.value) }}</p>
+            <p v-if="row.sub" class="mt-0.5 text-[11px] bx-faint bx-num">{{ row.sub }}</p>
           </li>
         </ol>
         <ul v-if="rest.length" class="mt-3 overflow-hidden bx-card-flat">
-          <li v-for="(row, index) in rest" :key="row.rank" class="flex items-center gap-4 px-5 py-3.5" :class="{ 'border-t bx-hairline': index > 0 }">
-            <span class="bx-display w-8 text-2xl bx-faint bx-num">{{ row.rank }}</span>
-            <span class="flex-1 truncate">{{ row.name }}</span>
-            <span v-if="row.sub" class="text-xs bx-faint">{{ row.sub }}</span>
-            <span class="bx-num text-sm">¥{{ formatMoney(row.value) }}</span>
+          <li v-for="(row, index) in rest" :key="row.rank" class="flex items-center gap-3 px-4 py-3 sm:gap-4 sm:px-5 sm:py-3.5" :class="{ 'border-t bx-hairline': index > 0 }">
+            <span class="bx-display w-7 shrink-0 text-center text-xl bx-faint bx-num sm:w-8 sm:text-2xl">{{ row.rank }}</span>
+            <img v-if="row.avatar" :src="row.avatar" :alt="row.name" class="rank-row__avatar shrink-0" />
+            <span v-else class="rank-row__avatar rank-row__avatar--initial shrink-0" aria-hidden="true">{{ (row.name || '?').slice(0, 1) }}</span>
+            <span class="min-w-0 flex-1 truncate text-sm font-medium sm:text-base">{{ row.name }}</span>
+            <span v-if="row.sub" class="shrink-0 text-xs bx-faint bx-num">{{ row.sub }}</span>
+            <span class="shrink-0 bx-num text-sm font-medium">¥{{ formatMoney(row.value) }}</span>
           </li>
         </ul>
       </template>
@@ -142,17 +147,102 @@ onUnmounted(() => { loadSeq += 1 })
 .seg button.on { background: var(--bx-cta); color: var(--bx-cta-ink); }
 .podium {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
   align-items: end;
 }
 .podium__item {
-  padding: 18px;
-  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 10px;
+  border-radius: 20px;
   background: var(--bx-surface);
   border: 1px solid var(--bx-line);
+  transition: transform 0.18s ease, border-color 0.18s ease;
 }
-.podium__item--1 { order: 2; padding-top: 36px; border-color: rgb(var(--bx-accent-rgb) / 0.4); background: linear-gradient(180deg, var(--bx-accent-soft), var(--bx-surface) 70%); }
-.podium__item--2 { order: 1; }
-.podium__item--3 { order: 3; }
+.podium__item--1 {
+  order: 2;
+  padding-top: 22px;
+  padding-bottom: 20px;
+  border-color: rgba(212, 175, 106, 0.48);
+  background: linear-gradient(180deg, rgba(212, 175, 106, 0.14), var(--bx-surface) 72%);
+}
+.podium__item--2 {
+  order: 1;
+  border-color: rgba(148, 163, 184, 0.35);
+}
+.podium__item--3 {
+  order: 3;
+  border-color: rgba(180, 122, 82, 0.32);
+}
+.podium__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 10px;
+}
+.podium__badge--1 {
+  background: linear-gradient(135deg, #f3dfb0 0%, #d4af6a 100%);
+  color: #17130d;
+}
+.podium__badge--2 {
+  background: rgba(148, 163, 184, 0.22);
+  color: var(--bx-ink);
+}
+.podium__badge--3 {
+  background: rgba(180, 122, 82, 0.2);
+  color: var(--bx-ink);
+}
+.podium__avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 2px solid var(--bx-line-strong);
+}
+.podium__item--1 .podium__avatar {
+  width: 52px;
+  height: 52px;
+  border-color: #d4af6a;
+}
+.podium__avatar--initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bx-surface-2);
+  color: var(--bx-ink);
+  font-weight: 700;
+  font-size: 16px;
+}
+.rank-row__avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 1px solid var(--bx-line);
+}
+.rank-row__avatar--initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bx-surface-2);
+  color: var(--bx-ink-2);
+  font-weight: 600;
+  font-size: 13px;
+}
+@media (min-width: 640px) {
+  .podium { gap: 12px; }
+  .podium__item { padding: 18px 16px; border-radius: 22px; }
+  .podium__item--1 { padding-top: 28px; padding-bottom: 24px; }
+  .podium__avatar { width: 52px; height: 52px; }
+  .podium__item--1 .podium__avatar { width: 62px; height: 62px; }
+}
 </style>

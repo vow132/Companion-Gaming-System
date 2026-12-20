@@ -1,6 +1,6 @@
 <script setup>
 /** 邀请好友：专属邀请码与链接；好友完成首单后邀请人获得返利券（GET /marketing/invite）。 */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 import BossShell from '@/components/boss/BossShell.vue'
 import api from '@/utils/api'
@@ -8,8 +8,10 @@ import api from '@/utils/api'
 const info = ref(null)
 const error = ref('')
 const copied = ref('')
+const copyError = ref('')
 const recoveryDue = ref(0)
 const repaying = ref(false)
+let copyTimer = null
 async function repay() {
   repaying.value = true
   error.value = ''
@@ -20,15 +22,49 @@ async function repay() {
 
 const link = computed(() => (info.value ? `${window.location.origin}/register?invite=${info.value.code}` : ''))
 
-async function copy(text, kind) {
+function fallbackCopy(text) {
   try {
-    await navigator.clipboard.writeText(text)
-    copied.value = kind
-    setTimeout(() => { copied.value = '' }, 1500)
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    area.style.left = '-9999px'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(area)
+    return ok
   } catch {
-    copied.value = ''
+    return false
   }
 }
+
+async function copy(text, kind) {
+  copyError.value = ''
+  let ok = false
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      ok = true
+    }
+  } catch {
+    ok = false
+  }
+  if (!ok) ok = fallbackCopy(text)
+  if (ok) {
+    copied.value = kind
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => { copied.value = '' }, 1600)
+  } else {
+    copied.value = ''
+    copyError.value = '自动复制受限，请长按或手动选中上方邀请码/链接复制'
+  }
+}
+
+onUnmounted(() => {
+  if (copyTimer) clearTimeout(copyTimer)
+})
 
 onMounted(async () => {
   try {
@@ -48,14 +84,22 @@ onMounted(async () => {
       <p v-if="error" class="mt-4 text-sm" style="color: var(--bx-danger)">{{ error }}</p>
       <section v-if="recoveryDue > 0" class="card mt-4 space-y-3" role="status"><h2 class="font-semibold">返利需追回 ¥{{ recoveryDue.toFixed(2) }}</h2><p class="text-sm bx-muted">好友首单已全额退款，对应已使用返利需退还。可用余额将保留这部分金额，偿还后解除保留。</p><button type="button" class="bx-btn bx-btn-primary" :disabled="repaying" @click="repay">{{ repaying ? '处理中…' : '用余额偿还返利' }}</button></section>
       <template v-if="info">
-        <section class="card mt-4 md:mt-8">
-          <p class="bx-eyebrow">我的邀请码</p>
-          <p class="mt-3 bx-display text-5xl tracking-[0.2em]" data-testid="invite-code">{{ info.code }}</p>
-          <div class="mt-5 flex flex-wrap gap-2">
-            <button type="button" class="bx-btn bx-btn-primary bx-btn-sm" @click="copy(link, 'link')">{{ copied === 'link' ? '已复制' : '复制邀请链接' }}</button>
-            <button type="button" class="bx-btn bx-btn-ghost bx-btn-sm" @click="copy(info.code, 'code')">{{ copied === 'code' ? '已复制' : '复制邀请码' }}</button>
+        <section class="bx-black-card mt-4 md:mt-8">
+          <div class="bx-black-card__glow" aria-hidden="true" />
+          <div class="bx-grain" aria-hidden="true" />
+          <div class="relative">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="bx-eyebrow !text-[rgba(243,223,176,0.78)]">我的邀请码</p>
+              <span class="bx-black-card__pill">好友首单返利</span>
+            </div>
+            <p class="mt-4 bx-display text-5xl tracking-[0.2em] text-[#f3dfb0] sm:text-6xl select-all" data-testid="invite-code">{{ info.code }}</p>
+            <div class="mt-6 flex flex-wrap gap-2.5">
+              <button type="button" class="bx-black-card__cta" @click="copy(link, 'link')">{{ copied === 'link' ? '已复制链接' : '复制邀请链接' }}</button>
+              <button type="button" class="bx-btn !rounded-full !border-[rgba(255,255,255,0.22)] !bg-[rgba(255,255,255,0.06)] !text-[#f7f5f1] hover:!bg-[rgba(255,255,255,0.12)]" @click="copy(info.code, 'code')">{{ copied === 'code' ? '已复制邀请码' : '复制邀请码' }}</button>
+            </div>
+            <p class="mt-4 break-all rounded-xl border border-white/10 bg-white/5 px-3 py-2 font-mono text-xs bx-black-card__muted select-all">{{ link }}</p>
+            <p v-if="copyError" class="mt-2.5 text-xs text-[#ffb4a2]" role="alert">{{ copyError }}</p>
           </div>
-          <p class="mt-3 break-all text-xs bx-faint">{{ link }}</p>
         </section>
 
         <section class="card mt-3">

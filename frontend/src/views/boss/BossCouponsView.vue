@@ -76,7 +76,7 @@ onMounted(load)
         <p class="bx-eyebrow">领券中心</p>
         <ul class="mt-3 grid gap-3 sm:grid-cols-2">
           <li v-for="item in center" :key="item.template_id" class="coupon">
-            <div class="coupon__amount"><span class="text-base">¥</span>{{ yuan(item.discount_amount) }}</div>
+            <div class="coupon__amount bx-num"><span class="text-base">¥</span>{{ yuan(item.discount_amount) }}</div>
             <div class="min-w-0 flex-1">
               <p class="truncate font-semibold">{{ item.name }}</p>
               <p class="mt-0.5 text-xs bx-muted">{{ rule(item) }} · {{ SCOPE_TEXT[item.scope] }}<template v-if="item.first_order_only"> · 仅限首单</template></p>
@@ -110,12 +110,20 @@ onMounted(load)
         <EmptyState v-else-if="!visible.length" class="mt-6" :title="tab === 'UNUSED' ? '暂无可用优惠券' : '这里还没有券'" hint="下单时可在费用里选择可用的优惠券" />
         <ul v-else class="mt-4 space-y-3">
           <li v-for="c in visible" :key="c.id" class="coupon" :class="{ 'coupon--off': c.status !== 'UNUSED' }">
-            <div class="coupon__amount"><span class="text-base">¥</span>{{ yuan(c.discount_amount) }}</div>
+            <div class="coupon__amount bx-num"><span class="text-base">¥</span>{{ yuan(c.discount_amount) }}</div>
             <div class="min-w-0 flex-1">
               <p class="truncate font-semibold">{{ c.name }}</p>
               <p class="mt-0.5 text-xs bx-muted">{{ rule(c) }} · {{ SCOPE_TEXT[c.scope] }}<template v-if="c.first_order_only"> · 仅限首单</template></p>
               <p class="mt-0.5 text-xs bx-faint">
-                <template v-if="c.status === 'USED'">已用于订单 #{{ c.order_id }}</template>
+                <template v-if="c.status === 'USED'">
+                  已用于订单
+                  <router-link
+                    v-if="c.order_id"
+                    :to="{ name: 'order-detail', params: { id: c.order_id } }"
+                    class="bx-num underline decoration-dotted underline-offset-2 transition-colors hover:text-[color:var(--bx-accent)]"
+                  >#{{ c.order_id }}</router-link>
+                  <span v-else>#—</span>
+                </template>
                 <template v-else>有效期至 {{ formatDateTime(c.expires_at) }}</template>
               </p>
             </div>
@@ -136,10 +144,18 @@ onMounted(load)
   border-radius: 18px;
   background: var(--bx-surface);
   border: 1px solid var(--bx-line);
+  transition: transform 0.16s ease, border-color 0.16s ease;
 }
-.coupon--off { opacity: 0.55; }
+.coupon:not(.coupon--off):hover {
+  border-color: var(--bx-line-strong);
+  transform: translateY(-1px);
+}
+.coupon--off { opacity: 0.62; }
 .coupon__amount {
-  min-width: 72px;
+  min-width: 78px;
+  padding-right: 14px;
+  border-right: 1px dashed var(--bx-line-strong);
+  text-align: center;
   font-family: var(--bx-font-display);
   font-size: 34px;
   line-height: 1;
