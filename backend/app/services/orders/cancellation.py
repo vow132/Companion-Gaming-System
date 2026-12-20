@@ -716,6 +716,12 @@ class OrderCancellationMixin:
             await self._db.flush()
             await self._auto_complete_if_done(order, now=now)
 
+        # Refunded slots remain removed from max_claims; clearing a hint must
+        # never recreate an unfunded slot. The database remains authoritative.
+        from app.services import claim_cache_service
+
+        await claim_cache_service.update_after_commit(self._db, order.id, full=False)
+
 
     async def claim_dispute(
         self, order_id: int, claim_id: int, user: User, *, reason: str, resolution: str | None = None,
@@ -832,6 +838,10 @@ class OrderCancellationMixin:
         await self._db.refresh(order)
 
         logger.info("Order %s cancelled", order.id)
+
+        from app.services import claim_cache_service
+
+        await claim_cache_service.update_after_commit(self._db, order.id, full=False)
 
         return order
 

@@ -28,9 +28,9 @@ actor=${BASH_REMATCH[5]}
 (( (8#$(stat -c %a "$base") & 8#022) == 0 )) || die 'Production directory must be writable only by root.'
 cd "$base"
 restore_enabled=$(sed -n 's/^BACKUP_RESTORE_ENABLED=//p' "$base/.env")
-restore_enabled=${restore_enabled:-true}
+restore_enabled=${restore_enabled:-false}
 [[ $restore_enabled == true || $restore_enabled == false ]] || die 'BACKUP_RESTORE_ENABLED must be true or false.'
-services=(db redis backend frontend)
+services=(db redis backend scheduler frontend)
 if [[ $restore_enabled == true ]]; then services+=(restore-db restore-drill); fi
 if [[ $mode == warm ]]; then
     # stdout is the binary transfer protocol's control channel.
@@ -110,6 +110,9 @@ services:
   backend:
     image: $backend
     pull_policy: missing
+  scheduler:
+    image: $backend
+    pull_policy: missing
   restore-drill:
     image: $backend
     pull_policy: missing
@@ -122,7 +125,7 @@ fi
 compose=(docker compose --project-name "$project" --env-file "$base/.env"
     -f "$release/docker-compose.yml" -f "$release/docker-compose.override.yml")
 "${compose[@]}" config --quiet
-"${compose[@]}" pull --policy missing
+"${compose[@]}" pull --policy missing "${services[@]}"
 if [[ -f /usr/local/libexec/companion-warm-layers ]]; then
     /usr/bin/python3 -I /usr/local/libexec/companion-warm-layers --release-pins ||
         printf 'Warm-layer pins will be released by the scheduled cleanup.\n' >&2
@@ -150,7 +153,7 @@ already_healthy() {
         [[ -n $id && $id != *$'\n'* ]] || return 1
         [[ $(docker inspect --format '{{.State.Health.Status}}' "$id") == healthy ]] || return 1
         case $service in
-            backend|restore-drill) expected=$backend ;;
+            backend|scheduler|restore-drill) expected=$backend ;;
             frontend) expected=$frontend ;;
             *) continue ;;
         esac
@@ -217,7 +220,7 @@ if [[ -n $db_data || -n $uploads ]]; then
     docker ps -a --no-trunc --filter "label=com.docker.compose.project=$project" \
         --format '{{.Names}} {{.Image}}' > "$scratch/backup/previous-images"
     if [[ -L $base/current ]]; then readlink -f "$base/current" > "$scratch/backup/previous-release"; fi
-    for service in restore-drill backend; do
+    for service in restore-drill scheduler backend; do
         ids=$(containers "$service" -q)
         if [[ -n $ids ]]; then
             while IFS= read -r id; do

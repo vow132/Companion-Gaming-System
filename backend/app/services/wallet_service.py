@@ -41,6 +41,7 @@ from app.models.withdrawal_rule import WithdrawalRefreshMode
 from app.services.fund_lock_service import lock_fund_users
 from app.services.withdrawal_channel_service import ensure_channel_enabled
 from app.services.withdrawal_rule_service import get_or_create_withdrawal_rule_setting
+from app.services import wallet_summary_cache
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,8 @@ class WalletService:
             remark=remark,
         )
         self._db.add(transaction)
+        if tx_type in wallet_summary_cache.SUMMARY_TYPES:
+            wallet_summary_cache.invalidate_after_commit(self._db, wallet.id)
 
         wallet.available_balance = balance_after
         if frozen_delta:
@@ -1660,7 +1663,15 @@ class WalletService:
     async def get_wallet_spending_summary(
         self, wallet_id: int
     ) -> tuple[Decimal, Decimal]:
-        """Compute cumulative net recharged and net spent amounts from ledger."""
+        """Return exact ledger totals, sharing unchanged committed results."""
+        return await wallet_summary_cache.get_summary(
+            self._db, wallet_id, lambda: self._compute_wallet_spending_summary(wallet_id)
+        )
+
+    async def _compute_wallet_spending_summary(
+        self, wallet_id: int
+    ) -> tuple[Decimal, Decimal]:
+        """Original aggregate, also used inside a pending wallet transaction."""
         abs_amount = func.abs(WalletTransaction.amount)
         stmt = select(
             func.coalesce(

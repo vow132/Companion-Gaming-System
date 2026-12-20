@@ -29,6 +29,7 @@ class OrderAfterSale(Base):
     __tablename__ = "order_after_sales"
     __table_args__ = (
         Index("ix_after_sales_order_status", "order_id", "status"),
+        Index("ix_after_sales_order_created", "order_id", "created_at"),
         Index("ix_after_sales_booster_status", "booster_id", "status"),
         Index("ix_after_sales_status_created", "status", "created_at"),
     )

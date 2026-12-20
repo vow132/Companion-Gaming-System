@@ -26,6 +26,7 @@ services:
       - ./docker/mysql/conf.d:/etc/mysql/conf.d:ro
     networks:
       - game-boosting-network
+    # 小内存/CI保留256M兜底；生产推荐4C8G=3G，8C16G=6G，按同机服务实际用量调整。
     # MySQL 8.4 LTS：默认 caching_sha2_password（aiomysql 与镜像内的 mysqldump 均支持）
     command: >
       --default-time-zone='+00:00'
@@ -48,6 +49,7 @@ services:
   redis:
     image: ${REDIS_IMAGE:-redis:7.2-alpine}
     restart: unless-stopped
+    # 生产4C8G建议256mb，8C16G建议512mb；Redis与MySQL共同预算内存。
     command: >
       redis-server
       --save ""
@@ -69,15 +71,25 @@ services:
     image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
     pull_policy: always
     restart: unless-stopped
-    environment:
+    environment: &backend-environment
       TZ: ${TZ:-UTC}
       BACKUP_COS_BUCKET: ${BACKUP_COS_BUCKET:-}
       BACKUP_COS_REGION: ${BACKUP_COS_REGION:-}
       BACKUP_COS_SECRET_ID: ${BACKUP_COS_SECRET_ID:-}
       BACKUP_COS_SECRET_KEY: ${BACKUP_COS_SECRET_KEY:-}
       DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-game_boosting}
-      # 连接池按「每个 worker」计：总连接 ≈ WEB_CONCURRENCY × (POOL + OVERFLOW)，
-      # 须小于 MySQL max_connections（默认 500）并留出备份/运维余量。
+      # 主库预算=WEB_CONCURRENCY*(POOL+OVERFLOW)+SCHEDULER_CONCURRENCY*(scheduler池)。
+      # 读库单独预算=WEB_CONCURRENCY*(max(2,POOL/2)+OVERFLOW)+scheduler读池；
+      # 如果DB_READ_URL指向同一服务器，合并两个预算；每台DB留至少20%运维余量。
+      # 4C8G推荐workers=2,pool=10,overflow=5；8C16G推荐workers=4,pool=15,overflow=5。
+      DB_READ_URL: ${DB_READ_URL:-}
+      MYSQL_MAX_CONNECTIONS: ${MYSQL_MAX_CONNECTIONS:-500}
+      DB_READ_MAX_CONNECTIONS: ${DB_READ_MAX_CONNECTIONS:-500}
+      SCHEDULER_CONCURRENCY: ${SCHEDULER_CONCURRENCY:-1}
+      SCHEDULER_DB_POOL_SIZE: ${SCHEDULER_DB_POOL_SIZE:-5}
+      SCHEDULER_DB_MAX_OVERFLOW: ${SCHEDULER_DB_MAX_OVERFLOW:-5}
+      ENABLE_BACKGROUND_TASKS: "false"
+      RISK_METRICS_SCAN_INTERVAL_SECONDS: ${RISK_METRICS_SCAN_INTERVAL_SECONDS:-600}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-25}
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-15}
       DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-10}
@@ -136,7 +148,42 @@ services:
     volumes:
       - backend_uploads:/app/uploads
 
+  # Background jobs use a separate, small connection pool and never serve HTTP/WS.
+  scheduler:
+    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    command: ["python", "-m", "scripts.scheduler_worker"]
+    environment:
+      <<: *backend-environment
+      ENABLE_BACKGROUND_TASKS: "true"
+      # One scheduler process uses an ordinary registry; its entry point removes
+      # the empty variable before prometheus_client chooses its value backend.
+      PROMETHEUS_MULTIPROC_DIR: ""
+      WEB_CONCURRENCY: "1"
+      SCHEDULER_CONCURRENCY: "0"
+      DB_POOL_SIZE: ${SCHEDULER_DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${SCHEDULER_DB_MAX_OVERFLOW:-5}
+    volumes:
+      - backend_uploads:/app/uploads
+    networks:
+      - game-boosting-network
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    stop_grace_period: 45s
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; import time; p=Path('/app/uploads/.scheduler-heartbeat'); assert time.time()-p.stat().st_mtime < 60"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
   restore-reader-init:
+    profiles: ["restore-drill"]
     image: ${MYSQL_IMAGE:-mysql:8.4}
     entrypoint: ["sh", "/prepare-restore-reader.sh"]
     environment:
@@ -153,6 +200,7 @@ services:
         condition: service_healthy
 
   restore-db:
+    profiles: ["restore-drill"]
     image: ${MYSQL_IMAGE:-mysql:8.4}
     restart: unless-stopped
     network_mode: none
@@ -171,6 +219,7 @@ services:
       retries: 15
 
   restore-drill:
+    profiles: ["restore-drill"]
     image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
     restart: unless-stopped
     entrypoint: ["sh", "/app/scripts/restore-entrypoint.sh"]

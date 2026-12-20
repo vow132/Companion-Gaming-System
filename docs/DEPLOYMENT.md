@@ -37,7 +37,7 @@
 
 1. 在 `.env` 中设置 `BACKEND_IMAGE` 和 `FRONTEND_IMAGE`。两个地址都追加同一次发布的 `:sha-<完整提交号>` 标签。已获得包读取权限的账号可先运行 `docker login ghcr.io`。
 2. 执行 `docker compose pull && docker compose up -d --wait`。后端启动时执行数据库迁移。按上述本机端口配置打开[俱乐部首页](http://127.0.0.1:8080)，使用初始化信息登录管理员账户。
-3. 执行 `docker compose ps` 查看服务状态，或用 `docker compose logs --tail=100 backend frontend` 查看启动日志。后端容器的 `/health` 会探测数据库，前端的 `/nginx-health` 检查 Nginx。
+3. 执行 `docker compose ps` 查看服务状态，或用 `docker compose logs --tail=100 backend scheduler frontend` 查看启动日志。后端容器的 `/health` 会探测数据库，前端的 `/nginx-health` 检查 Nginx。
 
 ### 从源码构建镜像
 
@@ -63,20 +63,37 @@ docker compose ps
 
 ```bash
 # 在维护容器中验证最近一次成功的 COS 备份
-docker compose run --rm restore-drill python -m scripts.verify_backup_restore
+docker compose --profile restore-drill run --rm restore-drill python -m scripts.verify_backup_restore
 # 启用 Prometheus（宿主机回环端口默认 9090）
 docker compose --profile monitoring up -d prometheus
 ```
 
-部署会建立只读备份核对账号与独立的 MySQL 演练实例。演练库仅使用容器间共享的 Unix 套接字，每次导入单独的临时库。任务失败计入错误指标，最近通过时间由 `backup_restore_last_success_timestamp_seconds` 暴露。
+恢复演练属于可选 `restore-drill` profile，默认启动仅包含生产 MySQL、Redis、Web、独立 scheduler 和前端。显式启用该 profile 后才会建立只读备份核对账号与独立的 MySQL 演练实例。演练库仅使用容器间共享的 Unix 套接字，每次导入单独的临时库。任务失败计入错误指标，最近通过时间由 `backup_restore_last_success_timestamp_seconds` 暴露。
 
 完整的审查对应关系及旧钱包、提现批次、备份的处理方式见[审查修复与升级说明](docs/AUDIT.md)。
+
+### 后台任务与资源预算
+
+Compose 中 Web 固定 `ENABLE_BACKGROUND_TASKS=false`，独立 `scheduler` 通过 `python -m scripts.scheduler_worker` 执行定时任务；不通过 Compose 的单进程部署保留 `ENABLE_BACKGROUND_TASKS=true` 默认兼容模式。每个任务仍使用 MySQL `run_exclusive` 分布式锁，SIGTERM 会先取消所有任务、释放锁并关闭 Redis 和连接池。scheduler 使用单独的 5+5 小连接池；其 15 秒心跳用于容器健康检查。后台任务指标由仅内网的 `scheduler:9102/metrics` 提供，并沿用 `METRICS_TOKEN` 校验；启用 Prometheus 时在 backend 和 scheduler 两个抓取任务配置相同的 Bearer 凭据。发布前备份及异地一致性快照会同时停止或暂停 Web 与 scheduler。
+
+无人接单提醒仍每 60 秒检查；近 30 天用户异常率由独立慢周期任务计算，`RISK_METRICS_SCAN_INTERVAL_SECONDS=600` 默认每 10 分钟扫描。两类扫描只对自身类别的提醒做恢复判断，避免轻量扫描误清理用户风险。配置 `DB_READ_URL` 后，风险聚合走只读副本，阈值一致性检查、预警写入和资金操作仍走主库。
+
+| 同机起始档位 | MySQL Buffer Pool | Web workers | 每个 Web 池/overflow | Redis上限 |
+| --- | --- | --- | --- | --- |
+| 4C8G | 3G | 2 | 10 / 5 | 256mb |
+| 8C16G | 6G | 4 | 15 / 5 | 512mb |
+
+上述是调优起点，需预留容器、操作系统、备份和文件缓存空间；小内存与 CI 的 256M 默认值保持兼容。主库连接预算为 `WEB_CONCURRENCY × (DB_POOL_SIZE + DB_MAX_OVERFLOW) + SCHEDULER_CONCURRENCY × (SCHEDULER_DB_POOL_SIZE + SCHEDULER_DB_MAX_OVERFLOW)`。只读池使用 `max(2, pool_size // 2) + max_overflow`，独立数据库服务器按 `DB_READ_MAX_CONNECTIONS` 分别预算；读写 URL 指向同一服务器时合并预算。多台后端须累加所有实例的池容量，留至少 20% 的运维余量。启动日志在估算容量达到上限的 80% 时告警，`MYSQL_MAX_CONNECTIONS` 应与实际数据库参数一致。
 
 ### GitHub 自动部署
 
 当前已接入的服务器用于演示，尚未正式投入商业运营。GitHub 环境名 `production` 和变量 `PRODUCTION_DEPLOY_ENABLED` 是现有 CD 的配置名称；Actions 使用该环境内已有的部署 Secrets 更新演示站，无需为每次部署重新提供 SSH 信息。
 
 推送到 `main` 后，GitHub Actions 先运行测试并发布前后端私有镜像，再用这次发布的两个镜像摘要更新服务器。部署完成前，工作流会检查容器健康状态，并通过前端访问游戏目录，确认数据库查询可以返回。
+
+本轮引入独立 scheduler，合并或推送到会触发自动部署的 `main` 前，必须先将新版 `scripts/deploy-production.sh` 安装到服务器的 `/usr/local/sbin/companion-deploy`，并将新版 `scripts/offsite-backup.sh` 安装到 `/usr/local/libexec/companion-offsite-backup`，两者均保持 root 属主与 `700` 权限。GitHub 工作流调用服务器已安装的脚本，不会自动替换它们。旧部署入口只启动 Web 与前端，而新版 Web 已关闭定时任务，遗漏 scheduler 会使后台任务停摆；旧备份入口也不会暂停 scheduler，不能保证数据库和本地附件快照一致。
+
+先更新服务器脚本并核对版本，再合并本轮代码；部署完成后确认 `docker compose ps scheduler` 健康，检查其任务日志。`BACKUP_RESTORE_ENABLED=false` 时，部署入口会按固定 Compose 项目停止旧的恢复演练容器及其 MySQL 并禁用自动重启，保留恢复卷；`warm` 预热模式不停止任何服务。服务器脚本尚未更新时，可先提交功能分支或草稿 PR，待升级完成后再进入自动部署分支。
 
 首次接入服务器时，安装 Docker Engine、Compose 插件、Bash、curl 和 Python 3。以 root 创建 `/opt/companion-gaming-system`，将已初始化的生产 `.env` 放在该目录下，设置权限为 `600`。已有站点应先核对原 Compose 项目名和数据卷。CD 使用的项目名为 `companion-gaming-system`。
 
@@ -88,7 +105,7 @@ docker compose --profile monitoring up -d prometheus
 
 服务器上的 `/opt/companion-gaming-system/current` 指向最近开始迁移的版本。进入该目录运行 `docker compose ps` 可查看服务状态。每次发布的日志保存在同级 `logs/`。升级已有实例前会将数据库、上传文件和生产配置保存到 `backups/`，请将重要备份另外保存到受限的异地存储。
 
-内存较小的演示服务器可在生产 `.env` 中设置 `BACKUP_RESTORE_ENABLED=false`，由部署入口停用常驻恢复演练程序及其独立 MySQL。部署前的备份仍会执行。需要恢复演练时，将此值改为 `true` 并重新部署。
+自动部署入口默认 `BACKUP_RESTORE_ENABLED=false`，停用常驻恢复演练程序及其独立 MySQL；部署前的备份仍会执行。需要定期恢复演练时，将此值改为 `true` 并重新部署，或在独立备份机启用 `restore-drill` profile。已显式设置为 `true` 的现有环境会保留该选择。
 
 ### 加密异地备份
 
@@ -99,6 +116,8 @@ docker compose --profile monitoring up -d prometheus
 恢复时下载对应 Actions 的加密备份及 `SHA256SUMS`，核对校验和，使用备份私钥解密，并先在独立环境恢复数据库和上传文件。生产配置含数据解密密钥，应与数据库一起受限保存。工作流的解密校验覆盖文件完整性，完整数据库恢复演练仍需单独执行。
 
 ## 开发与测试
+
+本轮扩容改造、配置与验证结果见 [高并发整改交付记录](operations/capacity-remediation.md)。托管 MySQL 物理快照、PITR、历史数据归档和游标分页的后续部署方案见 [扩容与归档方案](operations/capacity-and-archival.md)。
 
 前端使用 Node.js 22。在 `frontend/` 运行 `npm ci`、`npm test` 和 `npm run build`。需要联调时，按上面的源码方式构建本地后端镜像，准备好独立的开发环境配置，再在根目录运行以下命令。Vite 默认在宿主机回环地址的 3000 端口提供热更新，调试文档位于 `/api/v1/docs`，开发数据库使用回环地址的 3306 端口。
 

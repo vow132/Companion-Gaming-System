@@ -21,10 +21,10 @@ db=$(docker ps -q --filter label=com.docker.compose.project=companion-gaming-sys
 uploads=$(docker volume inspect -f '{{.Mountpoint}}' companion-gaming-system_backend_uploads)
 [[ -d $uploads && $(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' companion-gaming-system_backend_uploads) == companion-gaming-system ]] || exit 1
 work=$(mktemp -d "$base/.offsite.XXXXXXXX")
-paused=''
+paused=()
 cleanup() {
     local result=$?
-    if [[ -n $paused ]]; then docker unpause "$paused" >/dev/null || result=1; fi
+    if (( ${#paused[@]} )); then docker unpause "${paused[@]}" >/dev/null || result=1; fi
     rm -rf -- "$work"
     exit "$result"
 }
@@ -39,16 +39,22 @@ mkdir "$work/uploads"
 # between these two copies would otherwise leave dangling attachment references.
 backend=$(docker ps -q --filter label=com.docker.compose.project=companion-gaming-system --filter label=com.docker.compose.service=backend)
 [[ -n $backend && $backend != *$'\n'* ]] || exit 1
-docker pause "$backend" >/dev/null
-paused=$backend
+for service in backend scheduler; do
+    ids=$(docker ps -q --filter label=com.docker.compose.project=companion-gaming-system --filter "label=com.docker.compose.service=$service")
+    while IFS= read -r id; do
+        [[ -n $id ]] || continue
+        docker pause "$id" >/dev/null
+        paused+=("$id")
+    done <<< "$ids"
+done
 storage_mode=$(docker exec "$db" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -BN -D "$MYSQL_DATABASE" -e "SELECT storage_mode FROM site_settings WHERE id=1"')
 [[ $storage_mode == LOCAL ]] || { echo 'This backup requires LOCAL media. Configure independent object-storage replication before using COS.' >&2; exit 1; }
 # Credentials stay in the container.
 docker exec "$db" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysqldump -uroot --single-transaction --quick --hex-blob --no-tablespaces --set-gtid-purged=OFF --routines --events --triggers --databases "$MYSQL_DATABASE"' | gzip -1 > "$work/database.sql.gz"
 gzip -t "$work/database.sql.gz"
 tar -C "$uploads" -cf - . | tar -C "$work/uploads" -xf -
-docker unpause "$paused" >/dev/null
-paused=''
+docker unpause "${paused[@]}" >/dev/null
+paused=()
 python3 - "$work" "$release" <<'PY'
 import hashlib,json,sys
 from datetime import datetime,timezone

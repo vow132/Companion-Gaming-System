@@ -3,11 +3,29 @@
 from httpx import AsyncClient
 
 
-async def test_health_endpoint(client: AsyncClient):
+async def test_health_endpoint(client: AsyncClient, db_session, monkeypatch):
+    from app import main
+
+    # The endpoint imports its engine directly; the shared factory override
+    # alone does not redirect this probe to the dedicated test database.
+    monkeypatch.setattr(main, "engine", db_session.bind)
     resp = await client.get("http://test/health")
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "healthy"
+
+
+async def test_health_returns_unavailable_when_database_probe_fails(client: AsyncClient, monkeypatch):
+    from types import SimpleNamespace
+
+    from app import main
+
+    def unavailable():
+        raise TimeoutError("database unavailable")
+
+    monkeypatch.setattr(main, "engine", SimpleNamespace(connect=unavailable))
+    resp = await client.get("http://test/health")
+    assert resp.status_code == 503
 
 
 async def test_root_endpoint(client: AsyncClient):

@@ -4,9 +4,9 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from sqlalchemy import String, Text, cast, func, or_, select
+from sqlalchemy import String, Text, cast, false, func, or_, select, true
 
-from app.api.deps import DatabaseSession, OptionalCurrentUser
+from app.api.deps import DatabaseSession, OptionalCurrentUser, ReadDatabaseSession
 from app.api.rate_limit import enforce_hall_list_limit, enforce_key_limit, enforce_user_limit
 from app.core.client_ip import client_ip_from_request
 from app.core.security import escape_like
@@ -66,7 +66,8 @@ def _build_service_response(
 @router.get("/", response_model=SearchResponse)
 async def search(
     request: Request,
-    db: DatabaseSession,
+    db: ReadDatabaseSession,
+    primary_db: DatabaseSession,
     current_user: OptionalCurrentUser,
     q: Annotated[str, Query(max_length=100, description="关键词")] = "",
     type: Annotated[SearchType, Query(description="搜索类型")] = SearchType.ALL,
@@ -134,6 +135,15 @@ async def search(
                 )
             ).scalars().all()
         )
+        if db is not primary_db and orders:
+            # Replication lag must not restore current order/qualification
+            # restrictions. Only this bounded candidate page is rechecked.
+            visible_ids = set((await primary_db.scalars(select(Order.id).where(
+                Order.id.in_([item.id for item in orders]), build_public_hall_scope(current_user),
+            ))).all())
+            visible = [item for item in orders if item.id in visible_ids]
+            order_total = max(0, order_total - (len(orders) - len(visible)))
+            orders = visible
         order_results = _build_order_response(orders, order_total, page, page_size)
 
     if type in (SearchType.SERVICES, SearchType.ALL):
@@ -142,9 +152,12 @@ async def search(
                                     code="search_rate_limited")
         else:
             await enforce_user_limit(current_user.id, "service_search", 60, 60, code="search_rate_limited")
-        service_filters = [BoosterService.is_available.is_(True), BoosterService.moderation_hidden.is_(False), BoosterService.booster_id.in_(
+        # Equality on non-null booleans is sargable in MySQL; IS TRUE/FALSE
+        # prevents the discovery index's leading columns from being used.
+        service_visibility = [BoosterService.is_available == true(), BoosterService.moderation_hidden == false(), BoosterService.booster_id.in_(
             select(User.id).where(User.role == UserRole.BOOSTER, public_profile_condition())
         )]
+        service_filters = list(service_visibility)
         service_stmt = select(BoosterService)
         service_count_stmt = select(func.count(BoosterService.id))
 
@@ -186,9 +199,20 @@ async def search(
                 )
             ).scalars().all()
         )
+        if db is not primary_db and services:
+            # Profile hiding and moderation are current access rules, unlike
+            # the eventual discovery count. Recheck them on the primary.
+            visible_ids = set((await primary_db.scalars(select(BoosterService.id).where(
+                BoosterService.id.in_([item.id for item in services]), *service_visibility,
+            ))).all())
+            visible = [item for item in services if item.id in visible_ids]
+            service_total = max(0, service_total - (len(services) - len(visible)))
+            services = visible
         service_results = _build_service_response(services, service_total, page, page_size)
 
-    return await sign_urls_in_payload(db, SearchResponse(
+    # Signing can write its URL cache and checks current media permissions. It
+    # must remain on the primary even when discovery queries use a replica.
+    return await sign_urls_in_payload(primary_db, SearchResponse(
         q=keyword,
         type=type,
         orders=order_results,

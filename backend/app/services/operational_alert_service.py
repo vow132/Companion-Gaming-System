@@ -162,22 +162,26 @@ async def _record(db, alert, action, now, *, actor_id=None, note=None):
                            actor_id=actor_id, note=note, snapshot=alert.snapshot, created_at=now))
 
 
-async def scan_operational_alerts(db: AsyncSession, *, now: datetime | None = None) -> dict:
+async def scan_operational_alerts(
+    db: AsyncSession, *, now: datetime | None = None,
+    kinds: set[str] | None = None, metrics_db: AsyncSession | None = None,
+) -> dict:
     """Call inside the caller's transaction; commit before publishing any result.
 
     Compute before locking. The settings PK serializes only reconciliation;
     active alerts and matching historical dedup keys are locked in batches.
     """
+    requested_kinds = {"UNCLAIMED", "USER_RISK"} if kinds is None else kinds
     moment = utc_now(now)
     setting = await get_settings(db)
     original_settings = settings_payload(setting)
     enabled_kinds = set()
-    if setting.unclaimed_enabled:
+    if setting.unclaimed_enabled and "UNCLAIMED" in requested_kinds:
         enabled_kinds.add("UNCLAIMED")
-    if setting.risk_enabled:
+    if setting.risk_enabled and "USER_RISK" in requested_kinds:
         enabled_kinds.add("USER_RISK")
     desired = {}
-    if setting.unclaimed_enabled:
+    if setting.unclaimed_enabled and "UNCLAIMED" in requested_kinds:
         orders = (await db.scalars(select(Order).where(
             Order.status.in_([OrderStatus.PENDING, OrderStatus.LOCKED, OrderStatus.DELIVERED]),
             Order.claim_status == ClaimStatus.OPEN, Order.is_archived.is_(False), Order.claimed_count < Order.max_claims,
@@ -192,7 +196,8 @@ async def scan_operational_alerts(db: AsyncSession, *, now: datetime | None = No
                 "reason": "NO_CLAIMS" if order.claimed_count == 0 else "REMAINING_SLOTS"}
             desired[f"UNCLAIMED:{order.id}"] = {"kind": "UNCLAIMED", "subject_id": order.id, "subject_role": "ORDER",
                 "order_id": order.id, "title": "超时无人接单" if not order.claimed_count else "多人单剩余名额超时", "snapshot": snapshot}
-    metrics = await collect_user_metrics(db, setting, now=moment) if setting.risk_enabled else []
+    metrics = (await collect_user_metrics(metrics_db if metrics_db is not None else db, setting, now=moment)
+               if "USER_RISK" in enabled_kinds else [])
     for metric in metrics:
         if metric["reasons"]:
             desired[f"USER_RISK:{metric['subject_role']}:{metric['subject_id']}"] = {

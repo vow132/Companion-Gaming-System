@@ -98,7 +98,7 @@ class LeaderboardService:
 
         # 全站排名对所有人相同，只有「我的名次」因人而异：聚合结果短时缓存，
         # 不再每个请求都对订单/名额全表做 GROUP BY。
-        ranked = await ttl_cache.get_or_compute(f"booster_leaderboard:{period}", _compute)
+        ranked = await ttl_cache.get_or_compute(f"booster_leaderboard:{period}", _compute, shared=True)
         # Recheck after the shared cache: privacy changes must take effect immediately.
         visible_ids = await public_profile_ids(visibility_db or self.db, [row.user_id for row in ranked])
         public_ranked = [row for row in ranked if row.user_id in visible_ids]

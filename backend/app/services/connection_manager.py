@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
 import time
 import uuid
 from collections import deque
@@ -41,6 +42,8 @@ _SUBSCRIPTION_PONG_TIMEOUT_SECONDS = 5.0
 _AUTH_VALIDATION_INTERVAL_SECONDS = 30.0
 _AUTH_VALIDATION_BATCH_SIZE = 500
 _AUTH_VALIDATION_TIMEOUT_SECONDS = 5.0
+_BUS_RECOVERY_GRACE_SECONDS = 8.0
+_BUS_CLOSE_BATCH_SIZE = 50
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,8 @@ class ConnectionManager:
         self._auth_epochs: dict[int, int] = {}
         self._forced_auth_epochs: dict[int, int] = {}
         self._socket_auth: dict[WebSocket, SocketAuthSnapshot] = {}
+        self._bus_unavailable_since: float | None = None
+        self._bus_failure_task: asyncio.Task | None = None
 
     def _invalidate_auth(self, user_id: int) -> None:
         # Generations never expire back to zero: a stalled pre-revocation
@@ -117,22 +122,76 @@ class ConnectionManager:
         return self._auth_generation, self._auth_epochs.get(user_id, 0)
 
     async def _fail_closed_bus(self):
-        """A worker without its revocation bus cannot keep authenticated sockets."""
+        """Fence admission immediately, allowing a short, bounded reconnect window."""
         self._subscription_ready.clear()
-        self._auth_generation += 1
-        users = list(self.connections)
-        await asyncio.gather(*(self._local_close_user(uid, 1013, "session registry unavailable") for uid in users))
+        if self._bus_unavailable_since is None:
+            self._bus_unavailable_since = time.monotonic()
+            self._auth_generation += 1
+        if self._bus_failure_task is None or self._bus_failure_task.done():
+            self._bus_failure_task = asyncio.create_task(self._close_after_bus_grace())
+
+    async def _close_after_bus_grace(self) -> None:
+        since = self._bus_unavailable_since
+        await asyncio.sleep(max(0.0, _BUS_RECOVERY_GRACE_SECONDS - (time.monotonic() - since)))
+        if since != self._bus_unavailable_since or self._subscription_ready.is_set():
+            return
+        # Detach all identities first; only network closes are staggered.
+        async with self._lock:
+            users = list(self.connections)
+            sockets = [ws for items in self.connections.values() for _, ws in items]
+            self.connections.clear()
+            leases = self._detach_socket_resources(sockets)
+        async def finish():
+            cleanup = asyncio.create_task(self._release_leases(leases))
+            try:
+                for offset in range(0, len(sockets), _BUS_CLOSE_BATCH_SIZE):
+                    await self._close_detached(sockets[offset:offset + _BUS_CLOSE_BATCH_SIZE], 1013,
+                                               "session registry unavailable", background=True)
+                    if offset + _BUS_CLOSE_BATCH_SIZE < len(sockets):
+                        await asyncio.sleep(random.uniform(0.02, 0.08))
+                await asyncio.wait_for(cleanup, _SEND_TIMEOUT_SECONDS)
+                await asyncio.gather(*(self._presence_remove(uid) for uid in users))
+            except Exception:
+                logger.warning("WebSocket outage cleanup failed", exc_info=True)
+
+        # Once detached, recovery may cancel the grace watcher, but every old
+        # transport still needs its close frame and resource cleanup.
+        task = asyncio.create_task(finish())
+        self._close_tasks.add(task)
+        task.add_done_callback(self._close_tasks.discard)
+        await asyncio.shield(task)
+
+    async def _restore_bus(self) -> None:
+        if self._bus_unavailable_since is not None:
+            # Pub/sub has no replay. Check the primary before delivering again.
+            await self._validate_socket_auth()
+        if self._bus_failure_task is not None:
+            self._bus_failure_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._bus_failure_task
+            self._bus_failure_task = None
+        self._bus_unavailable_since = None
+        self._subscription_ready.set()
 
     # ── 跨进程（Redis）支持 ───────────────────────────────────────────
 
     def _channel(self) -> str:
         return redis_client.key("ws", "events")
 
+    def _worker_channel(self, worker_id: str | None = None) -> str:
+        return redis_client.key("ws", "worker", worker_id or self._worker_id)
+
+    def _user_route_key(self, user_id: int) -> str:
+        return redis_client.key("ws", "routes", user_id)
+
     def _presence_key(self, worker_id: str | None = None) -> str:
         return redis_client.key("ws", "online", worker_id or self._worker_id)
 
     def _workers_key(self) -> str:
         return redis_client.key("ws", "workers")
+
+    def _routed_workers_key(self) -> str:
+        return redis_client.key("ws", "routed-workers")
 
     async def start(self) -> None:
         """启动每 worker 批量安全核验；Redis 模式另启动订阅与在线心跳。"""
@@ -244,6 +303,12 @@ class ConnectionManager:
 
     async def stop(self) -> None:
         self._subscription_ready.clear()
+        if self._bus_failure_task is not None:
+            self._bus_failure_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._bus_failure_task
+            self._bus_failure_task = None
+        self._bus_unavailable_since = None
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -259,6 +324,7 @@ class ConnectionManager:
             with contextlib.suppress(Exception):
                 await client.delete(self._presence_key())
                 await client.zrem(self._workers_key(), self._worker_id)
+                await client.zrem(self._routed_workers_key(), self._worker_id)
         if self._pubsub_client is not None:
             with contextlib.suppress(Exception):
                 await self._pubsub_client.aclose()
@@ -270,10 +336,13 @@ class ConnectionManager:
         if client is None:
             return False
         try:
-            await client.publish(
-                self._channel(),
-                json.dumps({**message, "origin": self._worker_id}, ensure_ascii=False, default=str),
-            )
+            if message.get("op") == "users":
+                await self._publish_users(client, message)
+            else:
+                await client.publish(
+                    self._channel(),
+                    json.dumps({**message, "origin": self._worker_id}, ensure_ascii=False, default=str),
+                )
             return True
         except Exception:
             logger.warning("WebSocket fanout publish failed", exc_info=True)
@@ -282,6 +351,35 @@ class ConnectionManager:
                 with contextlib.suppress(Exception):
                     await self._pubsub_client.aclose()
             return False
+
+    async def _publish_users(self, client, message: dict) -> None:
+        users = list(dict.fromkeys(message["user_ids"]))
+        async with client.pipeline(transaction=False) as pipe:
+            for uid in users:
+                pipe.smembers(self._user_route_key(uid))
+            cutoff = time.time() - _PRESENCE_TTL_SECONDS
+            pipe.zrangebyscore(self._workers_key(), cutoff, "+inf")
+            pipe.zrangebyscore(self._routed_workers_key(), cutoff, "+inf")
+            results = await pipe.execute()
+        routes, active_workers, routed_workers = results[:-2], set(results[-2]), set(results[-1])
+        if active_workers - routed_workers:
+            # During a rolling upgrade old peers only understand ws:events.
+            # Use that channel once until every live peer supports routing.
+            await client.publish(self._channel(), json.dumps({**message, "origin": self._worker_id},
+                                                            ensure_ascii=False, default=str))
+            return
+        targets: dict[str, list[int]] = {}
+        for uid, workers in zip(users, routes):
+            workers = set(workers) & active_workers
+            # A stale or not-yet-registered route uses the global fallback.
+            channels = [self._worker_channel(worker) for worker in workers] if workers else [self._channel()]
+            for channel in channels:
+                targets.setdefault(channel, []).append(uid)
+        async with client.pipeline(transaction=False) as pipe:
+            for channel, user_ids in targets.items():
+                pipe.publish(channel, json.dumps({**message, "user_ids": user_ids, "origin": self._worker_id},
+                                                 ensure_ascii=False, default=str))
+            await pipe.execute()
 
     async def _subscribe_loop(self) -> None:
         from redis.asyncio import Redis
@@ -296,7 +394,7 @@ class ConnectionManager:
                     with contextlib.suppress(Exception):
                         await self._pubsub_client.aclose()
                 # 独立订阅连接用显式 PING/PONG 验活；不允许驱动透明重连
-                # 掩盖可能漏过撤销广播的间隙。恢复订阅前先摘除本 worker 连接。
+                # 掩盖可能漏过撤销广播的间隙。恢复时先回主库复核身份。
                 self._pubsub_client = Redis.from_url(
                     settings.REDIS_URL, decode_responses=True, health_check_interval=0,
                     socket_connect_timeout=3, socket_timeout=5, retry=Retry(NoBackoff(), 0),
@@ -304,8 +402,9 @@ class ConnectionManager:
                 )
                 self._subscription_ready.clear()
                 pubsub = self._pubsub_client.pubsub(ignore_subscribe_messages=False)
-                await pubsub.subscribe(self._channel())
+                await pubsub.subscribe(self._channel(), self._worker_channel())
                 backoff = 1.0
+                subscribed = set()
                 next_ping = time.monotonic()
                 pending_ping = None
                 pong_deadline = 0.0
@@ -321,7 +420,11 @@ class ConnectionManager:
                     if message is None:
                         continue
                     if message.get("type") == "subscribe":
-                        self._subscription_ready.set()
+                        channel = message.get("channel")
+                        if channel is not None:
+                            subscribed.add(channel)
+                        if channel is None or {self._channel(), self._worker_channel()} <= subscribed:
+                            await self._restore_bus()
                         continue
                     if message.get("type") == "pong" and message.get("data") == pending_ping:
                         pending_ping = None
@@ -341,8 +444,8 @@ class ConnectionManager:
             except Exception:
                 logger.warning("WebSocket fanout subscriber error; retrying", exc_info=True)
                 await self._fail_closed_bus()
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 30.0)
+                await asyncio.sleep(random.uniform(backoff / 2, backoff))
+                backoff = min(backoff * 2, 5.0)
 
     async def _apply_remote(self, payload: dict) -> None:
         op = payload.get("op")
@@ -470,6 +573,12 @@ class ConnectionManager:
             now = time.time()
             pipe.zremrangebyscore(self._workers_key(), "-inf", now - _PRESENCE_TTL_SECONDS)
             pipe.zadd(self._workers_key(), {self._worker_id: now})
+            pipe.zremrangebyscore(self._routed_workers_key(), "-inf", now - _PRESENCE_TTL_SECONDS)
+            pipe.zadd(self._routed_workers_key(), {self._worker_id: now})
+            pipe.expire(self._routed_workers_key(), _PRESENCE_TTL_SECONDS)
+            for uid in user_ids:
+                pipe.sadd(self._user_route_key(uid), self._worker_id)
+                pipe.expire(self._user_route_key(uid), _PRESENCE_TTL_SECONDS)
             await pipe.execute()
 
     async def _presence_add(self, user_id: int) -> None:
@@ -480,14 +589,20 @@ class ConnectionManager:
             async with client.pipeline(transaction=False) as pipe:
                 pipe.sadd(self._presence_key(), str(user_id))
                 pipe.expire(self._presence_key(), _PRESENCE_TTL_SECONDS)
+                pipe.sadd(self._user_route_key(user_id), self._worker_id)
+                pipe.expire(self._user_route_key(user_id), _PRESENCE_TTL_SECONDS)
                 await pipe.execute()
 
     async def _presence_remove(self, user_id: int) -> None:
         client = redis_client.get_redis()
         if client is None:
             return
-        with contextlib.suppress(Exception):
-            await client.srem(self._presence_key(), str(user_id))
+        async with self._lock:
+            if user_id in self.connections:
+                return
+            with contextlib.suppress(Exception):
+                await client.srem(self._presence_key(), str(user_id))
+                await client.srem(self._user_route_key(user_id), self._worker_id)
 
     async def connect(
         self, user_id: int, websocket: WebSocket, sid: str = "", *, auth_epoch: tuple[int, int] | None = None,
@@ -628,6 +743,10 @@ class ConnectionManager:
 
     async def _send_and_prune(self, user_id: int, websocket: WebSocket, data: dict) -> bool:
         """向单条连接发送；超时/失败即关闭并摘除该连接。"""
+        if self._bus_unavailable_since is not None and websocket in self._socket_auth:
+            # Keep the transport through a transient outage, but do not deliver
+            # business data until missed revocations have been checked.
+            return False
         try:
             await asyncio.wait_for(
                 websocket.send_json(data), timeout=_SEND_TIMEOUT_SECONDS
@@ -781,7 +900,7 @@ class ConnectionManager:
         await self.send_to_users([user_id], data)
 
     async def send_to_users(self, user_ids: list[int], data: dict) -> None:
-        """同一份数据发给多个用户：跨进程只发布一条消息。"""
+        """同一份数据按在线 worker 路由，避免所有节点反序列化私聊。"""
         if not user_ids:
             return
         await self._publish({"op": "users", "user_ids": list(user_ids), "data": data})

@@ -150,11 +150,47 @@ async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
             await session.close()
 
 
+def connection_budgets() -> dict[str, tuple[int, int]]:
+    """Estimate maximum application connections separately for each DB server."""
+    from sqlalchemy.engine import make_url
+
+    workers = max(1, settings.WEB_CONCURRENCY)
+    schedulers = settings.SCHEDULER_CONCURRENCY
+    primary = workers * (settings.DB_POOL_SIZE + settings.DB_MAX_OVERFLOW)
+    primary += schedulers * (settings.SCHEDULER_DB_POOL_SIZE + settings.SCHEDULER_DB_MAX_OVERFLOW)
+    budgets = {"primary": (primary, settings.MYSQL_MAX_CONNECTIONS)}
+    if (settings.DB_READ_URL or "").strip():
+        replica = workers * (max(2, settings.DB_POOL_SIZE // 2) + settings.DB_MAX_OVERFLOW)
+        replica += schedulers * (max(2, settings.SCHEDULER_DB_POOL_SIZE // 2) +
+                                 settings.SCHEDULER_DB_MAX_OVERFLOW)
+        primary_url, read_url = make_url(settings.DB_URL), make_url(settings.DB_READ_URL)
+        if (primary_url.host, primary_url.port or 3306) == (read_url.host, read_url.port or 3306):
+            budgets["primary"] = (primary + replica, settings.MYSQL_MAX_CONNECTIONS)
+        else:
+            budgets["read replica"] = (replica, settings.DB_READ_MAX_CONNECTIONS)
+    return budgets
+
+
+def warn_connection_budget() -> None:
+    if settings.DB_POOL_SIZE <= 0 or settings.DB_MAX_OVERFLOW < 0:
+        logger.warning("Database pool has unlimited capacity; configure DB_POOL_SIZE and DB_MAX_OVERFLOW")
+        return
+    for server, (estimate, maximum) in connection_budgets().items():
+        if estimate >= maximum * 0.8:
+            logger.warning(
+                "Estimated %s database connection budget %s reaches 80%% of max_connections=%s; "
+                "reduce WEB_CONCURRENCY/DB_POOL_SIZE/DB_MAX_OVERFLOW and include scheduler pools "
+                "and other application replicas before scaling",
+                server, estimate, maximum,
+            )
+
+
 async def init_db() -> None:
     """
     Initialize database connection.
     Called during application startup to verify connectivity.
     """
+    warn_connection_budget()
     async with engine.begin() as conn:
         # Test connection
         await conn.run_sync(lambda _: None)
