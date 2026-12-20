@@ -6,6 +6,7 @@ Loads environment variables for database, API keys, and security settings.
 import json
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,8 +28,8 @@ class Settings(BaseSettings):
     # The browser talks to the API, never to MySQL directly.  Keep the pool
     # tunable from environment variables so production can be adjusted without
     # a code change.
-    DB_POOL_SIZE: int = 40
-    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_SIZE: int = 25
+    DB_MAX_OVERFLOW: int = 15
     DB_POOL_TIMEOUT: int = 10
     DB_POOL_RECYCLE: int = 1200
     DB_CONNECT_TIMEOUT: int = 5
@@ -36,6 +37,15 @@ class Settings(BaseSettings):
     # 可选只读副本：配置后看板、发单分析、排行榜等重聚合查询走副本，
     # 主库只承担交易写入。留空 = 全部走主库（无额外连接开销）。
     DB_READ_URL: str = ""
+    # Capacity warnings are per database server; the scheduler has its own pool.
+    MYSQL_MAX_CONNECTIONS: int = Field(default=500, ge=1)
+    DB_READ_MAX_CONNECTIONS: int = Field(default=500, ge=1)
+    SCHEDULER_CONCURRENCY: int = Field(default=0, ge=0)
+    SCHEDULER_DB_POOL_SIZE: int = Field(default=5, ge=1)
+    SCHEDULER_DB_MAX_OVERFLOW: int = Field(default=5, ge=0)
+    # Keep embedded jobs available for existing single-process integrations.
+    ENABLE_BACKGROUND_TASKS: bool = True
+    RISK_METRICS_SCAN_INTERVAL_SECONDS: int = Field(default=600, ge=60)
     # mysqldump 可执行文件路径。生产镜像通过 apt 安装 default-mysql-client，
     # 命令就在 PATH 里；本地开发可指向具体的 mysqldump.exe 绝对路径。
     MYSQLDUMP_BIN: str = "mysqldump"

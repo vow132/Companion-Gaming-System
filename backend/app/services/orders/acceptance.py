@@ -23,7 +23,6 @@ class OrderAcceptanceMixin:
             return bool(ctx.get("deposit_enabled")), int(ctx.get("wait_seconds") or 0)
         # 延迟导入避免 service -> api 的循环依赖
         from app.services import deposit_service
-
         if not await deposit_service.is_deposit_enabled(self._db):
             return False, 0
         tier, _balance = await deposit_service.get_user_tier(self._db, viewer.id)
@@ -345,6 +344,12 @@ class OrderAcceptanceMixin:
 
         # 延迟导入，避免 service -> service 的模块级循环依赖（同其它方法）。
         from app.services import deposit_service
+        from app.services import claim_cache_service
+
+        # This hint rejects only; all accepted requests still use the exact
+        # same ordered MySQL funding locks and unique-constraint authority.
+        if await claim_cache_service.is_full(order_id):
+            raise HTTPException(status.HTTP_409_CONFLICT, "订单接单人数已满")
 
         # Lock publisher/claimants/target in ID order before the quota gate.
         # Concurrent accepts without this lock can both pass the count check
@@ -563,6 +568,10 @@ class OrderAcceptanceMixin:
 
         logger.info(f"Order {order_id} accepted by booster {booster.id}")
 
+        await claim_cache_service.update_after_commit(
+            self._db, order_id, full=order.claimed_count >= order.max_claims
+        )
+
         return order
 
     async def assign_order(
@@ -725,6 +734,12 @@ class OrderAcceptanceMixin:
 
         logger.info(
             f"Order {order_id} assigned to booster {booster_id} by admin {admin.id}"
+        )
+
+        from app.services import claim_cache_service
+
+        await claim_cache_service.update_after_commit(
+            self._db, order_id, full=order.claimed_count >= order.max_claims
         )
 
         return order

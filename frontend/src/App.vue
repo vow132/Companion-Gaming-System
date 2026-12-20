@@ -23,6 +23,7 @@ import { useToastsStore } from '@/stores/toasts'
 import api from '@/utils/api'
 import { normalizeLogoutReason } from '@/utils/authReason'
 import { resetNewOrderChimeState } from '@/utils/newOrderChime'
+import { createNotificationPoller } from '@/utils/notificationPolling'
 import { getUserRoleMeta } from '@/utils/order'
 import { restorePushSubscription } from '@/services/push'
 
@@ -55,15 +56,12 @@ let unreadPollingTimer = null
 // 注意：这条轮询同时是"有新单时的声音"和"大厅立即刷新"（newOrderNotificationVersion）
 // 的唯一来源，WS 一断就会走它。拉成 60 秒会让桌面/手机都出现"有提示音但不出单"，
 // 老板实测反馈。
-// 2026-09-27：5s→2s。手机端 WS 被系统冻结/杀掉后大部分时间走这条兜底，5s 就是
-// 老板实测的「起码五秒」；2s 把最坏延迟压到 2s。成本是每用户 0.5 QPS 的轻量分页
-// （列表 slim+noload，单次 ~30ms），大厅兜底同步收到 2s。
-const NOTIF_POLL_INTERVAL = 2_000
+// 正常断线从 2 秒开始；失败/429/慢响应退避至 30 秒并抖动，避免重连雪崩。
 // WS 显示 connected 时也每 30 秒做一次通知对账：WebSocket 可能半开（服务端
 // 已写通知但客户端没收到），不能只信 socketStatus；否则用户会看到大厅新单，
 // 却没有来单语音。断线态仍按 2 秒轮询，恢复连接/回前台再立即补一次。
 const NOTIF_CONNECTED_RECONCILE_INTERVAL = 30_000
-let notifPollTimer = null
+let notifPoller = null
 let knownNotifIds = null
 // 最近一次成功对账 / 最近一次尝试的时间：连接态节流用成功时间，失败不会
 // 把 30 秒窗口续期；重连/回前台可以 force 排队补跑一次。
@@ -93,7 +91,7 @@ async function pollOrderNotifications({ baseline = false, generation = authGener
   if (notifPolling) {
     // 重连/回前台撞上在飞轮询时不能直接丢：置位后由 finally 补跑一次。
     if (force) notifReconcileQueued = true
-    return
+    return { skipped: true }
   }
   if (
     !authStore.isCurrentSession(authContext)
@@ -116,7 +114,7 @@ async function pollOrderNotifications({ baseline = false, generation = authGener
     }
     items = response.data?.items || []
   } catch {
-    return
+    return { failed: true }
   } finally {
     if (requestToken === notifRequestSeq) {
       notifPolling = false
@@ -166,10 +164,8 @@ async function pollOrderNotifications({ baseline = false, generation = authGener
 }
 
 function stopNotifPolling() {
-  if (notifPollTimer) {
-    window.clearInterval(notifPollTimer)
-    notifPollTimer = null
-  }
+  notifPoller?.stop()
+  notifPoller = null
   notifRequestSeq += 1
   notifPolling = false
   notifReconcileQueued = false
@@ -180,17 +176,24 @@ function stopNotifPolling() {
 async function startNotifPolling(generation = authGeneration) {
   stopNotifPolling()
   if (!authStore.isBooster) return
-  await pollOrderNotifications({ baseline: true, generation })
-  if (!authStore.isAuthenticated || generation !== authGeneration) return
-  notifPollTimer = window.setInterval(() => {
-    const connected = chatStore.socketStatus === 'connected'
-    // 失败也按尝试时间节流，避免连接态把 30 秒窗口续期；成功则按成功时间。
-    const lastReconcile = Math.max(lastNotifReconcileAt, lastNotifAttemptAt)
-    if (connected && Date.now() - lastReconcile < NOTIF_CONNECTED_RECONCILE_INTERVAL) {
-      return
-    }
-    pollOrderNotifications({ generation }).catch(() => {})
-  }, NOTIF_POLL_INTERVAL)
+  let baseline = true
+  const poller = createNotificationPoller({
+    isConnected: () => chatStore.socketStatus === 'connected',
+    isVisible: () => document.visibilityState === 'visible'
+      && authStore.isAuthenticated && generation === authGeneration,
+    run: async () => {
+      const connected = chatStore.socketStatus === 'connected'
+      const lastReconcile = Math.max(lastNotifReconcileAt, lastNotifAttemptAt)
+      if (!baseline && connected && Date.now() - lastReconcile < NOTIF_CONNECTED_RECONCILE_INTERVAL) {
+        return { skipped: true }
+      }
+      const result = await pollOrderNotifications({ baseline, generation })
+      baseline = false
+      return result
+    },
+  })
+  notifPoller = poller
+  await poller.start()
 }
 
 const copy = {
@@ -483,7 +486,12 @@ watch(
 )
 
 function handleAppVisibility() {
-  if (document.visibilityState !== 'visible' || !authStore.isAuthenticated) return
+  if (document.visibilityState !== 'visible') {
+    notifPoller?.pause()
+    return
+  }
+  if (!authStore.isAuthenticated) return
+  notifPoller?.resume()
   // 恢复前台时同时检查 WS 活性：仍 OPEN 但 pong 超时的半开连接会被替换；
   // healthy 连接保持不动，focus/visibility 双事件不会创建重复 socket。
   chatStore.recoverWebSocketIfStale()

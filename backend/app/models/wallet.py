@@ -213,6 +213,9 @@ class WalletTransaction(Base):
             name="ck_wallet_tx_tip_context",
         ),
         Index("ix_wallet_tx_wallet_created", "wallet_id", "created_at"),
+        Index("ix_wallet_tx_spending_cover", "wallet_id", "type", "amount"),
+        Index("ix_wallet_tx_wallet_id", "wallet_id", "id"),
+        Index("ix_wallet_tx_order_type_booster", "order_id", "type", "booster_id"),
     )
     # Primary key
     id: Mapped[int] = mapped_column(

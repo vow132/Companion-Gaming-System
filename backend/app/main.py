@@ -6,7 +6,7 @@ Entry point for the Game Boosting Platform API.
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, status
@@ -27,6 +27,7 @@ from sqlalchemy.exc import (
 
 from app.api.router import api_router
 from app.core.config import settings
+from app.core.deployment import _check_deployment_config
 from app.core.metrics import MetricsMiddleware
 from app.core.request_timing import RequestTimingMiddleware
 from app.db.session import async_session_factory, close_db, engine, init_db
@@ -43,268 +44,12 @@ logger = logging.getLogger(__name__)
 UPLOAD_PATH = Path(settings.UPLOAD_DIR)
 UPLOAD_PATH.mkdir(parents=True, exist_ok=True)
 
-# 到账时效自动结算后台任务（优雅关闭时 cancel）
-PAYOUT_SCAN_INTERVAL_SECONDS = 600  # 每 10 分钟扫描一次
-_payout_scan_task: asyncio.Task | None = None
-
-# 过期通知清理任务（保留期由 settings.NOTIFICATION_RETENTION_DAYS 控制）
-_notification_cleanup_task: asyncio.Task | None = None
-
-# 充值订单主动查询补单（回调丢失时兜底）
-RECHARGE_SYNC_INTERVAL_SECONDS = 600  # 每 10 分钟扫描一次待支付订单
-_recharge_sync_task: asyncio.Task | None = None
-
-# 数据库容灾备份调度：每 15 秒检查一次是否到点/有手动请求。
-DB_BACKUP_POLL_SECONDS = 15
-_db_backup_task: asyncio.Task | None = None
-_staging_cleanup_task: asyncio.Task | None = None
-_operational_alert_task: asyncio.Task | None = None
-
-
-async def _scan_operational_alerts_once() -> None:
-    from app.services.operational_alert_service import scan_operational_alerts
-    async with async_session_factory() as session:
-        async with session.begin():
-            await scan_operational_alerts(session)
-
-
-async def _operational_alert_loop() -> None:
-    """每分钟在独立事务扫描站内提醒；单次失败下一轮重试。"""
-    from app.core.singleton import run_exclusive
-    while True:
-        try:
-            await run_exclusive("operational_alerts", _scan_operational_alerts_once, metric="operational_alerts")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Operational alert scan failed; will retry")
-        await asyncio.sleep(60)
-
-
-async def _staging_cleanup_loop() -> None:
-    from app.core.singleton import run_exclusive
-    from app.services.direct_upload_service import cleanup_staging
-
-    async def cleanup():
-        async with async_session_factory() as session:
-            await cleanup_staging(session)
-
-    while True:
-        try:
-            await run_exclusive("staging_cleanup", cleanup, metric="staging_cleanup")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Staging cleanup failed; will retry")
-        await asyncio.sleep(60)
-
-
-async def _db_backup_loop() -> None:
-    """在全局锁内定期回收超时记录并调度到期备份。"""
-    from app.core.singleton import run_exclusive
-    from app.services.db_backup_service import recover_stale_runs, run_if_due
-
-    async def _locked_run() -> None:
-        recovered = await recover_stale_runs()
-        if recovered:
-            logger.warning("Recovered %s stale database backup run(s)", recovered)
-        await run_if_due()
-
-    while True:
-        try:
-            await run_exclusive("db_backup", _locked_run, metric="db_backup_tick")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Database backup scheduler run failed")
-        await asyncio.sleep(DB_BACKUP_POLL_SECONDS)
-
-
-async def _payout_scan_loop() -> None:
-    """周期扫描到账时效到期的交付名额并自动结算。
-
-    逐条 try/except：单次扫描失败只 log，等待下一轮；取消时立即退出。
-    """
-    from app.core.singleton import run_exclusive
-    from app.services.payout_scheduler import scan_due_payouts_batched
-
-    while True:
-        await asyncio.sleep(PAYOUT_SCAN_INTERVAL_SECONDS)
-        try:
-            _ran, settled_ids = await run_exclusive(
-                "payout_scan", scan_due_payouts_batched, metric="payout_scan"
-            )
-            if settled_ids:
-                logger.info(
-                    "Payout delay scheduler settled %s claims", len(settled_ids)
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Payout delay scheduler scan failed")
-
-
-async def _notification_cleanup_loop() -> None:
-    """周期清理过期通知：发单会给全站活跃用户各写一条，表会无限增长。
-
-    分批删除 + 每批独立提交，避免一次清理长时间持锁；单批失败只记日志，
-    等下一轮重试。
-    """
-    from app.core.singleton import run_exclusive
-    from app.services.notification_cleanup import (
-        cleanup_expired_notifications,
-        cleanup_old_notifications,
-        cleanup_stale_user_sessions,
-    )
-    from app.services.email_code_service import cleanup_old_codes
-
-    async def _cleanup() -> None:
-        async with async_session_factory() as session:
-            await cleanup_expired_notifications(
-                session,
-                retention_days=settings.NOTIFICATION_RETENTION_DAYS,
-                batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
-            )
-        async with async_session_factory() as session:
-            await cleanup_old_notifications(
-                session,
-                read_retention_days=settings.NOTIFICATION_READ_RETENTION_DAYS,
-                max_retention_days=settings.NOTIFICATION_MAX_RETENTION_DAYS,
-                batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
-            )
-        async with async_session_factory() as session:
-            await cleanup_stale_user_sessions(
-                session,
-                retention_days=settings.USER_SESSION_RETENTION_DAYS,
-                batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE,
-            )
-        async with async_session_factory() as session:
-            await cleanup_old_codes(session, batch_size=settings.NOTIFICATION_CLEANUP_BATCH_SIZE)
-
-    while True:
-        await asyncio.sleep(settings.NOTIFICATION_CLEANUP_INTERVAL_SECONDS)
-        try:
-            await run_exclusive("notification_cleanup", _cleanup, metric="notification_cleanup")
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Notification cleanup scan failed")
-
-
-async def _recharge_sync_loop() -> None:
-    """周期查询上游支付状态，给「用户已付款但回调没到」的充值单补单。
-
-    单轮失败只 log，等待下一轮；取消时立即退出。补单入账由
-    ``sync_pending_recharges`` 内部按金额核对后调用 ``complete_recharge``
-    完成，本身就幂等，因此这里每轮全量扫一遍是安全的。
-    """
-    from app.core.singleton import run_exclusive
-    from app.services.recharge_query_service import sync_pending_recharges
-
-    async def _sync() -> dict:
-        async with async_session_factory() as session:
-            result = await sync_pending_recharges(session)
-            await session.commit()
-            return result
-
-    while True:
-        await asyncio.sleep(RECHARGE_SYNC_INTERVAL_SECONDS)
-        try:
-            _ran, summary = await run_exclusive("recharge_sync", _sync, metric="recharge_sync")
-            summary = summary or {}
-            if summary.get("paid"):
-                logger.info(
-                    "Recharge sync recovered %s of %s pending orders: %s",
-                    summary["paid"],
-                    summary["scanned"],
-                    summary,
-                )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Recharge sync scan failed")
-
-
-_PLACEHOLDER_SECRET_KEYS = {
-    "",
-    "your_super_secret_key_change_in_production",
-    "change_me_random_secret_key",
-    "change-me",
-    "changeme",
-    "secret",
-}
-
-
-def _is_valid_login_email(value: str) -> bool:
-    """与登录/注册接口同一套邮箱校验（pydantic EmailStr）。"""
-    from pydantic import EmailStr, TypeAdapter, ValidationError
-
-    try:
-        TypeAdapter(EmailStr).validate_python(value)
-        return True
-    except ValidationError:
-        return False
-
-
-def _is_placeholder(value: str | None) -> bool:
-    text = (value or "").strip()
-    return text in _PLACEHOLDER_SECRET_KEYS or text.lower().startswith("change_me")
-
-
-def _check_deployment_config() -> None:
-    """启动前拦截会导致严重故障/漏洞的部署配置（DEBUG 开发模式除外）。"""
-    if settings.DEBUG:
-        if settings.WEB_CONCURRENCY > 1 and not (settings.REDIS_URL or "").strip():
-            raise RuntimeError("WEB_CONCURRENCY>1 需要配置 REDIS_URL")
-        return
-    from cryptography.fernet import Fernet
-    from sqlalchemy.engine import make_url
-
-    db_password = make_url(settings.DB_URL).password
-    if _is_placeholder(db_password):
-        raise RuntimeError("数据库密码仍是占位值，拒绝启动。请运行 ./scripts/init-env.sh 生成 .env。")
-    keys = [k.strip() for k in (settings.DATA_ENCRYPTION_KEYS or "").split(",") if k.strip()]
-    if not keys:
-        raise RuntimeError(
-            "未配置 DATA_ENCRYPTION_KEYS（敏感字段加密密钥），拒绝启动。"
-            "请运行 ./scripts/init-env.sh 生成 .env。"
-        )
-    for key in keys:
-        try:
-            Fernet(key.encode("utf-8"))
-        except Exception as exc:  # noqa: BLE001
-            raise RuntimeError("DATA_ENCRYPTION_KEYS 中有无效的 Fernet 密钥") from exc
-    if _is_placeholder(settings.SECRET_KEY):
-        # 用公开的默认密钥签名令牌 = 任何人都能伪造管理员令牌。
-        raise RuntimeError(
-            "SECRET_KEY 仍是占位默认值，拒绝启动。请在 .env 中设置一个随机长密钥"
-            "（例如 python -c \"import secrets;print(secrets.token_urlsafe(48))\"）。"
-        )
-    if len(settings.SECRET_KEY) < 32:
-        raise RuntimeError("SECRET_KEY 少于 32 个字符，强度不足，拒绝启动。")
-    if not _is_valid_login_email(settings.DEFAULT_ADMIN_EMAIL):
-        # 登录接口对邮箱做严格校验（拒绝 .local/.test 等保留域名）；引导时不校验
-        # 的话会创建一个永远登录不上的管理员。
-        raise RuntimeError(
-            f"DEFAULT_ADMIN_EMAIL={settings.DEFAULT_ADMIN_EMAIL!r} 无法通过登录校验"
-            "（不能用 .local/.test/localhost 等保留域名），请换成真实邮箱。"
-        )
-    if settings.WEB_CONCURRENCY > 1 and not (settings.REDIS_URL or "").strip():
-        raise RuntimeError(
-            "WEB_CONCURRENCY>1 需要配置 REDIS_URL：验证码、限流、在线状态和 "
-            "WebSocket 推送必须跨进程共享，否则会随机出现验证码错误、推送丢失。"
-        )
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     Application lifespan manager.
     Handles startup and shutdown events.
     """
-    global _payout_scan_task, _notification_cleanup_task, _recharge_sync_task
-    global _db_backup_task, _staging_cleanup_task
-    global _operational_alert_task
     # Startup
     logger.info("Starting Game Boosting Platform API...")
     _check_deployment_config()
@@ -343,86 +88,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     await get_connection_manager().start()
 
-    # 到账时效自动结算后台任务
-    _payout_scan_task = asyncio.create_task(_payout_scan_loop())
-    logger.info("Payout delay scheduler started (interval=%ss)", PAYOUT_SCAN_INTERVAL_SECONDS)
+    from app.services.background_tasks import start_background_tasks, stop_background_tasks
 
-    # 过期通知清理后台任务
-    _notification_cleanup_task = asyncio.create_task(_notification_cleanup_loop())
-    logger.info(
-        "Notification cleanup started (interval=%ss, retention=%s days)",
-        settings.NOTIFICATION_CLEANUP_INTERVAL_SECONDS,
-        settings.NOTIFICATION_RETENTION_DAYS,
-    )
+    tasks = start_background_tasks(enabled=settings.ENABLE_BACKGROUND_TASKS)
+    try:
+        yield
+    finally:
+        logger.info("Shutting down Game Boosting Platform API...")
+        await stop_background_tasks(tasks)
+        await get_connection_manager().stop()
+        from app.core.redis_client import close_redis
 
-    # 充值订单主动查询补单后台任务
-    _recharge_sync_task = asyncio.create_task(_recharge_sync_loop())
-    logger.info(
-        "Recharge sync started (interval=%ss)", RECHARGE_SYNC_INTERVAL_SECONDS
-    )
-
-    # 备份恢复演练（默认每周一次）
-
-    # 数据库容灾备份调度后台任务
-    _db_backup_task = asyncio.create_task(_db_backup_loop())
-    _staging_cleanup_task = asyncio.create_task(_staging_cleanup_loop())
-    _operational_alert_task = asyncio.create_task(_operational_alert_loop())
-    logger.info(
-        "Database backup scheduler started (poll=%ss)", DB_BACKUP_POLL_SECONDS
-    )
-
-    yield
-
-    # Shutdown
-    logger.info("Shutting down Game Boosting Platform API...")
-    if _operational_alert_task is not None:
-        _operational_alert_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await _operational_alert_task
-        _operational_alert_task = None
-    if _staging_cleanup_task is not None:
-        _staging_cleanup_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await _staging_cleanup_task
-        _staging_cleanup_task = None
-    if _payout_scan_task is not None:
-        _payout_scan_task.cancel()
-        try:
-            await _payout_scan_task
-        except asyncio.CancelledError:
-            pass
-        _payout_scan_task = None
-        logger.info("Payout delay scheduler stopped")
-    if _notification_cleanup_task is not None:
-        _notification_cleanup_task.cancel()
-        try:
-            await _notification_cleanup_task
-        except asyncio.CancelledError:
-            pass
-        _notification_cleanup_task = None
-        logger.info("Notification cleanup stopped")
-    if _recharge_sync_task is not None:
-        _recharge_sync_task.cancel()
-        try:
-            await _recharge_sync_task
-        except asyncio.CancelledError:
-            pass
-        _recharge_sync_task = None
-        logger.info("Recharge sync stopped")
-    if _db_backup_task is not None:
-        _db_backup_task.cancel()
-        try:
-            await _db_backup_task
-        except asyncio.CancelledError:
-            pass
-        _db_backup_task = None
-        logger.info("Database backup scheduler stopped")
-    await get_connection_manager().stop()
-    from app.core.redis_client import close_redis
-
-    await close_redis()
-    await close_db()
-    logger.info("Database connection closed")
+        await close_redis()
+        await close_db()
+        logger.info("Database connection closed")
 
 
 # Create FastAPI application

@@ -470,7 +470,7 @@ class OrderQueryMixin:
         按人过滤在内存里完成，每人只多一条按主键前缀的小查询（已勾选商品）。
         """
         rows = await ttl_cache.get_or_compute(
-            "hall_open_rows", self._load_open_hall_rows, ttl_seconds=ttl
+            "hall_open_rows", self._load_open_hall_rows, ttl_seconds=ttl, shared=True
         )
         is_admin = user.role == UserRole.ADMIN
         selected_products: set[int] = set()

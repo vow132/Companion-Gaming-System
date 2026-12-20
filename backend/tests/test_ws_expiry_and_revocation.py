@@ -120,10 +120,14 @@ async def test_revocation_during_handshake_cannot_admit_an_old_snapshot(monkeypa
 
 async def test_lost_revocation_bus_detaches_existing_sockets(monkeypatch):
     monkeypatch.setattr(redis_client, "get_redis", lambda: None)
+    monkeypatch.setattr(manager_module, "_BUS_RECOVERY_GRACE_SECONDS", 0)
     manager = ConnectionManager()
     socket = AsyncMock(spec=WebSocket)
     await manager.connect(7, socket, "sid")
     await manager._fail_closed_bus()
+    await manager._bus_failure_task
+    while manager._close_tasks:
+        await asyncio.gather(*manager._close_tasks)
     assert not manager.connections and not manager._subscription_ready.is_set()
     socket.close.assert_awaited_once_with(code=1013, reason="session registry unavailable")
 
@@ -131,6 +135,7 @@ async def test_lost_revocation_bus_detaches_existing_sockets(monkeypatch):
 @pytest.mark.parametrize("operation", ["publish", "presence"])
 async def test_redis_failure_detaches_connections_and_blocks_admission_until_resubscribed(monkeypatch, operation):
     monkeypatch.setattr(redis_client, "get_redis", lambda: None)
+    monkeypatch.setattr(manager_module, "_BUS_RECOVERY_GRACE_SECONDS", 0)
     manager = ConnectionManager()
     socket = AsyncMock(spec=WebSocket)
     await manager.connect(7, socket, "sid")
@@ -141,6 +146,9 @@ async def test_redis_failure_detaches_connections_and_blocks_admission_until_res
     monkeypatch.setattr(redis_client, "get_redis", lambda: client)
     if operation == "publish":
         assert not await manager._publish({"op": "test"})
+        await manager._bus_failure_task
+        while manager._close_tasks:
+            await asyncio.gather(*manager._close_tasks)
     else:
         monkeypatch.setattr(manager, "_refresh_presence", AsyncMock(side_effect=ConnectionError("test Redis outage")))
         task = asyncio.create_task(manager._presence_loop())
@@ -238,10 +246,17 @@ async def test_subscriber_failure_closes_worker_and_requires_a_new_subscription(
     from redis.asyncio import Redis
 
     manager = ConnectionManager()
+    monkeypatch.setattr(manager_module, "_BUS_RECOVERY_GRACE_SECONDS", 0.02)
     monkeypatch.setattr(redis_client, "get_redis", lambda: None)
     socket = AsyncMock(spec=WebSocket)
     await manager.connect(7, socket, "sid")
     old_epoch = manager.auth_epoch(7)
+    closed = asyncio.Event()
+
+    async def close(**kwargs):
+        closed.set()
+
+    socket.close.side_effect = close
     monkeypatch.setattr(manager_module, "_SUBSCRIPTION_PONG_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(manager_module, "_SUBSCRIPTION_HEARTBEAT_SECONDS", 0.01)
     reconnect_allowed = asyncio.Event()
@@ -252,7 +267,7 @@ async def test_subscriber_failure_closes_worker_and_requires_a_new_subscription(
             self.first = True
             self.nonce = None
 
-        async def subscribe(self, channel):
+        async def subscribe(self, *channels):
             if self.number > 1:
                 await reconnect_allowed.wait()
 
@@ -290,10 +305,7 @@ async def test_subscriber_failure_closes_worker_and_requires_a_new_subscription(
     monkeypatch.setattr(Redis, "from_url", create)
     subscriber = asyncio.create_task(manager._subscribe_loop())
     try:
-        for _ in range(80):
-            if socket.close.await_count:
-                break
-            await asyncio.sleep(0.005)
+        await asyncio.wait_for(closed.wait(), 2)
         assert not manager.connections and not manager._subscription_ready.is_set()
         socket.close.assert_awaited_once_with(code=1013, reason="session registry unavailable")
         assert manager.auth_epoch(7) != old_epoch
@@ -361,7 +373,7 @@ asyncio.run(main())
 
 
 @pytest.mark.usefixtures("shared_redis")
-async def test_real_subscriber_disconnect_detaches_worker_and_recovers():
+async def test_real_subscriber_disconnect_preserves_worker_and_recovers():
     shared = redis_client.get_redis()
     manager = ConnectionManager()
     socket = AsyncMock(spec=WebSocket)
@@ -374,13 +386,13 @@ async def test_real_subscriber_disconnect_detaches_worker_and_recovers():
         subscriber = next(client for client in clients if client["name"] == f"ws-revocations-{manager._worker_id}")
         assert await shared.execute_command("CLIENT", "KILL", "ID", subscriber["id"]) == 1
         for _ in range(100):
-            if socket.close.await_count:
+            if manager.auth_epoch(7) != epoch:
                 break
             await asyncio.sleep(0.01)
-        assert not manager.connections and not manager._subscription_ready.is_set()
-        socket.close.assert_awaited_once_with(code=1013, reason="session registry unavailable")
         assert manager.auth_epoch(7) != epoch
         await asyncio.wait_for(manager._subscription_ready.wait(), 3)
+        assert manager.connections[7] == [("sid", socket)]
+        socket.close.assert_not_awaited()
         fresh = AsyncMock(spec=WebSocket)
         assert await manager.connect(7, fresh, "validated-new-sid", auth_epoch=manager.auth_epoch(7))
     finally:

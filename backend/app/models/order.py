@@ -104,6 +104,8 @@ class Order(Base):
         Index("ix_orders_user_product_created", "user_id", "product_id", "created_at"),
         # 大厅「可抢订单」过滤：status IN (...) AND claim_status = 'OPEN' AND is_archived = 0
         Index("ix_orders_hall_open", "status", "claim_status", "is_archived"),
+        Index("ix_orders_hall_game_created", "status", "claim_status", "is_archived", "game_id", "created_at", "id"),
+        Index("ix_orders_created_status", "created_at", "status"),
         Index("ix_orders_intake_escrow", "intake_escrow_checked_at", "deadline"),
     )
 
