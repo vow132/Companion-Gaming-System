@@ -1,16 +1,17 @@
 <script setup>
 import { safeHtml } from '@/utils/safeHtml'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import AppNavIcon from '@/components/AppNavIcon.vue'
 import BossShell from '@/components/boss/BossShell.vue'
-import AnnouncementModal from '@/components/AnnouncementModal.vue'
 import AppDialogHost from '@/components/AppDialogHost.vue'
 import AppUpdateBanner from '@/components/AppUpdateBanner.vue'
 import ChatUnreadBadge from '@/components/chat/ChatUnreadBadge.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
-import AdminReauthDialog from '@/components/admin/AdminReauthDialog.vue'
+
+const AnnouncementModal = defineAsyncComponent(() => import('@/components/AnnouncementModal.vue'))
+const AdminReauthDialog = defineAsyncComponent(() => import('@/components/admin/AdminReauthDialog.vue'))
 import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementsStore } from '@/stores/announcements'
 import { useAppUpdateStore } from '@/stores/appUpdate'

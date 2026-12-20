@@ -1222,7 +1222,7 @@ async def delete(key: str, db) -> None:
 async def delete_local(key: str) -> None:
     """无条件删除本地磁盘上的对象（清理任务用；COS 上的对象不受影响）。
 
-    清理类任务不应因为单个文件删除失败就整体中断，因此这里只记日志。
+    单个文件删除失败时报告异常，由清理任务记录失败并继续处理其他文件。
     """
     try:
         normalized = (
@@ -1230,8 +1230,9 @@ async def delete_local(key: str) -> None:
         )
         path = _local_path(normalized)
         await anyio.to_thread.run_sync(lambda: path.unlink(missing_ok=True))
-    except (ValueError, OSError):
+    except (ValueError, OSError) as exc:
         logger.warning("delete_local failed for %r", key, exc_info=True)
+        raise StorageError("本地文件删除失败，请稍后重试") from exc
 
 
 async def test_cos_connection(cfg: StorageConfig) -> tuple[bool, str]:

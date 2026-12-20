@@ -1,7 +1,8 @@
 """图形验证码服务：进程内存存储，一次性消费，TTL 5 分钟。
 
-2026-10-22 起支持场景（``register`` = 注册，``accept`` = 接单）：
+支持场景（``register`` = 注册，``accept`` = 接单，``login`` = 登录防刷）：
 - 注册码不能拿去接单、接单码不能拿去注册；
+- 登录码与邮箱绑定，不能跨账号或拿注册、接单码代替；
 - 生成时顺带清理过期验证码与过期限流窗口（原实现的 ``_purge_expired``
   从未被调用，过期记录会一直占内存）。
 
@@ -42,7 +43,7 @@ _CHARSET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
 _TTL_SECONDS = 5 * 60
 MAX_MEMORY_CAPTCHAS = 5000
 MAX_MEMORY_RATE_KEYS = 20_000
-_SCENES = ("register", "accept")
+_SCENES = ("register", "accept", "login")
 
 # captcha_id -> (code, expire_at)
 _store: dict[str, tuple[str, float]] = {}
@@ -66,7 +67,7 @@ _RATE_LIMIT = 20
 # 场景默认限流值：接单是「抢单」场景，用户会反复开弹窗/点图刷新，20 次/分钟
 # 远不够（2026-10-23 晚高峰 31 人同时抢单即打满），因此单独放宽；注册保持严格。
 # 可用 settings.CAPTCHA_RATE_LIMIT_* 覆盖。
-_SCENE_RATE_LIMITS = {"register": 20, "accept": 60}
+_SCENE_RATE_LIMITS = {"register": 20, "accept": 60, "login": 20}
 
 _image_captcha = ImageCaptcha(width=160, height=60)
 
@@ -122,8 +123,8 @@ def create(
     """生成验证码，返回 ``(captcha_id, png_bytes)``。
 
     Args:
-        scene: ``register`` 或 ``accept``。
-        subject: 接单场景绑定到的订单 ID（字符串化后写入）。注册场景不传。
+        scene: ``register``、``accept`` 或 ``login``。
+        subject: 接单绑定订单 ID，登录绑定标准化邮箱。注册场景不传。
         user_id: 接单场景绑定到的用户 ID。注册场景不传。
 
     绑定信息与验证码同生命周期，``verify`` 必须携带一致的值。没有绑定信息

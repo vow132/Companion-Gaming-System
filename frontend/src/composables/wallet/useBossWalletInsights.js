@@ -43,7 +43,7 @@ export function useBossWalletInsights(context) {
         api.get('/orders/', { params: { mine_published: true, status: 'DELIVERED', page_size: 1 } }).catch(() => null),
       ])
 
-      if (session && authStore.isCurrentSession && !authStore.isCurrentSession(session)) return
+      if (session && authStore.isCurrentSession && !authStore.isCurrentSession(session, { requireSameToken: false })) return
 
       const coupons = toArray(couponsRes?.data)
       const unusedCoupons = coupons.filter((item) => item?.status === 'UNUSED').length

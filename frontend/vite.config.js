@@ -41,6 +41,19 @@ export default defineConfig({
       }
     }
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-vue', test: /node_modules[\\/](vue|@vue|vue-router|pinia)[\\/]/, priority: 30 },
+            { name: 'vendor-axios', test: /node_modules[\\/]axios[\\/]/, priority: 20 },
+            { name: 'vendor-icons', test: /node_modules[\\/]lucide-vue-next[\\/]/, priority: 15 },
+          ],
+        },
+      },
+    },
+  },
   test: {
     environment: 'node',
   },

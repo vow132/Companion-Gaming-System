@@ -19,7 +19,7 @@ from app.core import redis_client
 
 logger = logging.getLogger(__name__)
 
-# KEYS[1]=zset；ARGV: now_ms, window_ms, limit, member
+# KEYS[1]=zset；ARGV: now_ms, window_ms, limit, member, record(0/1)
 # 返回 {allowed(0/1), retry_after_ms}
 _SLIDING_WINDOW_LUA = """
 local key = KEYS[1]
@@ -34,6 +34,7 @@ if count >= limit then
   if oldest[2] then retry = tonumber(oldest[2]) + window - now end
   return {0, retry}
 end
+if ARGV[5] == '0' then return {1, 0} end
 redis.call('ZADD', key, now, ARGV[4])
 redis.call('PEXPIRE', key, window)
 return {1, 0}
@@ -48,13 +49,14 @@ _buckets: dict[str, deque[float]] = {}
 _last_cleanup = 0.0
 
 
-def check(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
+def check(key: str, limit: int, window_seconds: float, *, record: bool = True) -> tuple[bool, int]:
     """记录一次请求并判断是否放行。
 
     Args:
         key: 限流键（用户/订单/场景组合）。
         limit: 窗口内允许的最大请求数。
         window_seconds: 滑动窗口长度。
+        record: False 只检查现有计数，不占用请求额度。
 
     Returns:
         ``(True, 0)`` 放行；``(False, retry_after)`` 超限，retry_after 为建议
@@ -63,6 +65,8 @@ def check(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
     now = time.monotonic()
     bucket = _buckets.get(key)
     if bucket is None:
+        if not record:
+            return True, 0
         _cleanup(now)
         if len(_buckets) >= MAX_MEMORY_BUCKETS:
             # Do not evict active buckets: that would reset an attacker's limits.
@@ -78,16 +82,17 @@ def check(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
         retry_after = max(1, math.ceil(bucket[0] + window_seconds - now))
         return False, retry_after
 
-    bucket.append(now)
+    if record:
+        bucket.append(now)
     _cleanup(now)
     return True, 0
 
 
-async def acheck(key: str, limit: int, window_seconds: float) -> tuple[bool, int]:
+async def acheck(key: str, limit: int, window_seconds: float, *, record: bool = True) -> tuple[bool, int]:
     """``check`` 的共享版本：有 Redis 用 Redis，否则回退进程内实现。"""
     client = redis_client.get_redis()
     if client is None:
-        return check(key, limit, window_seconds)
+        return check(key, limit, window_seconds, record=record)
     now_ms = int(time.time() * 1000)
     window_ms = max(1, int(window_seconds * 1000))
     try:
@@ -99,10 +104,11 @@ async def acheck(key: str, limit: int, window_seconds: float) -> tuple[bool, int
             window_ms,
             int(limit),
             f"{now_ms}-{uuid.uuid4().hex[:8]}",
+            "1" if record else "0",
         )
     except Exception:  # noqa: BLE001
         logger.warning("Redis rate limit failed; falling back to in-process", exc_info=True)
-        return check(key, limit, window_seconds)
+        return check(key, limit, window_seconds, record=record)
     if int(allowed) == 1:
         return True, 0
     return False, max(1, math.ceil(int(retry_ms) / 1000))

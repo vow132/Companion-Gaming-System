@@ -110,7 +110,7 @@ async function handleOrder() {
   const buyerId = authStore.user.id
   const session = authStore.getSessionContext()
   const result = await servicesStore.orderFromService(props.id, payload)
-  if (!activePage || !authStore.isCurrentSession(session)) return
+  if (!activePage || !authStore.isCurrentSession(session, { requireSameToken: false })) return
   if (!result.success) {
     submitError.value = result.error
     if (result.detail?.code === 'quote_changed') await servicesStore.fetchService(props.id)
@@ -127,7 +127,7 @@ async function loadCurrentService() {
   const id = props.id
   const session = authStore.getSessionContext()
   const [, result] = await Promise.all([gamesStore.ensureCatalog(), servicesStore.fetchService(id)])
-  if (!activePage || Number(props.id) !== Number(id) || !authStore.isCurrentSession(session)) return
+  if (!activePage || Number(props.id) !== Number(id) || !authStore.isCurrentSession(session, { requireSameToken: false })) return
   if (result.success && result.data?.game_id && !gamesStore.getGameById(result.data.game_id)) {
     await gamesStore.fetchGame(result.data.game_id)
   }
@@ -148,18 +148,18 @@ onMounted(async () => {
   const sessionAtMount = authStore.getSessionContext()
   applyOrderMemory(authStore.user?.id, orderForm.value)
   await loadCurrentService()
-  if (!activePage || !authStore.isCurrentSession(sessionAtMount)) return
+  if (!activePage || !authStore.isCurrentSession(sessionAtMount, { requireSameToken: false })) return
   if (route.query.source_order_id) {
     const session = authStore.getSessionContext()
     try {
       const id = Number(route.query.source_order_id)
       if (!Number.isSafeInteger(id) || id <= 0) throw Error('原订单编号无效')
       const { data } = await api.get(`/orders/${id}`)
-      if (!activePage || !authStore.isCurrentSession(session)) return
+      if (!activePage || !authStore.isCurrentSession(session, { requireSameToken: false })) return
       if (Number(data.user_id) !== Number(authStore.user?.id) || Number(data.service_id) !== Number(props.id)) throw Error('原订单与当前服务不匹配')
       sourceOrderId.value = data.id
       for (const field of ['server', 'notes', 'description_raw']) orderForm.value[field] = data[field] || ''
-    } catch (e) { if (activePage && authStore.isCurrentSession(session)) sourceError.value = e.message || '原订单读取失败' }
+    } catch (e) { if (activePage && authStore.isCurrentSession(session, { requireSameToken: false })) sourceError.value = e.message || '原订单读取失败' }
     finally { sourceLoading.value = false }
   }
 })

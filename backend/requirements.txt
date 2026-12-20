@@ -43,6 +43,16 @@ cos-python-sdk-v5==1.9.45
 
 pywebpush==2.0.3
 
+# Pin security updates for the shared HTTP/TLS and Web Push dependency chain.
+# Existing environments otherwise keep older satisfying transitive versions.
+aiohttp==3.14.5
+anyio==4.16.0
+certifi==2026.11.20
+idna==3.22
+multidict==7.3.0
+requests==2.34.2
+urllib3==2.8.1
+
 # Shared state across workers/replicas (captcha, rate limit, presence, WS fanout)
 redis==5.2.1
 

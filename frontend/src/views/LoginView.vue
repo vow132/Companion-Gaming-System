@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { authDestination } from '@/utils/authDestination'
@@ -63,8 +63,60 @@ const resendCountdown = useCountdown()
 const resending = ref(false)
 const infoMessage = ref('')
 
+// 条件图形验证码：仅在服务端返回 login_captcha_required 时显示，绑定当前归一化邮箱
+const loginCaptchaRequired = ref(false)
+const loginCaptchaId = ref('')
+const loginCaptchaImage = ref('')
+const loginCaptchaCode = ref('')
+const loginCaptchaLoading = ref(false)
+const loginCaptchaError = ref('')
+let captchaRequestSeq = 0
+
+function clearLoginCaptcha({ hide = true } = {}) {
+  captchaRequestSeq += 1
+  loginCaptchaId.value = ''
+  loginCaptchaImage.value = ''
+  loginCaptchaCode.value = ''
+  loginCaptchaError.value = ''
+  loginCaptchaLoading.value = false
+  if (hide) loginCaptchaRequired.value = false
+}
+
+async function refreshLoginCaptcha() {
+  const targetEmail = email.value.trim().toLowerCase()
+  if (!targetEmail) return
+  const seq = ++captchaRequestSeq
+  loginCaptchaLoading.value = true
+  loginCaptchaError.value = ''
+  loginCaptchaId.value = ''
+  loginCaptchaImage.value = ''
+  loginCaptchaCode.value = ''
+  const result = await authStore.fetchCaptcha({ scene: 'login', email: targetEmail })
+  if (seq !== captchaRequestSeq || email.value.trim().toLowerCase() !== targetEmail) return
+  loginCaptchaLoading.value = false
+  if (result.success) {
+    loginCaptchaId.value = result.captchaId
+    loginCaptchaImage.value = result.image
+  } else {
+    loginCaptchaError.value = result.error || '验证码加载失败，请点击重试'
+  }
+}
+
+watch(
+  () => email.value.trim().toLowerCase(),
+  (nextEmail, prevEmail) => {
+    if (nextEmail !== prevEmail) {
+      clearLoginCaptcha({ hide: true })
+    }
+  },
+)
+
 const isLoading = computed(() => authStore.loading)
-const isFormValid = computed(() => email.value.trim() !== '' && password.value.trim() !== '')
+const isFormValid = computed(() =>
+  email.value.trim() !== ''
+  && password.value.trim() !== ''
+  && (!loginCaptchaRequired.value || (loginCaptchaId.value !== '' && loginCaptchaCode.value.trim() !== ''))
+)
 const isCodeValid = computed(() => /^\d{6}$/.test(code.value.trim()))
 
 // 被服务端踢下线时解释为什么突然回到登录页。原因可能是设备超限、改密码、
@@ -85,8 +137,13 @@ async function handleLogin() {
   errorMessage.value = ''
   infoMessage.value = ''
 
-  const result = await authStore.login(email.value, password.value, { remember: remember.value })
+  const result = await authStore.login(email.value, password.value, {
+    remember: remember.value,
+    captchaId: loginCaptchaRequired.value ? loginCaptchaId.value : '',
+    captchaCode: loginCaptchaRequired.value ? loginCaptchaCode.value : '',
+  })
   if (result.success && result.verificationRequired) {
+    clearLoginCaptcha({ hide: true })
     challenge.value = {
       token: result.challengeToken,
       maskedEmail: result.maskedEmail,
@@ -97,11 +154,23 @@ async function handleLogin() {
     return
   }
   if (result.success) {
+    clearLoginCaptcha({ hide: true })
     finishLogin()
     return
   }
 
+  if (result.code === 'login_captcha_required' || result.captchaRequired) {
+    loginCaptchaRequired.value = true
+    errorMessage.value = result.error
+    await refreshLoginCaptcha()
+    return
+  }
+
   errorMessage.value = result.error
+  if (loginCaptchaRequired.value) {
+    loginCaptchaCode.value = ''
+    await refreshLoginCaptcha()
+  }
 }
 
 function finishLogin() {
@@ -274,6 +343,35 @@ onMounted(async () => {
             autocomplete="current-password"
             required
           />
+        </div>
+
+        <div v-if="loginCaptchaRequired" class="space-y-2" data-testid="login-captcha-step">
+          <label for="login-captcha" class="label !mb-0">图形验证码</label>
+          <div class="flex min-w-0 items-stretch gap-3">
+            <input
+              id="login-captcha"
+              v-model="loginCaptchaCode"
+              type="text"
+              maxlength="10"
+              class="input min-w-0 flex-1"
+              placeholder="请输入图中字符"
+              autocomplete="off"
+              required
+            />
+            <button
+              type="button"
+              class="flex h-11 w-[124px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line-1 bg-surface-2 transition-colors hover:border-line-2"
+              :disabled="loginCaptchaLoading"
+              title="点击刷新验证码"
+              aria-label="刷新图形验证码"
+              @click="refreshLoginCaptcha"
+            >
+              <img v-if="loginCaptchaImage" :src="loginCaptchaImage" alt="图形验证码" class="h-full w-full object-contain" />
+              <span v-else class="text-xs text-ink-3">{{ loginCaptchaLoading ? '加载中…' : '点击重试' }}</span>
+            </button>
+          </div>
+          <p v-if="loginCaptchaError" class="text-xs text-danger" role="alert">{{ loginCaptchaError }}</p>
+          <p v-else class="helper-text">登录尝试较多，请输入图中验证码后继续；点击图片可更换。</p>
         </div>
 
         <label class="flex cursor-pointer select-none items-center gap-2 text-sm text-ink-2">

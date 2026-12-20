@@ -490,6 +490,8 @@ class UserService:
         user: User,
         current_password: str,
         new_password: str,
+        *,
+        current_sid: str | None = None,
     ) -> User:
         """
         Change user password.
@@ -505,6 +507,22 @@ class UserService:
         Raises:
             HTTPException: If current password is incorrect.
         """
+        # The authentication dependency may have loaded this user before a
+        # concurrent password reset committed. Serialize with reset/login and
+        # compare the original version before trusting the refreshed hash.
+        expected_version = user.token_version
+        user = await self._db.scalar(
+            select(User).where(User.id == user.id).with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if user is None or user.token_version != expected_version:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=user_session_service.password_changed_detail())
+        if not user.is_active:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="账户已被禁用")
+        if current_sid is not None and not await user_session_service.get_valid_session(
+            self._db, current_sid, user.id, lock=True
+        ):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail=user_session_service.session_invalidated_detail())
         if not await averify_password(current_password, user.hashed_password):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

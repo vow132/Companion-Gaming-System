@@ -33,7 +33,7 @@ describe('邮箱验证码相关页面', () => {
     const source = sources.LoginView
     expect(source).toMatch(/\{\{ rememberDays \}\} 天内免登录/)
     expect(source).toMatch(/siteStore\.settings\.login_session_days/)
-    expect(source).toMatch(/authStore\.login\(email\.value, password\.value, \{ remember: remember\.value \}\)/)
+    expect(source).toMatch(/authStore\.login\(email\.value, password\.value, \{\s*remember: remember\.value/)
     expect(source).toMatch(/authStore\.verifyLogin\(challenge\.value\.token, code\.value/)
     expect(source).toMatch(/authStore\.resendLoginCode\(challenge\.value\.token\)/)
     expect(source).toMatch(/autocomplete="one-time-code"/)

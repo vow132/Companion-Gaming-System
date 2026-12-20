@@ -136,6 +136,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   function applyTokenResponse(data, remember) {
     const { access_token, refresh_token, user: userData } = data
+    // Explicit login starts a new session even when the account is unchanged.
+    // A token refresh uses setTokens directly and preserves this generation.
+    if (user.value?.id != null && user.value.id === userData?.id) {
+      clearPrivateSession()
+      clearSignedUrlCache()
+      clearCheckoutDraft()
+      sessionGeneration.value += 1
+    }
     setTokens(access_token, refresh_token, remember)
     setUser(userData)
   }
@@ -150,6 +158,7 @@ export const useAuthStore = defineStore('auth', () => {
       error: err?.message || '请求失败',
       status: err?.status,
       code: detail && typeof detail === 'object' ? detail.code || null : null,
+      captchaRequired: Boolean(detail && typeof detail === 'object' && detail.captcha_required),
       retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
     }
   }
@@ -164,9 +173,9 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = userData
   }
 
-  async function fetchCaptcha() {
+  async function fetchCaptcha(params) {
     try {
-      const response = await api.get('/auth/captcha')
+      const response = await api.get('/auth/captcha', params ? { params } : undefined)
       return { success: true, captchaId: response.data.captcha_id, image: response.data.image }
     } catch (err) {
       return { success: false, error: err.message }
@@ -225,17 +234,22 @@ export const useAuthStore = defineStore('auth', () => {
   // 页面再收集验证码调用 verifyLogin（remember 由挑战令牌带到服务端）。
   async function login(email, password, options = {}) {
     const remember = !!options.remember
+    const captchaId = options.captchaId || ''
+    const captchaCode = typeof options.captchaCode === 'string' ? options.captchaCode.trim() : ''
     loading.value = true
     error.value = null
 
     try {
-      const response = await api.post('/auth/login', {
+      const payload = {
         email,
         password,
         // 后端按 device_id 复用同一浏览器的会话，并据此执行同时在线设备上限
         device_id: deviceId.value,
         remember_device: remember,
-      })
+      }
+      if (captchaId) payload.captcha_id = captchaId
+      if (captchaCode) payload.captcha_code = captchaCode
+      const response = await api.post('/auth/login', payload)
       if (response.data?.verification_required) {
         return {
           success: true,
@@ -448,10 +462,13 @@ export const useAuthStore = defineStore('auth', () => {
     return { generation: sessionGeneration.value, userId: user.value?.id ?? null, token: accessToken.value }
   }
 
-  function isCurrentSession(context, { requireAuthenticated = true } = {}) {
-    if (!context || context.generation !== sessionGeneration.value || context.token !== accessToken.value) {
+  function isCurrentSession(context, { requireAuthenticated = true, requireSameToken = true } = {}) {
+    if (!context || context.generation !== sessionGeneration.value) {
       return false
     }
+    // Business requests can survive a normal access-token refresh; socket and
+    // subscription operations keep the original-token check by default.
+    if (requireSameToken && context.token !== accessToken.value) return false
     if (context.userId !== (user.value?.id ?? null)) {
       return false
     }

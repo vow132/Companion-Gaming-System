@@ -20,7 +20,7 @@ balance_before / balance_after always snapshot available_balance.
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Optional
 
 from fastapi import HTTPException, status
@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.orm import noload
 
-from app.core.money import is_whole_yuan, resolve_service_fee_rate
+from app.core.money import MAX_WITHDRAWAL_AMOUNT, is_whole_yuan, resolve_service_fee_rate
 from app.core.product_time import product_local_date, product_noon_utc, product_wall_text
 from app.models.order import Order
 from app.models.recharge import RechargeOrder, RechargeStatus
@@ -1432,17 +1432,34 @@ class WalletService:
                 detail="管理员账号不支持自助提现",
             )
 
-        amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
-        if amount < Decimal("1.00"):
+        try:
+            raw_amount = Decimal(str(amount))
+        except (InvalidOperation, ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="提现金额格式无效",
+            ) from exc
+        if not raw_amount.is_finite():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="提现金额格式无效",
+            )
+        if raw_amount < Decimal("1.00"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="提现金额不能低于1元",
             )
-        if not is_whole_yuan(amount):
+        if raw_amount > MAX_WITHDRAWAL_AMOUNT:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="提现金额超出允许范围",
+            )
+        if not is_whole_yuan(raw_amount):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="提现金额必须为整数（元）",
             )
+        amount = raw_amount.quantize(_CENT, rounding=ROUND_HALF_UP)
 
         await self._db.execute(select(User.id).where(User.id == user.id).with_for_update())
         wallet = await self.get_or_create_wallet(user.id)

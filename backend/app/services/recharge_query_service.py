@@ -274,6 +274,39 @@ async def query_gateway_order(
             upstream,
         )
 
+    upstream_out_trade_no = payload.get("out_trade_no")
+    if upstream_out_trade_no is not None:
+        normalized_out_trade_no = str(upstream_out_trade_no).strip()
+        if normalized_out_trade_no and normalized_out_trade_no != trade_no:
+            logger.warning(
+                "Recharge query out_trade_no mismatch: expected=%s upstream=%s gateway=%s",
+                trade_no,
+                normalized_out_trade_no,
+                gateway.id,
+            )
+            return QueryResult(
+                QueryOutcome.ERROR,
+                f"上游返回的订单号与查询订单不一致（{normalized_out_trade_no}），未入账，请人工核对",
+                upstream,
+            )
+
+    upstream_pid = payload.get("pid")
+    if upstream_pid is not None:
+        normalized_pid = str(upstream_pid).strip()
+        if normalized_pid and normalized_pid != merchant_id:
+            logger.warning(
+                "Recharge query pid mismatch: trade_no=%s expected=%s upstream=%s gateway=%s",
+                trade_no,
+                merchant_id,
+                normalized_pid,
+                gateway.id,
+            )
+            return QueryResult(
+                QueryOutcome.ERROR,
+                f"上游返回的商户号与当前网关不一致（{normalized_pid}），未入账，请人工核对",
+                upstream,
+            )
+
     if expected_amount is not None:
         expected = _parse_money(expected_amount) or Decimal("0.00")
         paid = _parse_money(payload.get("money"))

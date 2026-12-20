@@ -426,7 +426,7 @@ async def run_cleanup(app_db_factory) -> None:
                         await session.execute(
                             select(StorageMigration)
                             .where(
-                                StorageMigration.status == STATUS_DONE,
+                                StorageMigration.status.in_((STATUS_DONE, STATUS_PURGED)),
                                 StorageMigration.id > last_id,
                             )
                             .order_by(StorageMigration.id)
@@ -443,17 +443,24 @@ async def run_cleanup(app_db_factory) -> None:
                 # （AUTO_INCREMENT/加列），也让连接池被后台任务占用；同时
                 # commit 后不再碰 ORM 实例（expire_on_commit=True 的工厂会
                 # 因读取属性再发起一次查询）。
-                batch = [(row.id, row.rel_path, row.target_bucket, row.target_region, row.sha256) for row in rows]
+                batch = [(row.id, row.rel_path, row.target_bucket, row.target_region, row.sha256, row.status) for row in rows]
                 await session.commit()
 
-                for row_id, rel_path, bucket, region, stored_digest in batch:
+                for row_id, rel_path, bucket, region, stored_digest, original_status in batch:
                     storage_job.save("cleanup", asdict(cleanup_progress))
                     last_id = row_id
                     if not _local_path(rel_path).is_file():
                         # 本地已不在磁盘（上一轮清理过或人工删掉）：把台账落到
                         # PURGED，否则下一轮迁移会拿它当"待迁移"再报找不到源文件。
-                        await _mark_purged(session, rel_path)
+                        if original_status != STATUS_PURGED:
+                            await _mark_purged(session, rel_path)
                         continue
+                    if original_status == STATUS_PURGED:
+                        # Older cleaners swallowed unlink failures. A surviving
+                        # immutable local copy must remain eligible for retry.
+                        await session.execute(update(StorageMigration).where(StorageMigration.id == row_id)
+                                              .values(status=STATUS_DONE))
+                        await session.commit()
                     try:
                         config = await storage_service.get_storage_config(session)
                         if config.mode != "COS":
@@ -488,6 +495,10 @@ async def run_cleanup(app_db_factory) -> None:
                     except Exception as exc:  # noqa: BLE001 - 单条失败必须继续
                         cleanup_progress.failed += 1
                         cleanup_progress.last_error = f"清理失败：{str(exc)[:500]}"
+                        await session.rollback()
+                        await session.execute(update(StorageMigration).where(StorageMigration.id == row_id)
+                                              .values(error=cleanup_progress.last_error))
+                        await session.commit()
                         logger.warning(
                             "清理本地文件失败 %s：%s", rel_path, cleanup_progress.last_error
                         )

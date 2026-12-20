@@ -134,13 +134,13 @@ async function submit() {
       notes: form.notes || undefined,
       coupon_id: coupon.value?.id || undefined,
     })
-    if (!activePage || !auth.isCurrentSession(session)) return
+    if (!activePage || !auth.isCurrentSession(session, { requireSameToken: false })) return
     saveOrderMemory(buyerId, form)
     completePurchase(auth.user.id, 'product', product.value.id)
     clearCheckoutDraft()
     router.replace({ name: 'order-detail', params: { id: order.id }, query: { created: 1 } })
   } catch (e) {
-    if (!activePage || !auth.isCurrentSession(session)) return
+    if (!activePage || !auth.isCurrentSession(session, { requireSameToken: false })) return
     const detail = e.original?.response?.data?.detail
     if (detail?.code === 'checkout_changed' && detail.order_id) {
       completePurchase(auth.user.id, 'product', product.value.id)
@@ -237,7 +237,7 @@ async function loadSourceOrder(pendingSource) {
     const id = Number(pendingSource)
     if (!Number.isSafeInteger(id) || id <= 0) throw Error('原订单编号无效')
     const { data } = await api.get(`/orders/${id}`)
-    if (!activePage || !auth.isCurrentSession(session)) return
+    if (!activePage || !auth.isCurrentSession(session, { requireSameToken: false })) return
     if (Number(data.user_id) !== Number(auth.user?.id) || Number(data.product_id) !== Number(route.params.id)) throw Error('原订单与当前商品不匹配')
     sourceOrderId.value = data.id
     if (route.query.resume !== '1') {
@@ -246,7 +246,7 @@ async function loadSourceOrder(pendingSource) {
       if (!form.notes) form.notes = data.notes || ''
     }
     memoryFilled.value = false
-  } catch (e) { if (activePage && auth.isCurrentSession(session)) sourceError.value = e.message || '无法读取原订单' }
+  } catch (e) { if (activePage && auth.isCurrentSession(session, { requireSameToken: false })) sourceError.value = e.message || '无法读取原订单' }
   finally { sourceLoading.value = false }
 }
 

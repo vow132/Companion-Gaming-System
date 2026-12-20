@@ -700,7 +700,7 @@ async function publishOrder() {
         () => ordersStore.createOrder(payload),
         attachmentCount,
       )
-      if (!authStore.isCurrentSession(session)) return
+      if (!authStore.isCurrentSession(session, { requireSameToken: false })) return
       if (!result.success) {
         if (result.detail?.code === 'checkout_changed' && result.detail.order_id) {
           completePurchase(buyerId, 'custom', 0)

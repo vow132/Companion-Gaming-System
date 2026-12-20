@@ -6,7 +6,7 @@ Handles user registration, login, and token management.
 
 from fastapi import APIRouter, Request, status
 from fastapi.exceptions import HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentSessionId, CurrentUser, DatabaseSession
@@ -37,7 +37,8 @@ from app.schemas.user import (
     UserResponse,
     UserUpdate,
 )
-from app.services import captcha_service, email_code_service, user_session_service
+from app.core.config import settings
+from app.services import captcha_service, email_code_service, rate_limit_service, user_session_service
 from app.services.connection_manager import get_connection_manager
 from app.services.mail_service import mask_email
 from app.services.publish_permission_service import can_publish_effective
@@ -84,7 +85,7 @@ async def reset_password(payload: PasswordResetRequest, db: DatabaseSession, req
     return MessageResponse(message="密码已重置，请重新登录", success=True)
 
 # 撞库防护（次数, 窗口秒）：按 IP 放宽到 60 次/分钟，同一网吧/工作室共用出口
-# IP 的打手集中上线不会被误伤；按账号 30 次/15 分钟，换 IP 也挡得住。
+# IP 的打手集中上线不会被误伤；账号跨 IP 累计失败后需图形验证码。
 LOGIN_IP_LIMIT = (60, 60)
 LOGIN_ACCOUNT_LIMIT = (30, 900)
 
@@ -209,12 +210,13 @@ async def _load_challenge(db: AsyncSession, token: str) -> tuple[User, dict]:
     "/captcha",
     response_model=CaptchaResponse,
     summary="获取图形验证码",
-    description="返回验证码ID和base64图片，有效期5分钟，一次性使用；scene=register",
+    description="返回验证码ID和base64图片，5分钟内一次性使用；scene=login 时须提供 email",
 )
 async def get_captcha(
     request: Request,
     db: DatabaseSession,
     scene: str = "register",
+    email: EmailStr | None = None,
 ) -> CaptchaResponse:
     import base64
 
@@ -226,14 +228,16 @@ async def get_captcha(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="接单验证码请从订单详情获取",
         )
-    if scene != "register":
+    if scene not in ("register", "login"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="验证码场景无效",
         )
 
     setting = await get_or_create_site_setting(db)
-    if not setting.registration_captcha_enabled:
+    if scene == "login" and email is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="请提供登录邮箱")
+    if scene == "register" and not setting.registration_captcha_enabled:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="注册验证码已关闭",
@@ -253,7 +257,9 @@ async def get_captcha(
             },
         )
     # PIL 图片生成放线程池，避免注册页高频刷新时阻塞事件循环
-    captcha_id, png_bytes = await captcha_service.acreate(scene)
+    captcha_id, png_bytes = await captcha_service.acreate(
+        scene, subject=email_code_service.normalize_email(str(email)) if scene == "login" else None
+    )
     b64 = base64.b64encode(png_bytes).decode("ascii")
     return CaptchaResponse(
         captcha_id=captcha_id,
@@ -389,10 +395,30 @@ async def login(
         *LOGIN_ACCOUNT_LIMIT,
         code="login_rate_limited",
     )
-    user = await get_user_service(db).authenticate_user(
-        email=credentials.email,
-        password=credentials.password,
-    )
+    account_key = f"login:email:{email_code_service.normalize_email(credentials.email)}"
+    if settings.RATE_LIMIT_ENABLED:
+        allowed, retry_after = await rate_limit_service.acheck(account_key, *LOGIN_ACCOUNT_LIMIT, record=False)
+        if not allowed and not await captcha_service.averify(
+            credentials.captcha_id, credentials.captcha_code, "login",
+            subject=email_code_service.normalize_email(credentials.email),
+        ):
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={"code": "login_captcha_required", "message": "登录尝试较多，请完成图形验证码后继续",
+                        "captcha_required": True, "retry_after": retry_after},
+                headers={"Retry-After": str(retry_after)},
+            )
+    try:
+        user = await get_user_service(db).authenticate_user(
+            email=credentials.email,
+            password=credentials.password,
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED and settings.RATE_LIMIT_ENABLED:
+            # Failures survive request rollback in the shared limiter, while
+            # successful logins never spend or reset the account's budget.
+            await rate_limit_service.acheck(account_key, *LOGIN_ACCOUNT_LIMIT)
+        raise
 
     setting = await get_or_create_site_setting(db)
     if not setting.login_email_code_required:
@@ -600,6 +626,7 @@ async def change_password(
         user=current_user,
         current_password=password_data.current_password,
         new_password=password_data.new_password,
+        current_sid=current_sid,
     )
 
     # 只吊销其他设备的会话；当前 SID 保留并签发新版本令牌。

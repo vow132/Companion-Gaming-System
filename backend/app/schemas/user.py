@@ -117,6 +117,9 @@ class UserLogin(BaseModel):
         description="密码",
     )
 
+    captcha_id: str | None = Field(default=None, max_length=64)
+    captcha_code: str | None = Field(default=None, max_length=10)
+
     device_id: str | None = Field(
         default=None,
         max_length=64,

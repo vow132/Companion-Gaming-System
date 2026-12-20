@@ -4,8 +4,14 @@ on:
   # 所有分支的推送都跑检查（开发分支在合并前就能看到结果）；镜像只在 main 发布
   push:
     branches: ["**"]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   workflow_dispatch:
 
 # main 发布和部署串行完成；开发分支和 PR 只保留最新检查。

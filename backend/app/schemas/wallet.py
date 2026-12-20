@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
-from app.core.money import is_whole_yuan
+from app.core.money import MAX_WITHDRAWAL_AMOUNT, is_whole_yuan
 from app.models.wallet import WalletTransactionType
 from app.models.withdrawal import WithdrawalChannel, WithdrawalStatus
 from app.models.withdrawal_rule import WithdrawalRefreshMode
@@ -78,6 +78,10 @@ class WithdrawalCreateRequest(BaseModel):
     amount: Decimal = Field(
         ...,
         ge=1,
+        le=MAX_WITHDRAWAL_AMOUNT,
+        max_digits=12,
+        decimal_places=2,
+        allow_inf_nan=False,
         description="提现金额（元），需为整数，最低 1 元",
         examples=[100.00],
     )
@@ -85,6 +89,8 @@ class WithdrawalCreateRequest(BaseModel):
     @field_validator("amount")
     @classmethod
     def _amount_must_be_whole_yuan(cls, value: Decimal) -> Decimal:
+        if not value.is_finite() or value > MAX_WITHDRAWAL_AMOUNT:
+            raise ValueError("提现金额超出允许范围")
         if not is_whole_yuan(value):
             raise ValueError("提现金额必须为整数（元）")
         return value

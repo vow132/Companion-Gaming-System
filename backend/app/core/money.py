@@ -13,6 +13,9 @@ _ZERO = Decimal("0")
 _ONE = Decimal("1")
 _HUNDRED = Decimal("100")
 
+# 钱包字段为 Numeric(12, 2)，单笔提现整元上限为 9,999,999,999 元。
+MAX_WITHDRAWAL_AMOUNT = Decimal("9999999999")
+
 
 def resolve_service_fee_rate(order_rate: Decimal | int | str | None) -> Decimal:
     """Resolve the effective service-fee rate for an order as a fraction.
