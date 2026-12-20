@@ -275,6 +275,10 @@ jobs:
               pull_policy: never
               environment:
                 SMTP_INTERNAL_RELAY: mailpit:1025
+            scheduler:
+              pull_policy: never
+              environment:
+                SMTP_INTERNAL_RELAY: mailpit:1025
             frontend:
               pull_policy: never
             mailpit:

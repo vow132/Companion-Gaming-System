@@ -2,9 +2,11 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -25,10 +27,12 @@ def compose_command():
     pytest.skip("Docker Compose CLI unavailable")
 
 
-def render(*, restore=False, development=False):
+def render(*, restore=False, development=False, override=None):
     command = compose_command() + ["-f", str(ROOT / "docker-compose.yml")]
     if development:
         command += ["-f", str(ROOT / "docker-compose.dev.yml")]
+    if override is not None:
+        command += ["-f", str(override)]
     if restore:
         command += ["--profile", "restore-drill"]
     env = {
@@ -81,6 +85,20 @@ def test_development_stack_builds_scheduler_from_the_same_local_source():
     assert services["scheduler"]["build"]["context"] == services["backend"]["build"]["context"]
     assert services["scheduler"]["environment"]["DEBUG"] == "true"
     assert services["backend"]["environment"]["ENABLE_BACKGROUND_TASKS"] == "false"
+
+
+def test_ci_stack_uses_local_scheduler_image_and_shared_mail_relay(tmp_path):
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    match = re.search(r"cat > docker-compose.override.yml <<'YML'\n(.*?)\n[ \t]+YML", workflow, re.S)
+    assert match is not None
+    override = tmp_path / "ci-compose.override.yml"
+    override.write_text(dedent(match.group(1)) + "\n", encoding="utf-8")
+    services = render(restore=True, override=override)
+    for service in ("backend", "scheduler", "frontend"):
+        assert services[service]["pull_policy"] == "never"
+    assert services["scheduler"]["image"] == services["backend"]["image"]
+    assert services["scheduler"]["environment"]["SMTP_INTERNAL_RELAY"] == "mailpit:1025"
+    assert services["backend"]["environment"]["SMTP_INTERNAL_RELAY"] == "mailpit:1025"
 
 
 def bash_command():

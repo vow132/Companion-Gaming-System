@@ -59,4 +59,6 @@ T6 采用任务书允许的短期复合筛选索引方案，保留中文子串�
 
 提交前补充验证：`.test_tmp/publish-backend-final.log` 为最新 73 项核心集合；`publish-frontend-tests.log` 与 `publish-frontend-build.log` 再次验证 956 项和构建。`uuidpublish-green.log` 为代次淘汰修复后的 78 项资金回归，`restorepublish-tests.log` 为 7 项 Compose/实际 Bash 迁移契约测试。原部署入口已包含停止两类恢复容器及禁用重启的逻辑，本次补测试确认而没有重复修改运行逻辑。
 
-未运行 Docker 容器 E2E 或生产压力测试，Compose 验证使用无需 daemon 的真实 CLI。因此当前交付验证功能、安全边界与配置兼容性，不构成千人并发吞吐保证。真实部署时按 T8 文档演练物理恢复，并按监控数据扩容。
+提交后的 GitHub 容器 E2E 首轮暴露 CI 本地镜像配置遗漏：新增 scheduler 继承 `pull_policy: always`，试图从远端拉取本地标签 `gbp-backend:ci`。工作流现对 scheduler 与 backend/frontend 一样使用 `pull_policy: never`，并同步 Mailpit 内部中继；新增测试直接读取工作流生成的 override 再执行真实 Compose 渲染，整个 Compose/部署契约文件 8 项通过，见 `.test_tmp/publish-ci-regression.log`。GitHub 容器 E2E 最终结果以 PR 的 CI 状态为准。
+
+本地未运行 Docker 容器 E2E 或生产压力测试，Compose 验证使用无需 daemon 的真实 CLI；GitHub CI 会执行真实容器 E2E。因此当前交付验证功能、安全边界与配置兼容性，不构成千人并发吞吐保证。真实部署时按 T8 文档演练物理恢复，并按监控数据扩容。
