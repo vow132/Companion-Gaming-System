@@ -17,6 +17,14 @@ function preview(role, deposit = 0) {
   api.get.mockResolvedValue({ data: { id: 3, role, username: '测试', wallet: { available: 100, deposit_balance: deposit } } })
 }
 describe('admin deposit adjustment role guard', () => {
+  it('reuses the form request key so a network retry cannot create another approval', async () => {
+    preview('BOOSTER', 10)
+    const store = useAdminUsersStore()
+    await store.confirmAdjustment(3, 20, '修正保证金', 'deposit', 'same-form-key')
+    await store.confirmAdjustment(3, 20, '修正保证金', 'deposit', 'same-form-key')
+    expect(api.post).toHaveBeenNthCalledWith(1, '/admin/users/3/adjust-deposit', { delta: 20, remark: '修正保证金' }, { headers: { 'Idempotency-Key': 'same-form-key' } })
+    expect(api.post).toHaveBeenNthCalledWith(2, '/admin/users/3/adjust-deposit', { delta: 20, remark: '修正保证金' }, { headers: { 'Idempotency-Key': 'same-form-key' } })
+  })
   it('does not offer confirmation or send a positive deposit adjustment for customers', async () => {
     preview('USER')
     const result = await useAdminUsersStore().confirmAdjustment(3, 20, '测试', 'deposit')

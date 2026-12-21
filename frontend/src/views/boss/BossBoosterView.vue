@@ -7,6 +7,7 @@ import api from '@/utils/api'
 import BoosterPublicDetails from '@/components/booster/BoosterPublicDetails.vue'
 import BossShell from '@/components/boss/BossShell.vue'
 import BottomSheet from '@/components/boss/BottomSheet.vue'
+import CouponPicker from '@/components/boss/CouponPicker.vue'
 import BxIcon from '@/components/boss/BxIcon.vue'
 import EmptyState from '@/components/boss/EmptyState.vue'
 import { LEVEL_LABEL, WORK_STATUS_LABEL, bossApi, errorText, formatMoney } from '@/api/boss'
@@ -32,6 +33,9 @@ const activeService = ref(null)
 const submitting = ref(false)
 const orderError = ref('')
 const serviceForm = reactive({ estimated_hours: 1, server: '', notes: '' })
+const serviceCoupon = ref(null)
+const couponReady = ref(false)
+const couponRevision = ref(0)
 
 const products = computed(() => booster.value?.services.filter((s) => s.kind === 'PRODUCT') || [])
 const cards = computed(() => booster.value?.services.filter((s) => s.kind === 'SERVICE') || [])
@@ -62,7 +66,8 @@ const validHours = computed(() => activeService.value?.price_unit !== 'HOUR' || 
   Number.isInteger(serviceForm.estimated_hours * 2) && serviceForm.estimated_hours >= 1 && serviceForm.estimated_hours <= 100
 ))
 const wallet = ref(null)
-const serviceShortfall = computed(() => Math.max(0, Math.round(servicePrice.value * 100) - Math.round(Number(wallet.value?.available_balance || 0) * 100)) / 100)
+const servicePayable = computed(() => authStore.isAdmin ? servicePrice.value : Math.max(0, Math.round((servicePrice.value - Number(serviceCoupon.value?.discount || 0)) * 100) / 100))
+const serviceShortfall = computed(() => authStore.isAdmin ? 0 : Math.max(0, Math.round(servicePayable.value * 100) - Math.round(Number(wallet.value?.available_balance || 0) * 100)) / 100)
 
 let serviceRequest = 0
 function closeService() {
@@ -70,6 +75,8 @@ function closeService() {
   activeService.value = null
   submitting.value = false
   wallet.value = null
+  serviceCoupon.value = null
+  couponReady.value = false
   orderError.value = ''
   Object.assign(serviceForm, { estimated_hours: 1, server: '', notes: '' })
 }
@@ -85,6 +92,7 @@ async function openService(service) {
   closeService()
   const request = serviceRequest
   activeService.value = service
+  if (authStore.isAdmin) { couponReady.value = true; return }
   try {
     const balance = await bossApi.wallet()
     if (request === serviceRequest) wallet.value = balance
@@ -94,14 +102,15 @@ async function openService(service) {
 }
 
 async function submitService() {
-  if (!authStore.isAuthenticated || !activeService.value || !validHours.value || !wallet.value || serviceShortfall.value || submitting.value) return
+  if (!authStore.isAuthenticated || !activeService.value || !validHours.value || !couponReady.value || (!authStore.isAdmin && (!wallet.value || serviceShortfall.value)) || submitting.value) return
   const request = serviceRequest
   submitting.value = true
   orderError.value = ''
   try {
     const service = activeService.value
     const order = await bossApi.orderService(service.id, {
-      checkout: usePurchaseIntent(authStore.user.id, 'service', service.id, service.price, servicePrice.value),
+      checkout: usePurchaseIntent(authStore.user.id, 'service', service.id, service.price, servicePayable.value),
+      coupon_id: authStore.isAdmin ? undefined : serviceCoupon.value?.id || undefined,
       estimated_hours: activeService.value.price_unit === 'HOUR' ? Number(serviceForm.estimated_hours) : undefined,
       server: serviceForm.server || undefined,
       notes: serviceForm.notes || undefined,
@@ -119,6 +128,7 @@ async function submitService() {
     }
     orderError.value = errorText(e, '下单失败')
     if (detail?.code === 'quote_changed') {
+      couponRevision.value += 1
       try {
         const serviceId = activeService.value.id
         booster.value = await bossApi.booster(booster.value.id)
@@ -257,11 +267,13 @@ onMounted(async () => {
         <p v-if="wallet" class="text-sm bx-muted">账户余额 ¥{{ formatMoney(wallet.available_balance) }}
           <router-link v-if="serviceShortfall" :to="{ name: 'wallet', query: { recharge: '1', amount: Math.ceil(serviceShortfall) } }" class="underline">去充值（还差 ¥{{ formatMoney(serviceShortfall) }}）</router-link>
         </p>
+        <CouponPicker v-if="!authStore.isAdmin" :key="`${authStore.user?.id}-${activeService.id}-${couponRevision}`" v-model="serviceCoupon" scope="SERVICE" :total="servicePrice" @ready="couponReady = $event" />
+        <p v-else class="text-sm bx-muted">管理员按完整报价创建服务单，不冻结余额。</p>
         <p v-if="orderError" class="text-sm" style="color: var(--bx-danger)" role="alert">{{ orderError }}</p>
       </div>
       <template #footer>
-        <button type="button" class="bx-btn bx-btn-primary bx-btn-block" :disabled="submitting || !validHours || !wallet || serviceShortfall > 0" @click="submitService">
-          {{ submitting ? '提交中…' : `确认支付 ¥${formatMoney(servicePrice)}` }}
+        <button type="button" class="bx-btn bx-btn-primary bx-btn-block" :disabled="submitting || !validHours || !couponReady || (!authStore.isAdmin && (!wallet || serviceShortfall > 0))" @click="submitService">
+          {{ submitting ? '提交中…' : `${authStore.isAdmin ? '确认创建' : '确认支付'} ¥${formatMoney(servicePayable)}` }}
         </button>
       </template>
     </BottomSheet>

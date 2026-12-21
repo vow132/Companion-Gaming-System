@@ -1,8 +1,18 @@
 <script>
-import { inject } from 'vue'
+import { computed, inject, unref } from 'vue'
 import { ReceiptText } from 'lucide-vue-next'
 
-export default { name: 'AdminAfterSalesPanel', components: { ReceiptText }, setup() { return inject('admin-panel-context') } }
+export default {
+  name: 'AdminAfterSalesPanel',
+  components: { ReceiptText },
+  setup() {
+    const context = inject('admin-panel-context')
+    const role = inject('admin-current-role', 'OPERATOR')
+    const canManageFunds = computed(() => ['SUPER_ADMIN', 'FINANCE'].includes(unref(role)))
+    const canReviewCase = computed(() => canManageFunds.value || unref(role) === 'SUPPORT')
+    return { ...context, canManageFunds, canReviewCase }
+  },
+}
 </script>
 
 <template>
@@ -92,8 +102,9 @@ export default { name: 'AdminAfterSalesPanel', components: { ReceiptText }, setu
 
           <div class="mt-4 flex flex-wrap items-center justify-end gap-3">
             <template v-if="item.status === 'PENDING'">
-              <template v-if="canManageFunds">
+              <template v-if="canReviewCase">
               <button
+                v-if="canManageFunds"
                 type="button"
                 class="btn-success min-h-[44px] !px-4 !py-2"
                 :disabled="afterSalesStore.submitting"
@@ -117,6 +128,7 @@ export default { name: 'AdminAfterSalesPanel', components: { ReceiptText }, setu
               >
                 取消售后
               </button>
+              <span v-if="!canManageFunds" class="text-xs text-ink-2">售后退款划账仅限财务或超级管理员处理</span>
               </template>
               <span v-else class="text-xs text-ink-2">待财务审核</span>
             </template>

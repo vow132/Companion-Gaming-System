@@ -29,7 +29,7 @@ const ORDER_TABS = [
 const APP_STATUS = { NONE: '', PENDING: '审核中', APPROVED: '已通过', REJECTED: '未通过' }
 
 const links = computed(() => [
-  { key: 'custom', label: '发布需求', hint: '自定义发单到大厅', icon: 'plus', to: { name: 'order-create' } },
+  { key: 'custom', label: '发布需求', hint: authStore.canPublish ? '自定义发单到大厅' : '需先开通发单权限', icon: 'plus', to: { name: authStore.canPublish ? 'order-create' : 'publish-permission' } },
   !authStore.isAdmin && (authStore.isBooster
     ? { key: 'desk', label: '打手工作台', hint: '去大厅接单', icon: 'briefcase', to: { name: 'hall' } }
     : { key: 'apply', label: '申请入驻', hint: APP_STATUS[application.value?.status] || '成为达人赚取收益', icon: 'spark', to: { name: 'boss-apply' } }),
@@ -42,6 +42,7 @@ const links = computed(() => [
   { key: 'afterSales', label: '我的售后', hint: '进度与退款', icon: 'receipt', to: { name: 'orders', query: { tab: 'published', status: 'AFTER_SALE' } } },
   (authStore.canPublish || authStore.isBooster) && { key: 'blacklist', label: '黑名单管理', hint: '管理限制联系的用户', icon: 'shield', to: { name: 'blacklist' } },
   { key: 'permission', label: '发单权限', hint: authStore.canPublish ? '已开通' : '尚未开通', icon: 'check', to: { name: 'publish-permission' } },
+  { key: 'analytics', label: '我的发单数据', hint: '发单与消费统计', icon: 'receipt', to: { name: 'my-order-analytics' } },
   authStore.isAdmin && { key: 'admin', label: '管理后台', hint: '', icon: 'settings', to: { name: 'admin' } },
   !authStore.isAdmin && { key: 'favorites', label: '我的关注', hint: '常用达人', icon: 'star', to: { name: 'boss-favorites' } },
   { key: 'coupons', label: '我的优惠券', hint: '领券与用券', icon: 'receipt', to: { name: 'boss-coupons' } },
@@ -52,10 +53,8 @@ const links = computed(() => [
 ].filter(Boolean))
 
 async function loadCounts() {
-  const results = await Promise.all(
-    ORDER_TABS.map((tab) => bossApi.myOrders({ status: tab.key, page_size: 1 }).then((r) => [tab.key, r.total]).catch(() => [tab.key, 0])),
-  )
-  counts.value = Object.fromEntries(results)
+  try { counts.value = { ...counts.value, ...await bossApi.myOrderCounts() } }
+  catch { /* The order links remain usable when badges cannot be refreshed. */ }
 }
 
 async function loadWallet() {

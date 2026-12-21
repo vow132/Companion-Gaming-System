@@ -80,6 +80,8 @@ from app.api.endpoints.admin_chat_risk import router as admin_chat_risk_router
 from app.api.endpoints.order_tips import router as order_tips_router, admin_router as admin_order_tips_router
 from app.api.endpoints.work_availability import router as work_availability_router
 from app.api.endpoints.operational_alerts import router as operational_alerts_router
+from app.api.endpoints.admin_governance import router as admin_governance_router
+api_router.include_router(admin_governance_router)
 api_router.include_router(admin_security_router)
 api_router.include_router(admin_moderation_router)
 api_router.include_router(admin_chat_risk_router)

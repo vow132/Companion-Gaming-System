@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.rate_limit import enforce_user_limit
@@ -38,6 +39,18 @@ withdrawals_router = APIRouter(prefix="/withdrawals", tags=["提现"])
 
 def _pages(total: int, page_size: int) -> int:
     return (total + page_size - 1) // page_size if total > 0 else 0
+
+
+@router.get("/spending-statement", summary="导出我的月度消费账单")
+async def export_spending_statement(
+    current_user: CurrentUser,
+    month: Annotated[str, Query(pattern=r"^(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])$")],
+) -> StreamingResponse:
+    from app.services.spending_statement_service import iter_spending_csv
+    await enforce_user_limit(current_user.id, "spending_statement", 5, 60, code="export_rate_limited")
+    return StreamingResponse(iter_spending_csv(current_user.id, month), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="spending-{month}.csv"',
+                                      "Cache-Control": "no-store"})
 
 
 @router.get(
@@ -73,24 +86,29 @@ async def list_my_transactions(
     db: DatabaseSession,
     page: Annotated[int, Query(ge=1, description="页码")] = 1,
     page_size: Annotated[int, Query(ge=1, le=100, description="每页数量")] = 20,
+    cursor: Annotated[str | None, Query(max_length=2048, description="签名流水游标")] = None,
     category: Annotated[
         Literal["all", "spend", "recharge", "refund", "income", "withdraw"] | None,
         Query(description="流水分类筛选"),
     ] = None,
 ) -> WalletTransactionListResponse:
     wallet_service = get_wallet_service(db)
-    transactions, total = await wallet_service.list_transactions(
-        current_user.id,
-        page=page,
-        page_size=page_size,
-        category=category,
-    )
+    from app.services.wallet_history_service import list_wallet_cursor, wallet_cursor
+
+    if cursor:
+        wallet = await wallet_service.get_or_create_wallet(current_user.id)
+        transactions, total = await list_wallet_cursor(db, wallet.id, cursor=cursor, user_id=current_user.id,
+                                                      category=category, page_size=page_size, page=page)
+    else:
+        transactions, total = await wallet_service.list_transactions(current_user.id, page=page, page_size=page_size, category=category)
     return WalletTransactionListResponse(
         items=[WalletTransactionResponse.model_validate(tx) for tx in transactions],
         total=total,
         page=page,
         page_size=page_size,
         pages=_pages(total, page_size),
+        next_cursor=wallet_cursor(transactions[-1], user_id=current_user.id, category=category, page_size=page_size,
+                                  page=page + 1, total=total) if transactions and page * page_size < total else None,
     )
 
 

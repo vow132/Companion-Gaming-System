@@ -1,4 +1,5 @@
 import { computed, ref } from 'vue'
+import { createFundRequestKey } from '@/utils/fundRequestKey'
 
 /** Withdrawal filtering, durable selection and individual payment review. */
 export function useAdminWithdrawals(context) {
@@ -232,14 +233,14 @@ export function useAdminWithdrawals(context) {
     state.submitting = true
     const result = state.type === 'reject'
       ? await walletStore.reviewWithdrawal(state.withdrawalId, 'reject', state.reason.trim())
-      : await walletStore.markPaid(state.withdrawalId, state.payment_reference.trim())
+      : await walletStore.markPaid(state.withdrawalId, state.payment_reference.trim(), state.requestKey ||= createFundRequestKey())
     if (!result.success) {
       state.error = result.error || '操作失败'
       return false
     }
     // Terminal/removed entries cannot remain in a payout batch or its total.
-    removeWithdrawalFromSelection(state.withdrawalId)
-    context.message.value = { type: 'success', text: state.type === 'reject' ? '提现申请已驳回' : '已标记已打款' }
+    if (!result.data?.approval_id) removeWithdrawalFromSelection(state.withdrawalId)
+    context.message.value = { type: 'success', text: result.data?.approval_id ? result.data.message : (state.type === 'reject' ? '提现申请已驳回' : '已标记已打款') }
     await fetchWithdrawals(walletStore.adminWithdrawalsPagination.page)
     return true
   }

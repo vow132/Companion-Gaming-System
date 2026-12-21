@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 
-from app.api.deps import DatabaseSession, get_current_booster
+from app.api.deps import DatabaseSession, ReadDatabaseSession, get_current_booster
 from app.models.user import User
 from app.models.work_availability import WorkAvailabilityPreference
 from app.schemas.booster_profile import ProfilePreferences, RegularHours
@@ -17,6 +17,7 @@ router = APIRouter(prefix="/work-availability", tags=["work-availability"])
 class AvailabilityUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     auto_enabled: bool | None = None
+    auto_busy_at_quota: bool | None = None
     manual_status: Literal["AVAILABLE", "BUSY", "RESTING"] | None = None
     regular_hours: list[RegularHours] | None = Field(default=None, max_length=14)
 
@@ -47,9 +48,19 @@ async def update_availability(payload: AvailabilityUpdate, db: DatabaseSession,
         db.add(row)
     if payload.auto_enabled is not None:
         row.auto_enabled = payload.auto_enabled
+    if payload.auto_busy_at_quota is not None:
+        row.auto_busy_at_quota = payload.auto_busy_at_quota
     if payload.manual_status is not None:
         user.work_status = payload.manual_status
     if "regular_hours" in payload.model_fields_set:
         user.regular_hours = [slot.model_dump() for slot in payload.regular_hours or []]
     await db.flush()
     return await get_effective_state(db, user)
+
+
+@router.get("/analytics")
+async def get_my_analytics(db: ReadDatabaseSession, user: Annotated[User, Depends(get_current_booster)],
+                           period: Literal["7d", "30d", "month"] = "7d"):
+    from app.services.booster_analytics_service import my_analytics
+
+    return await my_analytics(db, user.id, period)

@@ -206,6 +206,9 @@ export const useWalletStore = defineStore('wallet', () => {
   const transactions = ref([])
   const transactionsLoading = ref(false)
   const transactionsPagination = ref({ page: 1, pageSize: 10, total: 0, pages: 1 })
+  let transactionCursors = {}
+  let transactionCursorScope = ''
+  let transactionsRequest = 0
   const myWithdrawals = ref([])
   const myWithdrawalsLoading = ref(false)
   const myWithdrawalsPagination = ref({ page: 1, pageSize: 10, total: 0, pages: 1 })
@@ -275,6 +278,9 @@ export const useWalletStore = defineStore('wallet', () => {
   }
 
   async function fetchTransactions(options = {}) {
+    const request = ++transactionsRequest
+    const epoch = privateSessionEpoch()
+    const isCurrent = () => request === transactionsRequest && epoch === privateSessionEpoch()
     transactionsLoading.value = true
     error.value = null
 
@@ -286,16 +292,23 @@ export const useWalletStore = defineStore('wallet', () => {
       if (options.category && options.category !== 'all') {
         params.category = options.category
       }
+      const cursorScope = `${epoch}:${params.category || 'all'}:${params.page_size}`
+      if (params.page === 1 || cursorScope !== transactionCursorScope) transactionCursors = {}
+      transactionCursorScope = cursorScope
+      if (transactionCursors[params.page]) params.cursor = transactionCursors[params.page]
       const response = await api.get('/wallet/transactions', { params })
+      if (!isCurrent()) return { success: false, stale: true }
 
       transactions.value = response.data?.items || []
       transactionsPagination.value = buildPagination(response.data, transactionsPagination.value.pageSize)
+      if (response.data?.next_cursor) transactionCursors[params.page + 1] = response.data.next_cursor
       return { success: true }
     } catch (err) {
+      if (!isCurrent()) return { success: false, stale: true }
       error.value = err.message
       return { success: false, error: err.message }
     } finally {
-      transactionsLoading.value = false
+      if (isCurrent()) transactionsLoading.value = false
     }
   }
 
@@ -412,14 +425,15 @@ export const useWalletStore = defineStore('wallet', () => {
     }
   }
 
-  async function markPaid(withdrawalId, paymentReference) {
+  async function markPaid(withdrawalId, paymentReference, requestKey) {
     submitting.value = true
     error.value = null
 
     try {
-      const response = await api.post(`/admin/withdrawals/${withdrawalId}/mark-paid`, {
-        payment_reference: paymentReference,
-      })
+      const body = { payment_reference: paymentReference }
+      const response = requestKey
+        ? await api.post(`/admin/withdrawals/${withdrawalId}/mark-paid`, body, { headers: { 'Idempotency-Key': requestKey } })
+        : await api.post(`/admin/withdrawals/${withdrawalId}/mark-paid`, body)
       return { success: true, data: response.data }
     } catch (err) {
       error.value = err.message
@@ -771,6 +785,13 @@ export const useWalletStore = defineStore('wallet', () => {
     }
   }
 
+  function resetPrivateCaches() {
+    transactionCursors = {}
+    transactionCursorScope = ''
+    transactionsRequest += 1
+    walletRequest += 1
+  }
+
   return {
     // State
     wallet,
@@ -835,5 +856,6 @@ export const useWalletStore = defineStore('wallet', () => {
     updateDepositSettings,
     fetchQuota,
     clearError,
+    resetPrivateCaches,
   }
 })

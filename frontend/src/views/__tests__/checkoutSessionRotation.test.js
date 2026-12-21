@@ -58,18 +58,33 @@ beforeEach(() => {
 })
 afterEach(() => { app?.unmount(); app = null; vi.unstubAllGlobals() })
 
-async function open(kind) {
+async function open(kind, { couponsReviewed = true } = {}) {
   const component = kind === 'product' ? Checkout : Service
   const renderer = createRenderer({ createComment: () => ({}), insert() {}, remove() {} })
   app = renderer.createApp({ ...component, render: () => null }, kind === 'service' ? { id: 12 } : {})
   app.use(pinia); app.provide(ssrContextKey, {}); app.mount({})
   const view = app._instance.setupState
   await vi.waitFor(() => expect(kind === 'product' ? view.walletState : view.service?.id).toBe(kind === 'product' ? 'ready' : 12))
-  if (kind === 'product') { view.form.boss_contact = 'Test contact'; view.couponReady = true }
-  return { view, submit: () => kind === 'product' ? view.submit() : view.handleOrder(), error: () => kind === 'product' ? view.error : view.submitError }
+  if (kind === 'product') view.form.boss_contact = 'Test contact'
+  // This renderless fixture replays the parent callback for CouponPicker's ready event.
+  const onCouponReady = ready => { view.couponReady = ready }
+  onCouponReady(couponsReviewed)
+  return { view, onCouponReady, submit: () => kind === 'product' ? view.submit() : view.handleOrder(), error: () => kind === 'product' ? view.error : view.submitError }
 }
 
 describe.each(['product', 'service'])('%s checkout with the real authentication and HTTP interceptors', kind => {
+  it('waits for coupon review before sending an order request', async () => {
+    const { view, submit, onCouponReady } = await open(kind, { couponsReviewed: false })
+    expect(view.couponReady).toBe(false)
+    await submit()
+    expect(orderCalls).toBe(0); expect(refreshCalls).toBe(0)
+    expect(fixture.navigate).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem(`checkout.intent.5.${kind}.12`)).toBeNull()
+    onCouponReady(true)
+    await submit()
+    expect(orderCalls).toBe(1)
+    expect(fixture.navigate).toHaveBeenCalledWith(expect.objectContaining({ name: 'order-detail', params: { id: 777 } }))
+  })
   it('handles a successful order after a normal 401 token refresh', async () => {
     const { submit, error } = await open(kind)
     expired = true

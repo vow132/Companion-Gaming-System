@@ -100,7 +100,7 @@ async def _full_order_rejection_status(order_id: int) -> int:
     """Healthy Redis must publish the committed FULL hint; memory keeps the DB path."""
     hint_present = await claim_cache_service.is_full(order_id)
     assert hint_present == redis_client.redis_enabled()
-    return 409 if hint_present else 400
+    return 409
 
 
 async def test_concurrent_accept_single_slot_allows_exactly_one(
@@ -143,7 +143,7 @@ async def test_concurrent_accept_single_slot_allows_exactly_one(
 
     # 恰好一个 200、一个 400，且 400 属于「已被抢走」家族而不是配额/重复报名
     statuses = sorted([resp_a.status_code, resp_b.status_code])
-    assert statuses == [200, 400], (resp_a.status_code, resp_b.status_code)
+    assert statuses == [200, 409], (resp_a.status_code, resp_b.status_code)
     assert prechecks == 2
     winner, loser = (
         (resp_a, resp_b) if resp_a.status_code == 200 else (resp_b, resp_a)
@@ -261,7 +261,7 @@ async def test_locked_single_slot_order_reports_taken_by_other_booster(
     await db_session.commit()
 
     resp = await _accept(client, order_id, challenger)
-    assert resp.status_code == 400
+    assert resp.status_code == 409
     assert resp.json()["detail"] == "订单已被其他代练接单"
 
     # 库里仍然只有占位打手那一条 claim

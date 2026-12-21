@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { isPendingAfterSale } from '@/stores/afterSales'
 import { buildAfterSaleAssistMessage } from '@/utils/afterSaleAssist'
 import { confirmDialog } from '@/utils/dialog'
+import { reorderTarget } from '@/utils/reorderTarget'
 
 /** Quick confirmation, repeat/rebuild navigation and after-sale platform contact. */
 export function useOrderCenterActions(context) {
@@ -25,9 +26,9 @@ export function useOrderCenterActions(context) {
   }
 
   function buyAgain(order) {
-    if (order.product_id) router.push({ name: 'boss-product', params: { id: order.product_id } })
-    else if (order.service_id) router.push({ name: 'service-detail', params: { id: order.service_id } })
-    else repeatOrder(order.id)
+    const result = reorderTarget(order, { canPublish: context.authStore.canPublish })
+    if (result.error) ordersStore.error = result.error
+    else router.push(result.to)
   }
 
   function goToOrder(orderId) {

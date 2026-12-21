@@ -167,6 +167,21 @@ async def booster_monthly(db: AsyncSession, user_id: int, months: int = 6) -> li
     return sorted(rows.values(), key=lambda item: item["month"], reverse=True)
 
 
+def booster_month_candidates(month: str):
+    """Exact financial cohort, including former boosters with historical income."""
+    from app.services.platform_income_service import month_bounds
+
+    start, end = month_bounds(month)
+    past_earnings = aliased(WalletTransaction)
+    earned_before = select(past_earnings.id).where(
+        past_earnings.wallet_id == Wallet.id, past_earnings.type == T.ORDER_INCOME,
+    ).correlate(Wallet).exists()
+    return select(User.id).join(Wallet, Wallet.user_id == User.id).join(
+        WalletTransaction, WalletTransaction.wallet_id == Wallet.id,
+    ).where((User.role == UserRole.BOOSTER) | User.id.in_(select(OrderClaim.booster_id)) | earned_before,
+            WalletTransaction.created_at >= start, WalletTransaction.created_at < end).distinct().correlate(None)
+
+
 async def boosters_for_month(db: AsyncSession, month: str) -> list[dict]:
     """后台：某个北京自然月每位打手的收入汇总（有任何流水的打手才列出）。"""
     from app.services.platform_income_service import month_bounds
@@ -179,17 +194,13 @@ async def boosters_for_month(db: AsyncSession, month: str) -> list[dict]:
     withdrawn = func.sum(
         case((WalletTransaction.type == T.WITHDRAWAL_PAID, func.coalesce(func.nullif(WithdrawalRequest.net_amount, 0), func.abs(WalletTransaction.amount))), else_=0)
     )
-    past_earnings = aliased(WalletTransaction)
-    earned_before = select(past_earnings.id).where(
-        past_earnings.wallet_id == Wallet.id, past_earnings.type == T.ORDER_INCOME,
-    ).exists()
     result = await db.execute(
         select(User.id, User.username, User.booster_level, income, deductions, withdrawn)
         .join(Wallet, Wallet.user_id == User.id)
         .join(WalletTransaction, WalletTransaction.wallet_id == Wallet.id)
         .outerjoin(WithdrawalRequest, WithdrawalRequest.id == WalletTransaction.withdrawal_id)
         .where(
-            (User.role == UserRole.BOOSTER) | User.id.in_(select(OrderClaim.booster_id)) | earned_before,
+            User.id.in_(booster_month_candidates(month)),
             WalletTransaction.created_at >= start,
             WalletTransaction.created_at < end,
         )

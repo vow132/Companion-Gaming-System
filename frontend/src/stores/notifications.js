@@ -11,6 +11,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useToastsStore } from '@/stores/toasts'
 import { useOrdersStore } from '@/stores/orders'
 import { usePublishPermissionStore } from '@/stores/publishPermission'
+import { shouldAnnounceHallOrder } from '@/utils/hallPreferences'
 
 export const useNotificationsStore = defineStore('notifications', () => {
   const notifications = ref([])
@@ -190,7 +191,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       title: payload.title,
       body: payload.content || '',
       to: payload.link || null,
-      sound,
+      sound: sound === 'new-order' && !shouldAnnounceHallOrder(payload.order_card, authStore.user?.id) ? null : sound,
       // 新订单用订单 ID 做跨路径去重：WS 通知和大厅列表兜底不能对同一单响两次。
       soundKey: sound === 'new-order' ? notificationOrderId(payload) : null,
       dedupKey: `notif-${payload.id}`,

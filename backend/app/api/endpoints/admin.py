@@ -4,7 +4,8 @@ from html import escape
 from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, update
 
 from app.api.chat_utils import send_order_system_message
@@ -596,6 +597,7 @@ async def mark_withdrawal_paid(
     payload: AdminWithdrawalMarkPaidRequest,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
+    request_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=64),
 ) -> AdminWithdrawalResponse:
     """
     Mark an APPROVED withdrawal as PAID.
@@ -603,6 +605,16 @@ async def mark_withdrawal_paid(
     Deducts the frozen amount, accumulates total_withdrawn and records
     paid_by / paid_at / payment_reference.
     """
+    from app.models.withdrawal import WithdrawalRequest
+    from app.services.fund_approval_service import queue_large_change
+
+    current = await db.get(WithdrawalRequest, withdrawal_id)
+    if current is None:
+        raise HTTPException(404, "提现记录不存在")
+    pending = await queue_large_change(db, current_admin, "WITHDRAWAL", withdrawal_id, current.amount,
+                                       {"payment_reference": payload.payment_reference}, request_key)
+    if pending:
+        return JSONResponse(pending, status_code=202)
     wallet_service = get_wallet_service(db)
     withdrawal = await wallet_service.mark_withdrawal_paid(
         withdrawal_id,
@@ -618,6 +630,7 @@ async def adjust_wallet(
     payload: AdminWalletAdjustRequest,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
+    request_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=64),
 ) -> WalletResponse:
     """
     Manually adjust a user's available balance.
@@ -625,6 +638,12 @@ async def adjust_wallet(
     Positive amount credits, negative amount debits. Zero amounts and
     adjustments that would make the balance negative are rejected.
     """
+    from app.services.fund_approval_service import queue_large_change
+
+    pending = await queue_large_change(db, current_admin, "BALANCE", user_id, payload.amount,
+                                       {"reason": payload.reason}, request_key)
+    if pending:
+        return JSONResponse(pending, status_code=202)
     wallet, _ = await get_wallet_service(db).adjust_user_balance(
         user_id, amount=payload.amount, operator_id=current_admin.id, reason=payload.reason,
     )

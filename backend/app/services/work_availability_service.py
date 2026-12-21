@@ -3,9 +3,11 @@ import re
 from datetime import UTC, datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import and_, case, exists, select, text
+from sqlalchemy import and_, case, exists, func, select, text
 
 from app.models.user import User, UserRole
+from app.models.deposit import DepositSetting
+from app.models.order import ClaimLifecycleStatus, OrderClaim
 from app.models.work_availability import WorkAvailabilityPreference
 
 PROFILE_TIMEZONE = timezone(timedelta(hours=8))
@@ -67,10 +69,17 @@ def regular_hours_condition(available: bool = True, now: datetime | None = None)
 def effective_status_expression(now: datetime | None = None):
     automatic = exists(select(WorkAvailabilityPreference.user_id).where(
         WorkAvailabilityPreference.user_id == User.id, WorkAvailabilityPreference.auto_enabled.is_(True)))
-    return case(
+    quota_auto = exists(select(WorkAvailabilityPreference.user_id).where(
+        WorkAvailabilityPreference.user_id == User.id, WorkAvailabilityPreference.auto_busy_at_quota.is_(True)))
+    active = select(func.count(OrderClaim.id)).where(
+        OrderClaim.booster_id == User.id, OrderClaim.status.in_((ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)),
+        OrderClaim.settled_at.is_(None)).correlate(User).scalar_subquery()
+    quota = func.coalesce(select(DepositSetting.global_booster_quota).where(DepositSetting.id == 1).scalar_subquery(), 5)
+    base = case(
         (and_(User.is_active.is_(True), User.can_accept.is_(True), User.work_status != "RESTING"),
          case((automatic, case((regular_hours_condition(now=now), "AVAILABLE"), else_="RESTING")),
               else_=User.work_status)), else_="RESTING")
+    return case((and_(base != "RESTING", quota_auto, active >= quota), "BUSY"), else_=base)
 
 
 def effective_state(user: User, auto_enabled: bool, now: datetime | None = None) -> dict:
@@ -93,8 +102,20 @@ def effective_state(user: User, auto_enabled: bool, now: datetime | None = None)
 
 
 async def get_effective_state(db, user: User, *, now: datetime | None = None) -> dict:
-    enabled = await db.scalar(select(WorkAvailabilityPreference.auto_enabled).where(WorkAvailabilityPreference.user_id == user.id))
-    return effective_state(user, bool(enabled), now)
+    preference = await db.get(WorkAvailabilityPreference, user.id)
+    state = effective_state(user, bool(preference and preference.auto_enabled), now)
+    auto_busy = bool(preference and preference.auto_busy_at_quota)
+    state["auto_busy_at_quota"] = auto_busy
+    if auto_busy:
+        active = int(await db.scalar(select(func.count(OrderClaim.id)).where(
+            OrderClaim.booster_id == user.id, OrderClaim.status.in_((ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)),
+            OrderClaim.settled_at.is_(None))) or 0)
+        limit = await db.scalar(select(DepositSetting.global_booster_quota).where(DepositSetting.id == 1))
+        limit = int(limit if limit is not None else 5)
+        state.update(active_claims=active, quota_limit=limit, remaining_slots=max(0, limit - active))
+        if state["effective_status"] != "RESTING" and active >= limit:
+            state.update(effective_status="BUSY", can_accept_now=False, reason="QUOTA_FULL")
+    return state
 
 
 async def ensure_accepting_now(db, user: User, *, status_code: int = 403, now: datetime | None = None,
@@ -103,6 +124,7 @@ async def ensure_accepting_now(db, user: User, *, status_code: int = 403, now: d
     if state["can_accept_now"]:
         return
     messages = {"OPERATOR_RESTRICTED": "当前账号已被禁止接单", "MANUAL_RESTING": "当前为手动休息状态，暂不可接单",
+                "QUOTA_FULL": "当前进行中订单已达配额上限，请先完成现有订单",
                 "NO_SCHEDULE": "自动接单未配置常驻时段，暂不可接单", "OUTSIDE_SCHEDULE": "当前不在常驻时段（UTC+8），暂不可接单"}
     if restricted_detail:
         messages["OPERATOR_RESTRICTED"] = restricted_detail

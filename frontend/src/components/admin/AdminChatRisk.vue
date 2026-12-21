@@ -1,9 +1,11 @@
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { inject, onBeforeUnmount, onMounted, reactive, ref, unref } from 'vue'
 import api from '@/utils/api'
 import { formatDateTime } from '@/utils/display'
 
 const settings = reactive({ enabled: true, reminder_enabled: true, contactText: '', steeringText: '' })
+const currentRole = inject('admin-current-role', 'OPERATOR')
+const canEditRules = () => unref(currentRole) !== 'SUPPORT'
 const items = ref([])
 const status = ref('PENDING')
 const page = ref(1)
@@ -91,7 +93,7 @@ async function showHistory(item) {
     if (active) histories[item.id] = data.items
   } catch (e) { if (active) error.value = e.message || '处理历史读取失败' }
 }
-onMounted(() => { loadEvents(1); loadSettings() })
+onMounted(() => { loadEvents(1); if (canEditRules()) loadSettings() })
 </script>
 
 <template>
@@ -100,7 +102,7 @@ onMounted(() => { loadEvents(1); loadSettings() })
       <h2 class="text-2xl font-semibold">聊天文本风控</h2>
       <p class="mt-2 text-sm text-ink-2">联系方式和引流语境同时命中时提醒并进入审核。单独的游戏 ID、正常履约联系方式不会因此被拦截。</p>
     </div>
-    <details class="surface-card p-4 sm:p-6">
+    <details v-if="canEditRules()" class="surface-card p-4 sm:p-6">
       <summary class="cursor-pointer font-semibold">风险规则与提醒设置</summary>
       <p v-if="settingsLoading" class="mt-4 text-sm text-ink-2" role="status">正在读取当前规则…</p>
       <p v-else-if="!settingsReady" class="mt-4 text-sm text-danger" role="alert">{{ settingsError }} <button type="button" class="underline" @click="loadSettings">重试读取规则</button></p>

@@ -1,11 +1,12 @@
 import { ref } from 'vue'
 import { formatPrice } from '@/utils/display'
+import { createFundRequestKey } from '@/utils/fundRequestKey'
 
 /** Role-scoped wallet adjustment validation and submission. */
 export function useAdminWalletAdjustments(context) {
   const { adminUsers } = context
 
-  const adjustForm = ref({ user_id: '', amount: '', reason: '' })
+  const adjustForm = ref({ user_id: '', amount: '', reason: '', requestKey: createFundRequestKey() })
 
   const adjustMessage = ref({ type: '', text: '' })
 
@@ -32,14 +33,14 @@ export function useAdminWalletAdjustments(context) {
     }
 
     context.submittingKey.value = 'wallet-adjust'
-    const result = await adminUsers.confirmAdjustment(userId, amount, adjustForm.value.reason.trim(), 'balance')
+    const result = await adminUsers.confirmAdjustment(userId, amount, adjustForm.value.reason.trim(), 'balance', adjustForm.value.requestKey)
     if (result.cancelled) { context.submittingKey.value = ''; return }
     if (result.success) {
       adjustMessage.value = {
         type: 'success',
-        text: `用户 #${userId} 调账成功（${amount > 0 ? '+' : ''}${formatPrice(amount)}）`,
+        text: result.data?.approval_id ? result.data.message : `用户 #${userId} 调账成功（${amount > 0 ? '+' : ''}${formatPrice(amount)}）`,
       }
-      adjustForm.value = { user_id: '', amount: '', reason: '' }
+      adjustForm.value = { user_id: '', amount: '', reason: '', requestKey: createFundRequestKey() }
     } else {
       adjustMessage.value = { type: 'error', text: result.error || '调账失败' }
     }

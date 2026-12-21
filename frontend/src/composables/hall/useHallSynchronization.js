@@ -7,11 +7,7 @@ export function useHallSynchronization(context) {
   const { ordersStore, chatStore, siteStore, notificationsStore } = context
 
   async function fetchOrders() {
-    ordersStore.setOrdersContext('hall', {
-      page: 1,
-      pageSize: 100,
-      slim: true,
-    })
+    ordersStore.setOrdersContext('hall', context.hallRequestOptions.value)
     ordersStore.setFilters({
       // 大厅与“我的派单”共用 Pinia 筛选状态，切换页面时必须清掉另一页的游戏/老板筛选；
       // status 固定传 ''，否则会继承 OrderList 页残留的状态筛选。
@@ -19,9 +15,8 @@ export function useHallSynchronization(context) {
       bossContact: '',
       status: '',
     })
-    // 底部分页控件已下线：可抢订单集合很小，一次性拉全（pageSize=100，后端上限），
-    // 省掉翻页状态与额外请求。
-    await ordersStore.refreshOrdersContext('hall', { slim: true, page: 1, pageSize: 100 })
+    // 单页25条，轮询保持当前页和筛选；翻页不会回到第一页。
+    return ordersStore.refreshOrdersContext('hall', context.hallRequestOptions.value)
   }
 
   // 大厅以 WebSocket 新订单/订单状态事件为主，收到事件后立即同步；
@@ -201,7 +196,7 @@ export function useHallSynchronization(context) {
         const fullResult = await measureOrderFlowStage(
           'hall_refresh',
           'hall_list_refresh',
-          () => ordersStore.refreshOrdersContext('hall', { silent: true, slim: true, page: 1, pageSize: 100 }),
+          () => ordersStore.refreshOrdersContext('hall', { silent: true, ...context.hallRequestOptions.value }),
         )
         fullRateLimited = fullResult?.status === 429
         fullRefreshConfirmed = fullResult?.success !== false

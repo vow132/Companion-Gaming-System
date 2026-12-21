@@ -13,6 +13,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Computed,
     Enum,
     ForeignKey,
     Numeric,
@@ -107,7 +108,13 @@ class Order(Base):
         Index("ix_orders_hall_game_created", "status", "claim_status", "is_archived", "game_id", "created_at", "id"),
         Index("ix_orders_created_status", "created_at", "status"),
         Index("ix_orders_intake_escrow", "intake_escrow_checked_at", "deadline"),
+        Index("ft_orders_search", "search_text", mysql_prefix="FULLTEXT", mysql_with_parser="ngram"),
     )
+
+    search_text: Mapped[str | None] = mapped_column(Text, Computed(
+        "concat_ws(' ', coalesce(game_name, ''), coalesce(description_raw, ''), coalesce(cast(ai_tags as char), ''))",
+        persisted=True,
+    ))
 
     # Primary key
     id: Mapped[int] = mapped_column(

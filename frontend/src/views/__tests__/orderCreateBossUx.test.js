@@ -2,8 +2,23 @@ import { readFileSync } from 'node:fs'
 
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import { describe, expect, it } from 'vitest'
+import { ref } from 'vue'
+import { useOrderQuoteSummary } from '@/composables/orderCreate/useOrderQuoteSummary'
 
 const source = readFileSync(new URL('../OrderCreate.vue', import.meta.url), 'utf8')
+
+function orderQuote({ balance = 20, admin = false } = {}) {
+  const walletBalance = ref(balance)
+  const quote = useOrderQuoteSummary({
+    formData: ref({ price: '10.00', max_claims: 3 }),
+    claimMode: ref('public'),
+    isAdminPublisher: ref(admin),
+    walletBalance,
+    individualServiceFeeEnabled: ref(false),
+    globalServiceFeeRate: ref(0),
+  })
+  return { quote, walletBalance }
+}
 
 function slice(startMarker, endMarker) {
   const start = source.indexOf(startMarker)
@@ -31,13 +46,24 @@ describe('发单页（老板视角）', () => {
     const canPublish = slice('const canPublish = computed', 'function handleGameChange')
     expect(canPublish).toMatch(/formData\.value\.boss_contact\.trim\(\)/)
     expect(canPublish).toMatch(/balanceShortfall\.value === 0/)
-    const shortfall = slice('const balanceShortfall = computed', '// 本单实际服务费率')
-    // 管理员发单不冻结余额；读不到余额时不拦（后端仍会校验）
-    expect(shortfall).toMatch(/isAdminPublisher\.value \|\| walletBalance\.value == null/)
+    const { quote, walletBalance } = orderQuote()
+    expect(quote.escrowTotal.value).toBe(30)
+    expect(quote.balanceShortfall.value).toBe(10)
+    walletBalance.value = 30
+    expect(quote.balanceShortfall.value).toBe(0)
     expect(source).toMatch(/name: 'wallet', query: \{ recharge: '1', amount: Math\.ceil\(balanceShortfall\) \}/)
     // 去充值回来刷新余额
     expect(source).toMatch(/window\.addEventListener\('focus', loadBalance\)/)
     expect(source).toMatch(/window\.removeEventListener\('focus', loadBalance\)/)
+  })
+
+  it.each([
+    { balance: null, admin: false, reason: 'the balance is unavailable' },
+    { balance: 0, admin: true, reason: 'an administrator publishes without escrow' },
+  ])('does not block publishing when $reason', ({ balance, admin }) => {
+    const { quote } = orderQuote({ balance, admin })
+    expect(quote.escrowTotal.value).toBe(30)
+    expect(quote.balanceShortfall.value).toBe(0)
   })
 
   it('tells the user exactly what is missing instead of a generic error', () => {

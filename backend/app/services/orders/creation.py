@@ -513,22 +513,33 @@ class OrderCreationMixin:
                     detail="预估时长至少 1 小时，且按 0.5 小时递增",
                 )
             price = (service.price_per_hour * estimated_hours).quantize(Decimal("0.01"))
-        verify_quote(payload.checkout, service.price_per_hour, _to_decimal(price))
         if _to_decimal(price) <= 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="订单金额必须大于 0",
             )
 
+        coupon = None
+        coupon_discount = Decimal("0.00")
+        if payload.coupon_id is not None:
+            if is_admin_buyer:
+                raise HTTPException(400, "管理员发单不走托管，不能使用优惠券")
+            from app.services import marketing_service
+            coupon, coupon_discount = await marketing_service.reserve_for_order(
+                self._db, current_user, payload.coupon_id, scope=marketing_service.SCOPE_SERVICE,
+                total=_to_decimal(price),
+            )
+        payable = _to_decimal(price) - coupon_discount
+        verify_quote(payload.checkout, service.price_per_hour, payable)
         buyer_wallet = None
         if not is_admin_buyer:
             wallet_service = get_wallet_service(self._db)
             buyer_wallet = await wallet_service.get_or_create_wallet(current_user.id)
             buyer_wallet = await wallet_service._lock_wallet(buyer_wallet.id)
-            if _to_decimal(buyer_wallet.available_balance) < _to_decimal(price):
+            if _to_decimal(buyer_wallet.available_balance) < payable:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"余额不足以托管该订单（需 ¥{price}）",
+                    detail=f"余额不足以托管该订单（需 ¥{payable}）",
                 )
 
         title_rules = await get_order_title_replacements(self._db)
@@ -578,9 +589,12 @@ class OrderCreationMixin:
         await self._flush_created_order(payload.source_order_id)
 
         if buyer_wallet is not None:
-            await wallet_service.hold_escrow(
-                buyer_wallet, amount=_to_decimal(price), order_id=order.id
-            )
+            if payable > Decimal("0"):
+                await wallet_service.hold_escrow(
+                    buyer_wallet, amount=payable, order_id=order.id
+                )
+            if coupon is not None:
+                await marketing_service.attach_to_order(self._db, coupon, order, coupon_discount)
 
         # A claim (and its quota/deposit obligations) is created only when the
         # booster explicitly accepts through the normal accept_order gates.

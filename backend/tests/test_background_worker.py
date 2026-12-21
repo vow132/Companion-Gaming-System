@@ -91,6 +91,7 @@ async def test_web_lifespan_disables_all_periodic_jobs_and_cleans_up_on_error(mo
         "_staging_cleanup_loop",
         "_operational_alert_loop",
         "_risk_metrics_loop",
+        "_admin_exports_loop",
     ):
         loop = AsyncMock()
         loops.append(loop)
@@ -122,14 +123,15 @@ async def test_embedded_compatibility_starts_and_cancels_each_job(monkeypatch):
         "_staging_cleanup_loop",
         "_operational_alert_loop",
         "_risk_metrics_loop",
+        "_admin_exports_loop",
     ):
         monkeypatch.setattr(background_tasks, name, job)
     tasks = background_tasks.start_background_tasks()
-    assert len(tasks) == 7
+    assert len(tasks) == 8
     await asyncio.sleep(0)
     await background_tasks.stop_background_tasks(tasks)
     assert tasks == []
-    assert len(cancelled) == 7
+    assert len(cancelled) == 8
 
 
 async def test_light_and_heavy_scans_use_independent_locks_and_intervals(monkeypatch):

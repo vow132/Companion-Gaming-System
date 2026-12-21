@@ -9,6 +9,7 @@ import { useHallCards } from './useHallCards'
 import { useHallRecentClaims } from './useHallRecentClaims'
 import { useHallDigest } from './useHallDigest'
 import { useHallSynchronization } from './useHallSynchronization'
+import { useHallPreferences } from './useHallPreferences'
 
 /** Compose OrderHallView business domains synchronously during Vue setup. */
 export function useOrderHallPage() {
@@ -19,6 +20,7 @@ export function useOrderHallPage() {
   const ordersStore = useOrdersStore()
   const siteStore = useSiteStore()
   const context = { router, authStore, chatStore, notificationsStore, ordersStore, siteStore }
+  attachPageDomain(context, useHallPreferences(context))
   attachPageDomain(context, useHallCards(context))
   attachPageDomain(context, useHallRecentClaims(context))
   attachPageDomain(context, useHallDigest(context))

@@ -49,7 +49,7 @@ export default { name:'PublishedOrderCard', components:{}, props:{ order:{type:O
             <div class="mt-3 flex flex-wrap justify-end gap-2">
               <button v-if="canManageFunds && order.status === 'DELIVERED'" type="button" class="btn-primary" :disabled="confirmingOrderId === order.id" @click.stop="quickConfirm(order)">确认完成</button>
               <button v-if="order.status === 'COMPLETED'" type="button" class="btn-secondary" @click.stop="goToOrder(order.id)">去评价</button>
-              <button type="button" class="btn-secondary" @click.stop="buyAgain(order)">再来一单</button>
+              <button v-if="order.status === 'COMPLETED'" type="button" class="btn-secondary" @click.stop="buyAgain(order)">再来一单</button>
               <button
                 v-if="canPublish"
                 type="button"

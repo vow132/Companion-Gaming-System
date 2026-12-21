@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAdminUsersStore } from '@/stores/adminUsers'
 import { useSiteStore } from '@/stores/site'
+import { createFundRequestKey } from '@/utils/fundRequestKey'
 import { getTransactionTypeLabel } from '@/stores/wallet'
 import { formatDateTime, formatPrice } from '@/utils/display'
 import { getClaimStatusMeta } from '@/utils/order'
@@ -348,7 +349,7 @@ async function toggleAccept(user) {
 const balanceModal = ref(null)
 
 function openBalance(user) {
-  balanceModal.value = { user, amount: '', reason: '', error: '', submitting: false }
+  balanceModal.value = { user, amount: '', reason: '', error: '', submitting: false, requestKey: createFundRequestKey() }
 }
 
 async function saveBalance() {
@@ -365,12 +366,12 @@ async function saveBalance() {
     return
   }
   state.submitting = true
-  const result = await store.confirmAdjustment(state.user.id, amount, state.reason.trim(), 'balance')
+  const result = await store.confirmAdjustment(state.user.id, amount, state.reason.trim(), 'balance', state.requestKey)
   state.submitting = false
   if (result.cancelled) return
   if (result.success) {
     balanceModal.value = null
-    flash('success', `余额已调整（${amount > 0 ? '+' : ''}${formatPrice(amount)}）`)
+    flash('success', result.data?.approval_id ? result.data.message : `余额已调整（${amount > 0 ? '+' : ''}${formatPrice(amount)}）`)
     await load(store.pagination.page)
   } else {
     state.error = result.error
@@ -382,7 +383,7 @@ async function saveBalance() {
 const depositModal = ref(null)
 
 function openDeposit(user) {
-  depositModal.value = { user, delta: '', remark: '', error: '', submitting: false }
+  depositModal.value = { user, delta: '', remark: '', error: '', submitting: false, requestKey: createFundRequestKey() }
 }
 
 async function saveDeposit() {
@@ -399,12 +400,12 @@ async function saveDeposit() {
     return
   }
   state.submitting = true
-  const result = await store.confirmAdjustment(state.user.id, delta, state.remark.trim(), 'deposit')
+  const result = await store.confirmAdjustment(state.user.id, delta, state.remark.trim(), 'deposit', state.requestKey)
   state.submitting = false
   if (result.cancelled) return
   if (result.success) {
     depositModal.value = null
-    flash('success', `保证金已调整（${delta > 0 ? '+' : ''}${formatPrice(delta)}）`)
+    flash('success', result.data?.approval_id ? result.data.message : `保证金已调整（${delta > 0 ? '+' : ''}${formatPrice(delta)}）`)
     await load(store.pagination.page)
   } else {
     state.error = result.error
@@ -878,7 +879,7 @@ onMounted(async () => {
             </div>
             <div>
               <label v-if="editModal.role === 'ADMIN' && isSuperAdmin" class="label" for="edit-admin-role">管理权限</label>
-              <select v-if="editModal.role === 'ADMIN' && isSuperAdmin" id="edit-admin-role" v-model="editModal.admin_role" class="input"><option value="SUPER_ADMIN">超级管理员</option><option value="FINANCE">财务</option><option value="OPERATOR">运营客服</option></select>
+              <select v-if="editModal.role === 'ADMIN' && isSuperAdmin" id="edit-admin-role" v-model="editModal.admin_role" class="input"><option value="SUPER_ADMIN">超级管理员</option><option value="FINANCE">财务</option><option value="OPERATOR">运营管理员</option><option value="SUPPORT">客服专员</option></select>
               <label class="label" for="edit-bio">简介</label>
               <textarea id="edit-bio" v-model="editModal.bio" rows="3" class="input resize-none" maxlength="500" :disabled="editModal.submitting"></textarea>
             </div>

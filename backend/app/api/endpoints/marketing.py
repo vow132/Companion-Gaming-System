@@ -136,7 +136,7 @@ async def claim_coupon(template_id: int, current_user: CurrentUser, db: Database
 async def checkout_coupons(
     current_user: CurrentUser,
     db: DatabaseSession,
-    scope: Literal["PRODUCT", "CUSTOM"],
+    scope: Literal["PRODUCT", "CUSTOM", "SERVICE"],
     total: Decimal = Query(ge=0, le=10_000_000, description="托管总额（不含优惠）"),
 ) -> list[CheckoutCoupon]:
     items = await marketing_service.list_for_checkout(db, current_user, scope=scope, total=total)

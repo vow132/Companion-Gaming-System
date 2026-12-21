@@ -31,7 +31,6 @@ from app.models.product import (
 )
 from app.models.review import Review
 from app.models.user import User, UserRole
-from app.models.work_availability import WorkAvailabilityPreference
 from app.schemas.order import OrderCreate
 from app.schemas.product import (
     BoosterCard,
@@ -60,7 +59,6 @@ from app.services.order_service import get_order_service
 from app.services.profile_visibility import profile_access_condition, public_profile_condition, public_profile_ids
 from app.services.wallet_service import get_wallet_service
 from app.services.work_availability_service import (
-    effective_state,
     effective_status_expression,
     ensure_accepting_now,
     regular_hours_condition,
@@ -585,9 +583,9 @@ class ProductService:
         ids = [user.id for user in users]
         stats = await self._booster_stats(ids)
         services = await self._booster_services(ids)
-        enabled_ids = set((await self._db.scalars(select(WorkAvailabilityPreference.user_id).where(
-            WorkAvailabilityPreference.user_id.in_(ids), WorkAvailabilityPreference.auto_enabled.is_(True)))).all()) if ids else set()
         moment = now or _booster_local_now()
+        statuses = dict((await self._db.execute(select(User.id, effective_status_expression(moment)).where(
+            User.id.in_(ids)))).all()) if ids else {}
         cards = []
         for user in users:
             items = services.get(user.id, [])
@@ -599,7 +597,7 @@ class ProductService:
                     gender=user.gender,
                     bio=user.bio,
                     booster_level=user.booster_level or BoosterLevel.NORMAL.value,
-                    work_status=effective_state(user, user.id in enabled_ids, moment)["effective_status"],
+                    work_status=statuses[user.id],
                     voice_url=user.voice_url,
                     voice_duration_seconds=user.voice_duration_seconds,
                     heroes=user.heroes or [],

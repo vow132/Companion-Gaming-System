@@ -1,5 +1,8 @@
 <script setup>
 import { rawKeyFor } from '@/utils/signedImage'
+import { useOrderQuoteSummary } from '@/composables/orderCreate/useOrderQuoteSummary'
+import { useMobileActionInset } from '@/composables/shared/useMobileActionInset'
+import { navigateSafelyBack } from '@/utils/safeBackNavigation'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
@@ -46,6 +49,7 @@ const templateMessage = ref('')
 const errorMessage = ref('')
 const submitting = ref(false)
 const createActionsBar = ref(null)
+const actionsBarHeight = useMobileActionInset(createActionsBar)
 
 function templateFields() {
   const fields = cleanTemplatePayload(formData.value)
@@ -279,64 +283,13 @@ async function loadBalance() {
     // 读不到余额不拦发布：后端发单时仍会校验余额
   }
 }
-const unitPrice = computed(() => {
-  const price = Number(formData.value.price)
-  return Number.isFinite(price) && price > 0 ? price : 0
+const { unitPrice, effectiveClaims, escrowTotal, coupon, couponReady, couponRevision,
+  couponDiscount, payableTotal, balanceShortfall, effectiveFeeRate, talentNet, advancedSummary } = useOrderQuoteSummary({
+  formData, claimMode, isAdminPublisher, walletBalance, individualServiceFeeEnabled, globalServiceFeeRate,
 })
-const effectiveClaims = computed(() => (
-  claimMode.value === 'designated' ? 1 : Math.max(1, Math.trunc(Number(formData.value.max_claims) || 1))
-))
-const escrowTotal = computed(() => Math.round(unitPrice.value * effectiveClaims.value * 100) / 100)
-// 优惠券（自定义发单范围）：平台补贴优惠部分，老板只冻结差价；管理员发单不能用券
-const coupon = ref(null)
-const couponReady = ref(false)
-const couponRevision = ref(0)
-const couponDiscount = computed(() => (
-  isAdminPublisher.value ? 0 : Math.min(Number(coupon.value?.discount || 0), escrowTotal.value)
-))
-const payableTotal = computed(() => Math.max(0, Math.round((escrowTotal.value - couponDiscount.value) * 100) / 100))
-const balanceShortfall = computed(() => {
-  if (isAdminPublisher.value || walletBalance.value == null) return 0
-  return Math.max(0, Math.round((payableTotal.value - walletBalance.value) * 100) / 100)
-})
-// 本单实际服务费率（%）：逐单开关开启时看本单设置，否则按全局费率
-const effectiveFeeRate = computed(() => {
-  if (!individualServiceFeeEnabled.value) return globalServiceFeeRate.value
-  if (!formData.value.service_fee_enabled) return 0
-  const typed = Number(formData.value.service_fee_rate)
-  return formData.value.service_fee_rate === '' || formData.value.service_fee_rate == null || !Number.isFinite(typed)
-    ? globalServiceFeeRate.value
-    : typed
-})
-const talentNet = computed(() => (
-  unitPrice.value > 0 && effectiveFeeRate.value > 0
-    ? serviceFeeBreakdown(unitPrice.value, effectiveFeeRate.value).net
-    : null
-))
 
 // 「更多设置」默认收起，折叠时用一行摘要说明当前取值
 const advancedOpen = ref(false)
-const advancedSummary = computed(() => {
-  const parts = []
-  const days = Number(formData.value.payout_delay_days)
-  const hours = Number(formData.value.payout_delay_hours)
-  const delayUnset = (formData.value.payout_delay_days === '' || formData.value.payout_delay_days == null)
-    && (formData.value.payout_delay_hours === '' || formData.value.payout_delay_hours == null)
-  if (delayUnset) {
-    parts.push(`${DEFAULT_PAYOUT_DELAY_DAYS} 天到账`)
-  } else {
-    const text = `${days > 0 ? `${days}天` : ''}${hours > 0 ? `${hours}小时` : ''}`
-    // 后端不接受 0 天 0 小时：摘要直接提示，不要写成「完结即到账」误导发单人
-    parts.push(text ? `${text}到账` : '到账时效不能为 0')
-  }
-  parts.push(formData.value.require_delivery_image ? '结单需截图' : '结单不强制截图')
-  const compensation = Number(formData.value.compensation_amount)
-  parts.push(formData.value.compensation_enabled && compensation > 0 ? `炸单赔偿 ¥${compensation}` : '无炸单赔偿')
-  if (effectiveFeeRate.value > 0) parts.push(`服务费 ${formatFeeRate(effectiveFeeRate.value)}`)
-  if (formData.value.notes.trim()) parts.push('有备注')
-  return parts.join(' · ')
-})
-
 // 发布按钮置灰时告诉用户还差什么（比报错更早、更具体）
 const missingItems = computed(() => {
   const items = []
@@ -818,8 +771,7 @@ onMounted(async () => {
 
 // 取消：有站内历史就返回上一页，否则回订单列表（直接打开链接时 back 会离开站点）
 function goBack() {
-  if (window.history.state?.back) router.back()
-  else router.push({ name: 'orders' })
+  navigateSafelyBack(router, route, window.history.state, { name: 'orders', query: { tab: 'published' } })
 }
 
 // 去充值后切回本页时刷新余额（focus 监听在 onMounted 里注册）
@@ -827,7 +779,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
 </script>
 
 <template>
-  <div class="create-page" :class="{ bx: !inBossShell, 'create-page--boss': inBossShell }">
+  <div class="create-page" :style="{ '--create-actions-height': `${actionsBarHeight}px` }" :class="{ bx: !inBossShell, 'create-page--boss': inBossShell }">
     <div :class="inBossShell ? 'bx-container pb-6 pt-4 md:pb-16 md:pt-10' : 'page-shell page-shell--create'">
       <template v-if="hasPublishPermission">
         <header class="max-w-3xl">
@@ -1247,226 +1199,4 @@ onBeforeUnmount(() => window.removeEventListener('focus', loadBalance))
   </div>
 </template>
 
-<style scoped>
-/* 打手 / 管理员在工作台外壳里打开时根节点自带 .bx：只借用设计变量，不要整页底色和最小高度 */
-.create-page.bx { min-height: 0; background: transparent; }
-
-.create-grid { display: grid; gap: 12px; }
-@media (min-width: 1024px) {
-  .create-grid { grid-template-columns: minmax(0, 1fr) 360px; gap: 20px; align-items: start; }
-}
-
-.panel {
-  padding: 20px;
-  border-radius: 22px;
-  background: var(--bx-surface);
-  border: 1px solid var(--bx-line);
-}
-.panel--compact { padding: 14px 20px; }
-.req { color: var(--bx-accent); }
-.line-top { border-color: var(--bx-line); }
-.accent-text { color: var(--bx-accent); }
-.warn-text { color: var(--bx-busy); }
-.danger-text { color: var(--bx-danger); }
-
-.notice {
-  padding: 12px 16px;
-  border-radius: 16px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--bx-ink-2);
-  background: var(--bx-surface-2);
-  border: 1px solid var(--bx-line);
-}
-
-.game-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  min-height: 44px;
-  padding: 0 14px 0 6px;
-  border-radius: 14px;
-  border: 1px solid var(--bx-line-strong);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--bx-ink);
-  transition: border-color 0.2s, background 0.2s;
-}
-.game-chip:hover { border-color: var(--bx-ink-3); }
-.game-chip--active { border-color: var(--bx-accent); background: var(--bx-accent-soft); }
-.game-chip--plain { padding: 0 14px; }
-.game-chip--more { padding: 0 14px; gap: 6px; color: var(--bx-ink-2); border-style: dashed; }
-.game-chip__icon { width: 32px; height: 32px; flex-shrink: 0; border-radius: 9px; object-fit: cover; }
-
-.thumb {
-  position: relative;
-  width: 76px;
-  height: 76px;
-  overflow: hidden;
-  border-radius: 14px;
-  border: 1px solid var(--bx-line);
-  background: var(--bx-surface-2);
-}
-.thumb--add {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  cursor: pointer;
-  color: var(--bx-ink-2);
-  border: 1px dashed var(--bx-line-strong);
-}
-.thumb--add:hover { color: var(--bx-ink); border-color: var(--bx-ink-3); }
-.thumb__remove {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  display: inline-flex;
-  width: 22px;
-  height: 22px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  color: #fff;
-  background: rgba(10, 10, 12, 0.6);
-}
-
-.price-input { position: relative; }
-.price-input__unit {
-  position: absolute;
-  left: 16px;
-  top: 50%;
-  transform: translateY(-50%);
-  font-weight: 600;
-  color: var(--bx-ink-2);
-  pointer-events: none;
-}
-.price-input .bx-input { padding-left: 34px; font-size: 18px; font-weight: 600; }
-
-.stepper {
-  display: flex;
-  align-items: center;
-  height: 48px;
-  border-radius: 14px;
-  border: 1px solid var(--bx-line-strong);
-  background: var(--bx-surface-2);
-}
-.stepper button { width: 48px; height: 46px; flex-shrink: 0; font-size: 20px; color: var(--bx-ink-2); }
-.stepper button:disabled { opacity: 0.3; }
-.stepper__input {
-  min-width: 0;
-  flex: 1;
-  height: 46px;
-  text-align: center;
-  font-size: 16px;
-  font-weight: 600;
-  background: transparent;
-  color: var(--bx-ink);
-  -moz-appearance: textfield;
-}
-.stepper__input::-webkit-outer-spin-button,
-.stepper__input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.stepper--disabled { opacity: 0.6; }
-
-.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.seg__item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--bx-line-strong);
-  text-align: left;
-  font-size: 14px;
-  transition: border-color 0.2s, background 0.2s;
-}
-.seg__item--active { border-color: var(--bx-accent); background: var(--bx-accent-soft); }
-
-.chev { color: var(--bx-ink-3); transition: transform 0.2s var(--bx-ease); }
-.chev--open { transform: rotate(90deg); }
-
-.toggle-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.switch {
-  position: relative;
-  width: 46px;
-  height: 28px;
-  flex-shrink: 0;
-  border-radius: 999px;
-  background: var(--bx-line-strong);
-  transition: background 0.2s;
-}
-.switch span {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  transition: transform 0.2s var(--bx-ease);
-}
-.switch[aria-checked='true'] { background: var(--bx-accent); }
-.switch[aria-checked='true'] span { transform: translateX(18px); }
-
-.summary {
-  position: sticky;
-  z-index: 30;
-  /* 手机：吸底并抬到底部 Tab 上方（工作台 Tab 56px；老板端 Tab 约 64px） */
-  bottom: calc(56px + env(safe-area-inset-bottom));
-  margin: 0 -16px;
-  padding: 12px 16px;
-  background: var(--bx-glass);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border-top: 1px solid var(--bx-line);
-}
-.summary--boss { bottom: calc(64px + env(safe-area-inset-bottom)); }
-.summary-total { display: flex; align-items: center; gap: 12px; }
-.summary-coupon { margin-bottom: 8px; }
-@media (min-width: 1024px) {
-  .summary-coupon { margin: 12px 0 0; }
-}
-.summary-detail { display: none; }
-@media (min-width: 768px) {
-  .summary { bottom: 16px; margin: 0; padding: 20px; border-radius: 22px; border: 1px solid var(--bx-line); }
-  .summary--boss { bottom: 16px; }
-}
-@media (min-width: 1024px) {
-  .summary { top: 88px; bottom: auto; background: var(--bx-surface); backdrop-filter: none; -webkit-backdrop-filter: none; }
-  .summary-detail { display: block; }
-  .summary-total { flex-wrap: wrap; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--bx-line); }
-  .summary-total > div:last-child { width: 100%; }
-  .summary-total > div:last-child .bx-btn { flex: 1; }
-}
-
-.warn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 14px;
-  font-size: 13px;
-  color: var(--bx-accent);
-  background: var(--bx-accent-soft);
-}
-.alert {
-  padding: 10px 12px;
-  border-radius: 14px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--bx-danger);
-  background: var(--bx-accent-soft);
-}
-.ok {
-  padding: 10px 12px;
-  border-radius: 14px;
-  font-size: 13px;
-  color: var(--bx-ok);
-  background: var(--bx-ok-soft);
-}
-</style>
+<style scoped src="@/assets/orderCreate.css"></style>

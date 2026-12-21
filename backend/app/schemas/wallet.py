@@ -65,6 +65,7 @@ class WalletTransactionListResponse(BaseModel):
     page: int = Field(description="当前页码")
     page_size: int = Field(description="每页数量")
     pages: int = Field(description="总页数")
+    next_cursor: str | None = None
 
 
 # =============================================================================

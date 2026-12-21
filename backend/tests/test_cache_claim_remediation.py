@@ -30,6 +30,11 @@ class MemoryRedis:
         self.values = {}
         self.failed = False
         self.deletes = []
+        self.admissions = {}
+
+    async def zrem(self, key, token):
+        self.admissions.setdefault(key, set()).discard(token)
+        return 1
 
     async def get(self, key):
         if self.failed:
@@ -53,6 +58,13 @@ class MemoryRedis:
     async def eval(self, script, count, key, *args):
         if self.failed:
             raise ConnectionError("redis down")
+        if script == claim_cache_service._ADMISSION:
+            token, limit, _ttl = args
+            leases = self.admissions.setdefault(key, set())
+            if len(leases) >= limit:
+                return 0
+            leases.add(token)
+            return 1
         if script == claim_cache_service._NEW_GENERATION:
             token, _ttl = args
             self.values[key] = token

@@ -39,7 +39,7 @@ _AUTH_GUARD_LIMIT = 20_000
 _SUBSCRIPTION_WAIT_SECONDS = 5.0
 _SUBSCRIPTION_HEARTBEAT_SECONDS = 5.0
 _SUBSCRIPTION_PONG_TIMEOUT_SECONDS = 5.0
-_AUTH_VALIDATION_INTERVAL_SECONDS = 30.0
+_AUTH_VALIDATION_INTERVAL_SECONDS = float(settings.WS_AUTH_VALIDATION_INTERVAL_SECONDS)
 _AUTH_VALIDATION_BATCH_SIZE = 500
 _AUTH_VALIDATION_TIMEOUT_SECONDS = 5.0
 _BUS_RECOVERY_GRACE_SECONDS = 8.0
@@ -207,9 +207,13 @@ class ConnectionManager:
     async def _auth_validation_loop(self) -> None:
         """A lost publish cannot leave a healthy peer authorized indefinitely."""
         while True:
-            await asyncio.sleep(_AUTH_VALIDATION_INTERVAL_SECONDS)
+            # Retain the old safety cadence without a working revocation bus.
+            interval = _AUTH_VALIDATION_INTERVAL_SECONDS
+            if redis_client.get_redis() is None or not self._subscription_ready.is_set():
+                interval = min(interval, 30.0)
+            await asyncio.sleep(interval)
             try:
-                await self._validate_socket_auth()
+                await self._validate_socket_auth(periodic=True)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -221,12 +225,15 @@ class ConnectionManager:
         users = list(self.connections)
         await asyncio.gather(*(self._local_close_user(uid, 1013, "session validation unavailable") for uid in users))
 
-    async def _invalid_socket_auth(self, snapshot) -> list[tuple[WebSocket, SocketAuthSnapshot]]:
+    async def _invalid_socket_auth(self, snapshot, *, periodic: bool = False) -> list[tuple[WebSocket, SocketAuthSnapshot]]:
         # One bounded query per distinct-SID batch for the worker, never one
         # periodic User + UserSession pair for each socket or heartbeat.
         sids = list({auth.sid for _, auth in snapshot})
         rows = {}
-        async with db_session_module.async_session_factory() as db:
+        factory = db_session_module.async_session_factory
+        if periodic and self._subscription_ready.is_set() and redis_client.get_redis() is not None:
+            factory = db_session_module.read_session_factory or factory
+        async with factory() as db:
             for offset in range(0, len(sids), _AUTH_VALIDATION_BATCH_SIZE):
                 result = await db.execute(select(
                     UserSession.sid, UserSession.user_id, UserSession.expires_at, UserSession.revoked_at,
@@ -248,6 +255,7 @@ class ConnectionManager:
     async def _validate_socket_auth(
         self, *, user_id: int | None = None, sid: str | None = None,
         code: int = 4001, reason: str = "session invalidated", fence: bool = False,
+        periodic: bool = False,
     ) -> int:
         async with self._lock:
             # Also fence a database check in flight when no socket exists yet.
@@ -259,7 +267,8 @@ class ConnectionManager:
             return 0
         # Only SQL/read validation has this deadline. A slow revoked client's
         # close must never turn a successful check into a worker-wide outage.
-        invalid = await asyncio.wait_for(self._invalid_socket_auth(snapshot), _AUTH_VALIDATION_TIMEOUT_SECONDS)
+        check = self._invalid_socket_auth(snapshot, periodic=True) if periodic else self._invalid_socket_auth(snapshot)
+        invalid = await asyncio.wait_for(check, _AUTH_VALIDATION_TIMEOUT_SECONDS)
         detached = []
         gone_users = []
         async with self._lock:

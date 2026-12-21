@@ -4,6 +4,8 @@ Exports all SQLAlchemy ORM models for the application.
 """
 
 from app.models.admin_audit import AdminAuditLog as AdminAuditLog
+from app.models.archive import ArchiveBatch as ArchiveBatch
+from app.models.admin_governance import AdminExportJob as AdminExportJob, AdminGovernanceSetting as AdminGovernanceSetting, FundApproval as FundApproval, SupportReplyTemplate as SupportReplyTemplate
 from app.models.chat_risk import ChatRiskSettings, ChatRiskEvent, ChatRiskDecision
 from app.models.order_tip import OrderTip
 from app.models.work_availability import WorkAvailabilityPreference

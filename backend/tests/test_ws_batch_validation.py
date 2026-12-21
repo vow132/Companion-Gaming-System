@@ -59,6 +59,27 @@ async def test_empty_worker_does_not_open_database(monkeypatch):
     await ConnectionManager()._validate_socket_auth()
 
 
+async def test_periodic_validation_uses_replica_but_revocation_reads_primary(monkeypatch):
+    calls = []
+    fake_database(monkeypatch, [row("sid")], calls)
+    primary = module.db_session_module.async_session_factory
+    readers = []
+
+    def replica():
+        readers.append(True)
+        return primary()
+
+    monkeypatch.setattr(module.db_session_module, "read_session_factory", replica)
+    monkeypatch.setattr(redis_client, "get_redis", lambda: object())
+    manager = ConnectionManager()
+    manager._subscription_ready.set()
+    snapshot = [(AsyncMock(spec=WebSocket), module.SocketAuthSnapshot(7, "sid", 1, "USER"))]
+    assert not await manager._invalid_socket_auth(snapshot, periodic=True)
+    assert len(readers) == 1
+    assert not await manager._invalid_socket_auth(snapshot)
+    assert len(readers) == 1
+
+
 async def test_sql_count_tracks_distinct_sid_batches_not_socket_count(monkeypatch):
     monkeypatch.setattr(redis_client, "get_redis", lambda: None)
     monkeypatch.setattr(settings, "WS_MAX_CONNECTIONS_PER_USER", 100)

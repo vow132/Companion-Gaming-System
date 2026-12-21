@@ -1,5 +1,6 @@
 <script setup>
 import { safeNote } from '@/utils/safeHtml'
+import { reorderTarget } from '@/utils/reorderTarget'
 import { AlertTriangle, Clock, Search } from 'lucide-vue-next'
 
 
@@ -30,6 +31,12 @@ const props = defineProps({
     required: true,
   },
 })
+
+function buyAgain() {
+  const target = reorderTarget(order.value, { canPublish: authStore.canPublish })
+  if (target.error) errorMessage.value = target.error
+  else router.push(target.to)
+}
 
 import { useOrderDetailPage } from '@/composables/orderDetail/useOrderDetailPage'
 
@@ -649,11 +656,13 @@ const {
       <div class="grid gap-6 xl:grid-cols-[1.02fr_0.98fr] xl:items-start">
         <section class="space-y-6">
           <article class="surface-card p-6 sm:p-8">
-            <h2 class="text-lg font-semibold text-ink-1">说明</h2>
+            <details>
+            <summary class="cursor-pointer text-lg font-semibold text-ink-1">服务与售后说明</summary>
             <p v-if="isLocked && isBoostOrder && isOwner" class="message-warning mt-4 text-xs leading-6">
               打手正在进行你的订单，请耐心等待，有疑问可随时联系打手。
             </p>
             <p class="mt-4 text-sm leading-6 text-ink-2">如有疑问可联系对方沟通，或对进行中/待确认订单申请平台介入。</p>
+            </details>
             <button
               v-if="canStartChat"
               class="btn-secondary mt-4 w-full py-2.5"
@@ -817,6 +826,7 @@ const {
             </button>
 
             <button v-if="isOwner && ['COMPLETED', 'CANCELLED'].includes(order.status)" type="button" class="od-ops__chip btn-secondary" @click="showAfterSaleStatusModal = true">查看售后记录</button>
+            <button v-if="isOwner && order.status === 'COMPLETED'" type="button" class="od-ops__chip btn-secondary" @click="buyAgain">再来一单</button>
             <!-- 售后（原「我的派单」列表卡片迁入，老板 2026-10-18 要求放到「重建订单」
                  上方）：老板对已完成或已取消单可发起；进行中售后改开状态弹窗（可查看案情
                  并撤回），此时保持可点、只降不透明度——禁用就没法撤诉了；

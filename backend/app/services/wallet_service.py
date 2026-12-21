@@ -478,6 +478,9 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="调整金额不能为0",
             )
+        from app.services.fund_approval_service import enforce_fund_review
+
+        await enforce_fund_review(self._db, "BALANCE", wallet.user_id, amount)
         wallet = await self._lock_wallet(wallet.id)
         if amount < _ZERO:
             new_balance = _to_decimal(wallet.available_balance) + amount
@@ -517,6 +520,10 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="调整金额不能为0",
             )
+        if tx_type in (WalletTransactionType.ADMIN_DEPOSIT_IN, WalletTransactionType.ADMIN_DEPOSIT_OUT):
+            from app.services.fund_approval_service import enforce_fund_review
+
+            await enforce_fund_review(self._db, "DEPOSIT", wallet.user_id, delta)
         wallet = await self._lock_wallet(wallet.id)
         if delta < _ZERO and _to_decimal(wallet.deposit_balance) + delta < _ZERO:
             raise HTTPException(
@@ -1632,6 +1639,10 @@ class WalletService:
                 detail="只有已审核通过的提现才能标记打款",
             )
 
+        from app.services.fund_approval_service import enforce_fund_review
+
+        await enforce_fund_review(self._db, "WITHDRAWAL", withdrawal.id, _to_decimal(withdrawal.amount))
+
         withdrawal.status = WithdrawalStatus.PAID
         withdrawal.payment_reference = payment_reference
         withdrawal.paid_by = admin.id
@@ -1744,36 +1755,9 @@ class WalletService:
     ) -> tuple[list[WalletTransaction], int]:
         """Paginated ledger entries for a user's wallet, newest first."""
         wallet = await self.get_or_create_wallet(user_id)
-        category_types = {
-            "spend": (
-                WalletTransactionType.ESCROW_HOLD,
-                WalletTransactionType.ORDER_PAYMENT,
-                WalletTransactionType.SERVICE_FEE_SETTLE,
-                WalletTransactionType.TIP_PAYMENT,
-                WalletTransactionType.COUPON_SUBSIDY,
-                WalletTransactionType.COUPON_SUBSIDY_REVERSAL,
-            ),
-            "recharge": (
-                WalletTransactionType.RECHARGE,
-                WalletTransactionType.RECHARGE_REVERSAL,
-            ),
-            "refund": (
-                WalletTransactionType.ESCROW_RELEASE,
-                WalletTransactionType.AFTERSALE_REFUND,
-                WalletTransactionType.CANCEL_COMPENSATION_IN,
-                WalletTransactionType.ADMIN_ADJUST,
-            ),
-            "income": (
-                WalletTransactionType.ORDER_INCOME,
-                WalletTransactionType.TIP_INCOME,
-            ),
-            "withdraw": (
-                WalletTransactionType.WITHDRAWAL_FREEZE,
-                WalletTransactionType.WITHDRAWAL_REFUND,
-                WalletTransactionType.WITHDRAWAL_PAID,
-            ),
-        }
-        allowed_types = category_types.get(category) if category and category != "all" else None
+        from app.services.wallet_history_service import TRANSACTION_CATEGORIES
+
+        allowed_types = TRANSACTION_CATEGORIES.get(category) if category and category != "all" else None
 
         count_query = select(func.count(WalletTransaction.id)).where(
             WalletTransaction.wallet_id == wallet.id

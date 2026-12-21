@@ -13,6 +13,28 @@ beforeEach(() => {
 })
 
 describe('钱包余额快照', () => {
+  it('流水游标按会话清理，迟到请求不能清除新请求的loading', async () => {
+    const store = useWalletStore()
+    api.get.mockResolvedValueOnce({ data: { items: [{ id: 1 }], page: 1, page_size: 10, total: 20, pages: 2, next_cursor: 'account-a-cursor' } })
+    await store.fetchTransactions({ page: 1 })
+    let rejectOld
+    api.get.mockImplementationOnce(() => new Promise((resolve, reject) => { rejectOld = reject }))
+    const old = store.fetchTransactions({ page: 2 })
+    expect(api.get.mock.calls.at(-1)[1].params.cursor).toBe('account-a-cursor')
+    clearPrivateSession()
+    let resolveNew
+    api.get.mockImplementationOnce(() => new Promise(resolve => { resolveNew = resolve }))
+    const current = store.fetchTransactions({ page: 2 })
+    expect(api.get.mock.calls.at(-1)[1].params.cursor).toBeUndefined()
+    rejectOld(new Error('旧账号请求失败'))
+    expect(await old).toMatchObject({ stale: true })
+    expect(store.transactionsLoading).toBe(true)
+    expect(store.error).toBeNull()
+    resolveNew({ data: { items: [{ id: 2 }], page: 2, page_size: 10, total: 20, pages: 2 } })
+    await current
+    expect(store.transactions).toEqual([{ id: 2 }])
+    expect(store.transactionsLoading).toBe(false)
+  })
   it('首次失败与真实零余额可区分，刷新失败保留上次成功时间和金额', async () => {
     const store = useWalletStore()
     api.get.mockRejectedValueOnce(new Error('余额离线'))

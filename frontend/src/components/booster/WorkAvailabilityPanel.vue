@@ -16,6 +16,7 @@ const reasons = {
   OPERATOR_RESTRICTED: '运营已限制接单，请联系平台。', MANUAL_RESTING: '手动休息优先于自动模式。',
   NO_SCHEDULE: '尚未配置常驻时段，自动模式当前为休息。', OUTSIDE_SCHEDULE: '当前不在常驻时段。',
   IN_SCHEDULE: '当前在常驻时段，自动接单已生效。', MANUAL: '自动模式已关闭，沿用手动状态。',
+  QUOTA_FULL: '进行中订单已达配额上限，当前自动显示为忙碌。',
 }
 const labels = { AVAILABLE: '可接单', BUSY: '忙碌', RESTING: '休息' }
 let timer
@@ -90,6 +91,13 @@ onBeforeUnmount(() => { alive = false; clearInterval(timer) })
                @change="save({ auto_enabled: $event.target.checked })" />按常驻时段自动切换接单
       </label>
       <p :class="variant === 'bx' ? 'text-sm bx-muted' : 'text-sm text-ink-2'">{{ reasons[state.reason] }} 时段切换只影响新接单，在途订单继续履约。</p>
+      <label :class="variant === 'bx' ? 'flex min-h-[44px] items-center gap-3 text-sm' : 'flex min-h-[44px] items-center gap-3 text-sm text-ink-1'">
+        <input type="checkbox" :checked="state.auto_busy_at_quota" :disabled="busy"
+               @change="save({ auto_busy_at_quota: $event.target.checked })" />进行中订单达配额上限时自动显示忙碌
+      </label>
+      <p v-if="state.auto_busy_at_quota" :class="variant === 'bx' ? 'text-sm bx-muted' : 'text-sm text-ink-2'" role="status">
+        当前进行中 {{ state.active_claims }} / {{ state.quota_limit }}，剩余可接 {{ state.remaining_slots }} 单
+      </p>
       <details :class="variant === 'bx' ? 'rounded-xl border bx-hairline p-3.5' : 'rounded-tile border border-line-1 p-3'">
         <summary :class="variant === 'bx' ? 'cursor-pointer font-medium' : 'cursor-pointer font-medium text-ink-1'">常驻时段（UTC+8）</summary>
         <p :class="variant === 'bx' ? 'mt-3 text-xs bx-faint' : 'mt-3 text-xs text-ink-3'">开始时间包含，结束时间不包含；结束早于开始表示跨午夜。最多14段，不能重叠。</p>
