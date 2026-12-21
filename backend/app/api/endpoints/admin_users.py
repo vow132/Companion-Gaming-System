@@ -3,7 +3,8 @@
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -147,7 +148,8 @@ async def list_admin_users(
         .where(*filters).order_by(User.created_at.desc(), User.id.desc())
         .offset((page - 1) * page_size).limit(page_size)
     )
-    items = [_user_response(user, wallet) for user, wallet in result.all()]
+    items = [_user_response(user, wallet if current_admin.admin_role != "SUPPORT" else None)
+             for user, wallet in result.all()]
     pages = (total + page_size - 1) // page_size if total else 0
     return AdminUserListResponse(items=items, total=total, page=page, page_size=page_size, pages=pages)
 
@@ -251,6 +253,8 @@ async def get_admin_user(
 ) -> AdminUserDetailResponse:
     user = await _load_user(user_id, db)
     wallet = (await db.execute(select(Wallet).where(Wallet.user_id == user_id))).scalar_one_or_none()
+    if current_admin.admin_role == "SUPPORT":
+        wallet = None
     return AdminUserDetailResponse(**_user_response(user, wallet).model_dump(), phone=user.phone, bio=user.bio)
 
 
@@ -450,7 +454,14 @@ async def adjust_admin_user_balance(
     payload: AdminAdjustBalanceRequest,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
+    request_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=64),
 ) -> AdminUserBalanceResponse:
+    from app.services.fund_approval_service import queue_large_change
+
+    pending = await queue_large_change(db, current_admin, "BALANCE", user_id, payload.amount,
+                                       {"reason": payload.reason}, request_key)
+    if pending:
+        return JSONResponse(pending, status_code=202)
     wallet, transaction = await get_wallet_service(db).adjust_user_balance(
         user_id, amount=payload.amount, operator_id=current_admin.id, reason=payload.reason,
     )
@@ -496,6 +507,7 @@ async def adjust_admin_user_deposit(
     payload: AdminAdjustDepositRequest,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
+    request_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=64),
 ) -> AdminUserBalanceResponse:
     """管理员调整用户保证金（独立余额池，不动可用余额）。
 
@@ -505,6 +517,12 @@ async def adjust_admin_user_deposit(
     user = await _load_user(user_id, db)
     if payload.delta > 0 and user.role != UserRole.BOOSTER:
         raise HTTPException(403, "仅打手账号可以存入保证金；历史错误余额可扣出纠正")
+    from app.services.fund_approval_service import queue_large_change
+
+    pending = await queue_large_change(db, current_admin, "DEPOSIT", user_id, payload.delta,
+                                       {"reason": payload.remark}, request_key)
+    if pending:
+        return JSONResponse(pending, status_code=202)
     wallet_service = get_wallet_service(db)
     wallet = await wallet_service.get_or_create_wallet(user_id)
     transaction = await wallet_service.adjust_deposit(

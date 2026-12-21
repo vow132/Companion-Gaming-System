@@ -12,4 +12,5 @@ class WorkAvailabilityPreference(Base):
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     auto_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    auto_busy_at_quota: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(nullable=False, server_default=func.now(), onupdate=func.now())

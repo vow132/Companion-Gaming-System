@@ -216,7 +216,7 @@ async def test_preflight_rejects_full_order_without_touching_db(
     hint_enabled = redis_client.redis_enabled()
     assert await claim_cache_service.is_full(order_id) is hint_enabled
     resp = await _accept(client, order_id, loser)
-    assert resp.status_code == (409 if hint_enabled else 400)
+    assert resp.status_code == 409
     assert resp.json()["detail"] == "订单接单人数已满"
 
     await db_session.commit()
@@ -293,7 +293,7 @@ async def test_preflight_does_not_leak_stale_snapshot_into_locked_recheck(
     await db_session.commit()
 
     resp = await _accept(client, order_id, booster)
-    assert resp.status_code == 400
+    assert resp.status_code == 409
     assert resp.json()["detail"] == "订单接单人数已满"
 
 
@@ -320,7 +320,7 @@ async def test_concurrent_accept_still_exactly_one_with_preflight(
     codes = [r.status_code for r in responses]
 
     assert codes.count(200) == 1, f"应恰好一人成功，实际 {codes}"
-    assert codes.count(400) == len(boosters) - 1, f"其余应全部 400，实际 {codes}"
+    assert codes.count(409) == len(boosters) - 1, f"其余应全部 409，实际 {codes}"
 
     claim_count = (
         await db_session.execute(
@@ -436,7 +436,7 @@ async def test_multi_slot_accept_still_works_until_full(
     hint_enabled = redis_client.redis_enabled()
     assert await claim_cache_service.is_full(order_id) is hint_enabled
     resp = await _accept(client, order_id, boosters[3])
-    assert resp.status_code == (409 if hint_enabled else 400)
+    assert resp.status_code == 409
     assert resp.json()["detail"] == "订单接单人数已满"
 
     detail = await client.get(f"/orders/{order_id}", headers=auth_header(admin_user))

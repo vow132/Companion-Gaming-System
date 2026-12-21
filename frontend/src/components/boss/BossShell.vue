@@ -10,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import BxIcon from '@/components/boss/BxIcon.vue'
 import { safeHtml } from '@/utils/safeHtml'
+import { navigateSafelyBack } from '@/utils/safeBackNavigation'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
@@ -61,8 +62,7 @@ function toggleTheme() {
 }
 
 function goBack() {
-  if (window.history.length > 1) router.back()
-  else router.push({ name: 'home' })
+  navigateSafelyBack(router, route, window.history.state)
 }
 
 function onScroll() {

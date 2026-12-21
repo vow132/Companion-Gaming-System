@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_valid
 
 from app.schemas.serializers import serialize_datetime_utc
 
-Scope = Literal["ALL", "PRODUCT", "CUSTOM"]
+Scope = Literal["ALL", "PRODUCT", "CUSTOM", "SERVICE"]
 AutoIssue = Literal["NONE", "NEW_USER", "INVITE_INVITER", "INVITE_INVITEE"]
 
 

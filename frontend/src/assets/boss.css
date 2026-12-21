@@ -47,6 +47,10 @@
     --bx-font-display: 'Instrument Serif', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
     --bx-font-body: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
     --bx-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --bx-radius-card: 20px;
+    --bx-radius-inset: 12px;
+    --bx-radius-control: 12px;
+    --mobile-tab-height: 64px;
 
     background: var(--bx-bg);
     color: var(--bx-ink);
@@ -130,7 +134,7 @@
   .bx-card {
     background: var(--bx-surface);
     border: 1px solid var(--bx-line);
-    border-radius: 20px;
+    border-radius: var(--bx-radius-card);
     box-shadow: var(--bx-shadow);
   }
   .bx-card-flat {
@@ -221,6 +225,33 @@
   }
   .bx-hairline { border-color: var(--bx-line); }
   .bx-divider { height: 1px; background: var(--bx-line); }
+
+  /* Legacy order, wallet and settings pages share the Boss shell's controls. */
+  .bx .page-shell { max-width: 1200px; padding-inline: 16px; }
+  .bx :is(.surface-card, .catalog-card) {
+    border-radius: var(--bx-radius-card);
+    border-color: var(--bx-line);
+    background: var(--bx-surface);
+    box-shadow: var(--bx-shadow);
+  }
+  .bx :is(.info-tile, .stat-card, .wallet-stat-card) { border-radius: var(--bx-radius-inset); }
+  .bx .wallet-hero { border-radius: var(--bx-radius-card); }
+  .bx .input {
+    min-height: 44px;
+    border: 1px solid var(--bx-line-strong);
+    border-radius: var(--bx-radius-control);
+    background: var(--bx-surface-2);
+    color: var(--bx-ink);
+  }
+  .bx .input:focus { background: var(--bx-surface); border-color: var(--bx-accent); outline-color: var(--bx-accent); }
+  .bx :is(.btn-primary, .btn-secondary, .btn-ghost) { min-height: 44px; border-radius: 999px; }
+  .bx .btn-primary { background: var(--bx-cta); color: var(--bx-cta-ink); }
+  .bx .btn-secondary { border: 1px solid var(--bx-line-strong); background: var(--bx-surface); color: var(--bx-ink); }
+  @media (min-width: 768px) { .bx .page-shell { padding-inline: 32px; } }
+  @media (max-width: 767px) {
+    .bx .od-ops { bottom: calc(var(--mobile-tab-height) + env(safe-area-inset-bottom)) !important; }
+    .bx .od-page { padding-bottom: calc(var(--mobile-tab-height) + 132px + env(safe-area-inset-bottom)); }
+  }
 
   /* ── 按钮 ─────────────────────────────────────────────── */
   .bx-btn {

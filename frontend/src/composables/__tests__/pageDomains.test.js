@@ -305,8 +305,15 @@ describe('composed page domains execute during real Vue setup', () => {
     admin.openMarkPaidModal({ id: 15, amount: '100', net_amount: '95' })
     expect(admin.modal.value.amount).toBe('95')
     admin.modal.value.payment_reference = ' reference '
+    const paymentState = admin.modal.value
+    fixture.wallet.markPaid.mockResolvedValueOnce({ success: false, error: '网络失败，请重试' })
     await admin.submitModal()
-    expect(fixture.wallet.markPaid).toHaveBeenCalledWith(15, 'reference')
+    expect(admin.selectedWithdrawalIds.value).toEqual([15])
+    const paymentRequestKey = paymentState.requestKey
+    expect(paymentRequestKey).toEqual(expect.any(String))
+    await admin.submitModal()
+    expect(fixture.wallet.markPaid).toHaveBeenNthCalledWith(1, 15, 'reference', paymentRequestKey)
+    expect(fixture.wallet.markPaid).toHaveBeenNthCalledWith(2, 15, 'reference', paymentRequestKey)
     expect(admin.selectedWithdrawalIds.value).toEqual([])
     expect(admin.selectedWithdrawalTotal.value).toBe(0)
 

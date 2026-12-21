@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
@@ -35,6 +35,7 @@ from app.core.request_timing import (
     measure_stage,
 )
 from app.models.notification import NotificationType
+from app.models.game import GameCategory
 from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
 from app.models.order_cancel_request import OrderCancelRequestStatus
 from app.models.user import User, UserRole
@@ -88,6 +89,8 @@ from app.services.site_setting_service import (
 from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/orders", tags=["订单"])
+from app.api.endpoints.order_counts import router as counts_router
+router.include_router(counts_router)
 logger = logging.getLogger(__name__)
 
 
@@ -637,6 +640,12 @@ async def create_order(
 async def list_orders(
     current_user: CurrentUser,
     db: DatabaseSession,
+    game_id: Annotated[int | None, Query(gt=0)] = None,
+    category: Annotated[GameCategory | None, Query(description="游戏分类")] = None,
+    price_min: Annotated[Decimal | None, Query(ge=0)] = None,
+    price_max: Annotated[Decimal | None, Query(ge=0)] = None,
+    claim_mode: Annotated[Literal["single", "multi"] | None, Query()] = None,
+    designated_only: Annotated[bool, Query(description="仅看指定给我的订单")] = False,
     game_name: Annotated[
         str | None,
         Query(description="按游戏名称筛选", max_length=100),
@@ -694,6 +703,8 @@ async def list_orders(
     # 老板端拆分：公开大厅只对打手和管理员开放，老板只能看「我的派单」。
     if not mine_published:
         ensure_hall_access(current_user)
+    if price_min is not None and price_max is not None and price_min > price_max:
+        raise HTTPException(422, "最低价格不能高于最高价格")
     order_service = get_order_service(db)
 
     # 大厅轮询限流：脚本以 0.8 秒一轮拉全量列表，正常前端是 10 秒对账、
@@ -732,6 +743,8 @@ async def list_orders(
         # 公开大厅只要「可抢」订单：查看者自己的历史单（含 COMPLETED）不进大厅，
         # 否则 OLDEST 排序下会被老单填满第一页（2026-11-22 线上事故）。
         public_hall=not mine_published,
+        game_id=game_id, category=category, price_min=price_min, price_max=price_max,
+        claim_mode=claim_mode, designated_only=designated_only,
     )
 
     # Calculate total pages

@@ -43,6 +43,7 @@ from app.models.order_after_sale import AfterSaleStatus, OrderAfterSale
 from app.models.user import User, UserRole
 from app.models.wallet import WalletTransaction, WalletTransactionType
 from app.services import platform_income_service
+from app.services.admin_security import ensure_after_sale_review_permission
 
 logger = logging.getLogger(__name__)
 
@@ -780,6 +781,7 @@ async def review_after_sale(
     双方余额零变动；划转成功后才落 APPROVED 并发通知，保证通知金额等于实扣额。
     动用保证金抵扣时划转会往 decision_reason 追加分项构成。
     """
+    ensure_after_sale_review_permission(admin, action)
     if after_sale.status != AfterSaleStatus.PENDING:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

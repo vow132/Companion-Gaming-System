@@ -19,6 +19,7 @@ from app.schemas.order import OrderListResponse, OrderResponse
 from app.schemas.search import SearchResponse, SearchType
 from app.services.orders.common import build_public_hall_scope
 from app.services.profile_visibility import public_profile_condition
+from app.services.search_query import fulltext_candidates
 from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/search", tags=["search"])
@@ -82,6 +83,7 @@ async def search(
 ) -> SearchResponse:
     keyword = q.strip()
     like_pattern = f"%{escape_like(keyword)}%"
+    structured = any(value is not None for value in (game_id, category, platform, price_min, price_max)) or bool(service_type)
 
     order_results: OrderListResponse | None = None
     service_results: BoosterServiceListResponse | None = None
@@ -98,6 +100,9 @@ async def search(
         order_count_stmt = select(func.count(Order.id))
 
         if keyword:
+            candidate_filter = fulltext_candidates(Order.search_text, keyword, filtered=structured)
+            if candidate_filter is not None:
+                order_filters.append(candidate_filter)
             keyword_filter = or_(
                 Order.game_name.like(like_pattern),
                 Order.description_raw.like(like_pattern),
@@ -162,6 +167,9 @@ async def search(
         service_count_stmt = select(func.count(BoosterService.id))
 
         if keyword:
+            candidate_filter = fulltext_candidates(BoosterService.search_text, keyword, filtered=structured)
+            if candidate_filter is not None:
+                service_filters.append(candidate_filter)
             keyword_filter = or_(
                 BoosterService.title.like(like_pattern),
                 BoosterService.description.like(like_pattern),

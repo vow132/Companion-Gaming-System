@@ -69,6 +69,7 @@ config.md
 !/scripts/cos-signature-preflight.py
 !/scripts/e2e_stack.py
 !/scripts/e2e_role_browser.py
+!/scripts/loadtest/
 
 .venv/
 

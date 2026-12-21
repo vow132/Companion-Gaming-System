@@ -536,6 +536,9 @@ class WithdrawalPayoutService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="该批次暂无可导出的提现",
             )
+        from app.services.fund_approval_service import authorize_batch_payment
+
+        await authorize_batch_payment(self._db, batch, items, admin_id)
 
         is_alipay = batch.category == WithdrawalPayoutCategory.ALIPAY
         workbook = xlwt.Workbook(encoding="utf-8")
@@ -675,6 +678,9 @@ class WithdrawalPayoutService:
             ) from exc
 
         # ---- 阶段二：按计划动钱（全部经由 WalletService 原语）----
+        from app.services.fund_approval_service import authorize_batch_payment
+
+        await authorize_batch_payment(self._db, batch, items, admin.id)
         # 延迟导入，避免 service -> api 的循环依赖（同 payout_scheduler）。
         from app.api.notification_utils import notify_user
 

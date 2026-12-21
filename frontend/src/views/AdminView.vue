@@ -24,6 +24,10 @@ import { getGameCategoryMeta, getGamePlatformLabel } from '@/utils/gameCatalog'
 
 const AdminModeration = defineAsyncComponent(() => import('@/components/admin/AdminModeration.vue'))
 const AdminChatRisk = defineAsyncComponent(() => import('@/components/admin/AdminChatRisk.vue'))
+const AdminSupportQueue = defineAsyncComponent(() => import('@/components/admin/AdminSupportQueue.vue'))
+const AdminSupportUsers = defineAsyncComponent(() => import('@/components/admin/AdminSupportUsers.vue'))
+const AdminFundReviews = defineAsyncComponent(() => import('@/components/admin/AdminFundReviews.vue'))
+const AdminExportCenter = defineAsyncComponent(() => import('@/components/admin/AdminExportCenter.vue'))
 const AdminOperationalAlerts = defineAsyncComponent(() => import('@/components/admin/AdminOperationalAlerts.vue'))
 const AdminOrderTips = defineAsyncComponent(() => import('@/components/admin/AdminOrderTips.vue'))
 const AdminDatabaseBackup = defineAsyncComponent(() => import('@/components/admin/AdminDatabaseBackup.vue'))
@@ -233,8 +237,10 @@ const ADMIN_ROLE_LABELS = {
   SUPER_ADMIN: '超级管理员',
   OPERATOR: '运营管理员',
   FINANCE: '财务管理员',
+  SUPPORT: '客服专员',
 }
 const adminRoleLabel = computed(() => ADMIN_ROLE_LABELS[authStore.user?.admin_role] || '运营管理员')
+provide('admin-current-role', computed(() => authStore.user?.admin_role || 'OPERATOR'))
 const activeGroupLabel = computed(() => {
   const key = activeModule.value?.key
   return visibleGroups.value.find(g => g.items.some(i => i.key === key))?.label || '管理台'
@@ -389,6 +395,9 @@ onBeforeUnmount(() => {
       </nav>
     <div :key="dashboardRefresh" class="contents">
     <AdminDashboard v-if="activeTab === 'dashboard'" />
+    <AdminSupportQueue v-else-if="activeTab === 'support'" />
+    <AdminFundReviews v-else-if="activeTab === 'fund-reviews'" />
+    <AdminExportCenter v-else-if="activeTab === 'exports'" />
     <AdminModeration v-else-if="activeTab === 'moderation'" />
     <AdminChatRisk v-else-if="activeTab === 'chat-risk'" />
     <AdminOperationalAlerts v-else-if="activeTab === 'operational-alerts'" />
@@ -398,6 +407,7 @@ onBeforeUnmount(() => {
     <AdminBoosterApplications v-else-if="activeTab === 'boosterApplications'" />
     <AdminOrderAnalytics v-else-if="activeTab === 'order-analytics'" />
     <AdminAudit v-else-if="activeTab === 'audit'" />
+    <AdminSupportUsers v-else-if="activeTab === 'users' && authStore.user?.admin_role === 'SUPPORT'" />
     <AdminUserList v-else-if="activeTab === 'users'" />
     <AdminSiteSettings v-else-if="activeTab === 'site'" />
     <AdminStorageSettings v-else-if="activeTab === 'storage'" />

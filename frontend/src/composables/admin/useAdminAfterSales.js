@@ -1,9 +1,18 @@
-import { ref } from 'vue'
+import { ref, unref } from 'vue'
 import { formatPrice } from '@/utils/display'
 
 /** After-sale list, evidence previews and adjudication forms. */
 export function useAdminAfterSales(context) {
   const { afterSalesStore } = context
+  const refundPermissionDetail = '售后退款划账仅限财务或超级管理员处理'
+  const canManageFunds = () => unref(context.authStore?.isAdmin)
+    && ['SUPER_ADMIN', 'FINANCE'].includes(context.authStore.user?.admin_role)
+  const canReviewCase = () => canManageFunds()
+    || (unref(context.authStore?.isAdmin) && context.authStore.user?.admin_role === 'SUPPORT')
+  function reportPermission(detail) {
+    context.message.value = { type: 'error', text: detail }
+    return false
+  }
 
   // ── 售后管理 ──
   // 列表/审核统一走 afterSales store；PENDING 三动作：
@@ -59,6 +68,7 @@ export function useAdminAfterSales(context) {
   }
 
   function openAfterSaleApproveModal(item) {
+    if (!canManageFunds()) return reportPermission(refundPermissionDetail)
     context.modal.value = {
       type: 'after-sale-approve',
       afterSaleId: item.id,
@@ -73,6 +83,7 @@ export function useAdminAfterSales(context) {
   }
 
   function openAfterSaleRejectModal(item) {
+    if (!canReviewCase()) return reportPermission('当前岗位仅可查看售后工单')
     context.modal.value = {
       type: 'after-sale-reject',
       afterSaleId: item.id,
@@ -85,6 +96,7 @@ export function useAdminAfterSales(context) {
 
   // 取消售后：仅关闭案件、不涉及扣款，但必须留原因（与驳回同款必填拦截）
   function openAfterSaleCloseModal(item) {
+    if (!canReviewCase()) return reportPermission('当前岗位仅可查看售后工单')
     context.modal.value = {
       type: 'after-sale-close',
       afterSaleId: item.id,
@@ -96,6 +108,15 @@ export function useAdminAfterSales(context) {
   }
 
   async function submitAfterSaleDecision(state) {
+    // Recheck the current role: a modal may predate a permission change.
+    if (state.type === 'after-sale-approve' && !canManageFunds()) {
+      state.error = refundPermissionDetail
+      return false
+    }
+    if (!canReviewCase()) {
+      state.error = '当前岗位仅可查看售后工单'
+      return false
+    }
     if (state.type === 'after-sale-reject' && !state.reason.trim()) {
       state.error = '请填写驳回原因'
       return false

@@ -3,6 +3,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import ServiceCardManager from '@/components/booster/ServiceCardManager.vue'
+import BoosterAnalyticsPanel from '@/components/booster/BoosterAnalyticsPanel.vue'
 import WorkAvailabilityPanel from '@/components/booster/WorkAvailabilityPanel.vue'
 import VoiceProfileEditor from '@/components/booster/VoiceProfileEditor.vue'
 import api from '@/utils/api'
@@ -125,6 +126,7 @@ onMounted(async () => {
       </div>
 
       <WorkAvailabilityPanel class="mt-6" variant="bx" />
+      <BoosterAnalyticsPanel />
 
       <section class="panel mt-3 space-y-4">
         <h2 class="font-semibold">基本资料</h2>

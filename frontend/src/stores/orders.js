@@ -10,6 +10,7 @@ import { tryDirectImageUpload } from '@/utils/directImageUpload'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
 import { playNewOrderOnceForOrders } from '@/utils/newOrderChime'
+import { isFilteredHallRequest, matchesHallPreferences, shouldAnnounceHallOrder } from '@/utils/hallPreferences'
 
 // 大厅列表兜底发声只认最近 10 分钟发布的新单；用户切回大厅时不会把积压的
 // 旧单一次性补响。未来时间留 2 分钟容差，避免客户端/服务端时钟偏差误判。
@@ -250,6 +251,7 @@ export const useOrdersStore = defineStore('orders', () => {
       if (filters.value.status) params.status = filters.value.status
       if (filters.value.bossContact) params.boss_contact = filters.value.bossContact
     }
+    if (context === 'hall' && options.hallFilters) Object.assign(params, options.hallFilters)
     if (options.bossContact) params.boss_contact = options.bossContact
     if (context === 'minePublished') params.mine_published = true
     if (options.slim) params.slim = 1
@@ -317,8 +319,8 @@ export const useOrdersStore = defineStore('orders', () => {
       // 大厅摘要随列表响应顺带下发（可选字段，老后端没有）：存下来供大厅
       // 断线兜底建立对比基线，省掉"全量成功后再单独探一次摘要"的请求。
       // 只认大厅口径：mine_published（我的派单）后端不下发这些字段，其计数
-      // 范围也与大厅不同，不能拿来做基线。字段缺失时保持原值不动（null），
-      // 视图会走探测兜底。
+      // 范围也与大厅不同，不能拿来做基线。筛选列表的聚合也不是全厅摘要：
+      // 清掉旧摘要，让视图用 hall-digest 重建同口径基线，避免每轮5和100不等而拉列表。
       // 大厅排序模式也只有 hall 范围下发；mine_published 恒为 null，不能拿它
       // 覆盖当前模式（否则从「我的派单」回来会把排序模式误判成默认）。
       if (context === 'hall' && response.data.hall_sort_mode != null) {
@@ -326,10 +328,11 @@ export const useOrdersStore = defineStore('orders', () => {
       }
       if (
         context === 'hall'
+        && !isFilteredHallRequest(params)
         && (
-          response.data.hall_count !== undefined
-          || response.data.hall_max_updated_at !== undefined
-          || response.data.hall_earliest_deadline !== undefined
+          response.data.hall_count != null
+          || response.data.hall_max_updated_at != null
+          || response.data.hall_earliest_deadline != null
         )
       ) {
         setHallDigest({
@@ -337,6 +340,8 @@ export const useOrdersStore = defineStore('orders', () => {
           max_updated_at: response.data.hall_max_updated_at,
           earliest_deadline: response.data.hall_earliest_deadline,
         })
+      } else if (context === 'hall') {
+        hallDigest.value = null
       }
 
       const items = response.data.items
@@ -365,6 +370,7 @@ export const useOrdersStore = defineStore('orders', () => {
             if (order.status !== 'PENDING') return false
             if (order.accept_blocked === true) return false
             if (currentUserId && Number(order.user_id) === currentUserId) return false
+            if (!shouldAnnounceHallOrder(order, currentUserId)) return false
             const createdAt = Date.parse(order.created_at || '')
             if (!Number.isFinite(createdAt)) return false
             return nowMs - createdAt <= HALL_NEW_ORDER_SOUND_WINDOW_MS
@@ -806,6 +812,14 @@ export const useOrdersStore = defineStore('orders', () => {
     if (!cache || !Array.isArray(cache.items)) return false
     // 只认大厅第一页缓存：翻页/筛选后的批次不是新单该出现的位置。
     if (Number(cache.pagination?.page) !== 1) return false
+    const filterEntries = JSON.parse(cacheKey.slice('hall:'.length))
+    const requestFilters = Object.fromEntries(filterEntries)
+    // A slim WS card may not contain category data; let the filtered API reconcile it.
+    if (requestFilters.category && !card.game?.category && !card.game_category) return false
+    if (!matchesHallPreferences(card, {
+      priceMin: requestFilters.price_min, priceMax: requestFilters.price_max, gameId: requestFilters.game_id,
+      category: requestFilters.category, claimMode: requestFilters.claim_mode, designatedOnly: requestFilters.designated_only,
+    })) return false
     const orderId = Number(card.id)
     // 按 id 去重：已加载过的订单（重复通知/已在对账结果里）不再插入。
     if (cache.items.some((item) => Number(item.id) === orderId)) return false

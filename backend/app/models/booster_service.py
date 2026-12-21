@@ -6,7 +6,7 @@ Defines booster-published service cards for the marketplace.
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import JSON, Boolean, Computed, ForeignKey, Index, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -22,7 +22,13 @@ class BoosterService(TimestampMixin, Base):
     __tablename__ = "booster_services"
     __table_args__ = (
         Index("ix_services_discovery_game_created", "is_available", "moderation_hidden", "game_id", "created_at", "id"),
+        Index("ft_services_search", "search_text", mysql_prefix="FULLTEXT", mysql_with_parser="ngram"),
     )
+
+    search_text: Mapped[str | None] = mapped_column(Text, Computed(
+        "concat_ws(' ', coalesce(title, ''), coalesce(description, ''), coalesce(cast(tags as char), ''))",
+        persisted=True,
+    ))
 
     id: Mapped[int] = mapped_column(
         primary_key=True,

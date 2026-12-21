@@ -38,6 +38,7 @@ from app.services.after_sale_service import (
     withdraw_after_sale,
 )
 from app.services.file_service import save_image_bytes, validate_image_upload
+from app.services.admin_security import ensure_after_sale_review_permission
 from app.services.fund_lock_service import lock_fund_order, lock_fund_order_users
 
 # COS 托管图片的预签名改写（LOCAL 模式零行为变化）
@@ -337,6 +338,7 @@ async def review_after_sale_record(
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
 ) -> AfterSaleItem:
+    ensure_after_sale_review_permission(current_admin, payload.action)
     with db.no_autoflush:
         order_id = await db.scalar(select(OrderAfterSale.order_id).where(OrderAfterSale.id == after_sale_id))
     if order_id is not None:

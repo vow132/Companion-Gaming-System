@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     # Keep embedded jobs available for existing single-process integrations.
     ENABLE_BACKGROUND_TASKS: bool = True
     RISK_METRICS_SCAN_INTERVAL_SECONDS: int = Field(default=600, ge=60)
+    SEARCH_FULLTEXT_ENABLED: bool = True
+    HISTORY_ARCHIVE_ENABLED: bool = False
+    WS_AUTH_VALIDATION_INTERVAL_SECONDS: int = Field(default=180, ge=120, le=300)
     # mysqldump 可执行文件路径。生产镜像通过 apt 安装 default-mysql-client，
     # 命令就在 PATH 里；本地开发可指向具体的 mysqldump.exe 绝对路径。
     MYSQLDUMP_BIN: str = "mysqldump"

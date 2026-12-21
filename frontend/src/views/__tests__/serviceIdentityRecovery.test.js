@@ -25,7 +25,10 @@ function open() {
   app.provide(ssrContextKey, {})
   app.mount({})
   apps.push(app)
-  return { view: app._instance.subTree.component.setupState, services: useServicesStore(pinia) }
+  const view = app._instance.subTree.component.setupState
+  // CouponPicker is not mounted by this fixture; replay its parent's ready callback explicitly.
+  const onCouponReady = ready => { view.couponReady = ready }
+  return { view, services: useServicesStore(pinia), onCouponReady }
 }
 beforeEach(() => {
   fixture.auth = reactive({ user: { id: 1 }, sessionGeneration: 1, isAuthenticated: true, isAdmin: false })
@@ -48,8 +51,9 @@ function switchAccount(id) {
 
 describe('public service after a private session changes', () => {
   it('keeps the draft and source when the same account receives a fresh user snapshot', async () => {
-    const { view } = open()
+    const { view, onCouponReady } = open()
     await vi.waitFor(() => expect(view.service?.id).toBe(71))
+    onCouponReady(true)
     Object.assign(view.orderForm, { server: '当前区服', notes: '未提交说明', game_account: '当前账号', game_password: '当前密码' })
     view.sourceOrderId = 91
     fixture.get.mockClear()
@@ -58,12 +62,14 @@ describe('public service after a private session changes', () => {
     await nextTick()
     expect(view.orderForm).toMatchObject({ server: '当前区服', notes: '未提交说明', game_account: '当前账号', game_password: '当前密码' })
     expect(view.sourceOrderId).toBe(91)
+    expect(view.couponReady).toBe(true)
     expect(fixture.get).not.toHaveBeenCalled()
     expect(fixture.post).not.toHaveBeenCalled()
   })
   it('reloads the public service after the real cache reset and lets B deliberately order with B memory', async () => {
-    const { view, services } = open()
+    const { view, services, onCouponReady } = open()
     await vi.waitFor(() => expect(view.service?.id).toBe(71))
+    onCouponReady(true)
     Object.assign(view.orderForm, { server: 'A区服', notes: 'A私有说明', game_account: 'A账号', game_password: 'A密码' })
     setOrderMemoryEnabled(2, true)
     saveOrderMemory(2, { server: 'B区服' })
@@ -71,7 +77,11 @@ describe('public service after a private session changes', () => {
     expect(services.currentService).toBeNull()
     await vi.waitFor(() => expect(view.service?.id).toBe(71))
     expect(view.orderForm).toMatchObject({ server: 'B区服', notes: '', game_account: '', game_password: '' })
+    expect(view.couponReady).toBe(false)
+    await view.handleOrder()
     expect(fixture.post).not.toHaveBeenCalled()
+    expect(fixture.navigate).not.toHaveBeenCalled()
+    onCouponReady(true)
     await view.handleOrder()
     expect(fixture.post).toHaveBeenCalledWith('/services/71/order', expect.objectContaining({ server: 'B区服', notes: '', game_account: '', game_password: '', source_order_id: null }))
     expect(fixture.navigate).toHaveBeenCalledWith({ name: 'order-detail', params: { id: 91 } })

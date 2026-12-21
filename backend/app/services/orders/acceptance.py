@@ -314,12 +314,41 @@ class OrderAcceptanceMixin:
 
     @classmethod
     def _accept_rejection_status(cls, reason: str) -> int:
-        """接单拒绝的 HTTP 状态：黑名单/指定派单 403，其余沿用历史 400。"""
+        """权限拒绝 403，名额冲突 409，其余业务校验 400。"""
         if reason in (ACCEPT_BLOCKED_DETAIL, ACCEPT_DESIGNATED_OTHER_DETAIL):
             return status.HTTP_403_FORBIDDEN
+        if reason in ("订单接单人数已满", "订单已被其他代练接单"):
+            return status.HTTP_409_CONFLICT
         return status.HTTP_400_BAD_REQUEST
 
     async def accept_order(
+        self,
+        order_id: int,
+        booster: User,
+    ) -> Order:
+        from app.core import redis_client
+        from app.services import claim_cache_service
+
+        # Preserve the role and cached-full fast paths without any database I/O.
+        if booster.role != UserRole.BOOSTER:
+            return await self._accept_order_mysql(order_id, booster)
+        if await claim_cache_service.is_full(order_id):
+            raise HTTPException(status.HTTP_409_CONFLICT, "订单接单人数已满")
+        token = None
+        if redis_client.get_redis() is not None:
+            capacity = await self._db.scalar(select(Order.max_claims).where(Order.id == order_id))
+            if capacity is not None:
+                admitted, token = await claim_cache_service.acquire_admission(order_id, int(capacity))
+                if not admitted:
+                    raise HTTPException(status.HTTP_409_CONFLICT, "抢单人数较多，请稍后重试")
+                claim_cache_service.track_admission(self._db, order_id, token)
+        try:
+            return await self._accept_order_mysql(order_id, booster)
+        except BaseException:
+            await claim_cache_service.release_admission(order_id, token)
+            raise
+
+    async def _accept_order_mysql(
         self,
         order_id: int,
         booster: User,
@@ -345,11 +374,6 @@ class OrderAcceptanceMixin:
         # 延迟导入，避免 service -> service 的模块级循环依赖（同其它方法）。
         from app.services import deposit_service
         from app.services import claim_cache_service
-
-        # This hint rejects only; all accepted requests still use the exact
-        # same ordered MySQL funding locks and unique-constraint authority.
-        if await claim_cache_service.is_full(order_id):
-            raise HTTPException(status.HTTP_409_CONFLICT, "订单接单人数已满")
 
         # Lock publisher/claimants/target in ID order before the quota gate.
         # Concurrent accepts without this lock can both pass the count check

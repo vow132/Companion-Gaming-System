@@ -43,7 +43,7 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
   async function fetchBulkPreview() { try { const r = await api.get('/admin/users/bulk-publish-permission/preview'); return { success: true, data: r.data } } catch (e) { return fail(e) } }
   // POST /admin/users/bulk-publish-permission —— { scope:'selected'|'all_non_admin', user_ids?, can_publish }
   async function bulkPublishPermission(payload) { try { const r = await api.post('/admin/users/bulk-publish-permission', payload); return { success: true, data: r.data } } catch (e) { return fail(e) } }
-  async function confirmAdjustment(id, amount, reason, type) {
+  async function confirmAdjustment(id, amount, reason, type, requestKey) {
     let preview
     try { preview = { success: true, data: (await api.get(`/admin/users/${id}/balance`)).data } }
     catch (e) { preview = fail(e) }
@@ -70,7 +70,10 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
     if (!ok) return { success: false, cancelled: true }
     try {
       const body = isDeposit ? { delta: amount, remark: reason } : { amount, reason }
-      const { data } = await api.post(`/admin/users/${id}/adjust-${type}`, body)
+      const response = requestKey
+        ? await api.post(`/admin/users/${id}/adjust-${type}`, body, { headers: { 'Idempotency-Key': requestKey } })
+        : await api.post(`/admin/users/${id}/adjust-${type}`, body)
+      const { data } = response
       return { success: true, data }
     } catch (e) { return fail(e) }
   }

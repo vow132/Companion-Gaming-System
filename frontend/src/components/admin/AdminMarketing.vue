@@ -10,7 +10,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import api from '@/utils/api'
 import { formatPrice } from '@/utils/display'
 
-const SCOPE_LABEL = { ALL: '全部订单', PRODUCT: '平台商品', CUSTOM: '自定义发单' }
+const SCOPE_LABEL = { ALL: '全部订单', PRODUCT: '平台商品', CUSTOM: '自定义发单', SERVICE: '达人服务卡' }
 const AUTO_LABEL = {
   NONE: '领券中心 / 手动发放',
   NEW_USER: '注册自动发放（新人券）',
@@ -233,7 +233,7 @@ onMounted(() => { load(); loadRisks() })
           <label class="flex items-center gap-2 text-sm text-ink-1"><input v-model="form.is_active" type="checkbox" class="h-4 w-4" />启用</label>
         </div>
         <p v-if="formError" class="mt-3 text-xs text-danger">{{ formError }}</p>
-        <p class="mt-3 text-xs text-ink-3">修改模板不影响已经发出去的券。达人服务卡下单暂不支持用券。</p>
+        <p class="mt-3 text-xs text-ink-3">修改模板不影响已经发出去的券。选择「全部订单」或「达人服务卡」可用于达人服务卡下单。</p>
         <div class="mt-5 flex justify-end gap-2">
           <button type="button" class="filter-pill" @click="editing = null">取消</button>
           <button type="button" class="btn-primary" :disabled="saving || !!formError" @click="save">{{ saving ? '保存中...' : '保存' }}</button>

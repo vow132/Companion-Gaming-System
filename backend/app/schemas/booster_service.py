@@ -121,6 +121,7 @@ class BoosterServiceOrderCreate(BaseModel):
     """Schema for creating an order from a service card."""
 
     source_order_id: int | None = Field(default=None, ge=1)
+    coupon_id: int | None = Field(default=None, ge=1)
 
     checkout: CheckoutConfirmation | None = None
     description_raw: str | None = Field(default=None, max_length=2000, description="需求描述")

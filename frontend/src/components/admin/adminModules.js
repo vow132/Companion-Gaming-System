@@ -1,6 +1,8 @@
 const OPERATOR = ['SUPER_ADMIN', 'OPERATOR']
 const FINANCE = ['SUPER_ADMIN', 'FINANCE']
 const ALL = ['SUPER_ADMIN', 'OPERATOR', 'FINANCE']
+const SERVICE = ['SUPER_ADMIN', 'OPERATOR', 'SUPPORT']
+const READ_ORDERS = [...ALL, 'SUPPORT']
 const SUPER = ['SUPER_ADMIN']
 const item = (key, label, roles, options = {}) => ({
   key,
@@ -13,27 +15,28 @@ const item = (key, label, roles, options = {}) => ({
 const moduleGroups = [
   { label: '运营', items: [
     item('dashboard', '数据看板', ALL, { icon: 'LayoutDashboard', keywords: ['overview', 'stats', 'kpi', '趋势', '总览', '营收', '排行'] }),
-    item('orders', '订单与售后', ALL, {
+    item('support', '客服待办', SERVICE, { icon: 'MessagesSquare', keywords: ['排队', '回复', '模板', '超时'] }),
+    item('orders', '订单与售后', READ_ORDERS, {
       icon: 'ClipboardList',
       keywords: ['派单', '争议', '退款', 'orders'],
       children: [
-        item('orders', '派单管理', ALL, { icon: 'ClipboardList', keywords: ['订单', 'dispatch', '改派'] }),
-        item('afterSales', '售后管理', ALL, { icon: 'ShieldAlert', keywords: ['争议', '退款', '仲裁', 'aftersale'] }),
+        item('orders', '订单管理', READ_ORDERS, { icon: 'ClipboardList', keywords: ['订单', 'dispatch', '改派'] }),
+        item('afterSales', '售后管理', READ_ORDERS, { icon: 'ShieldAlert', keywords: ['争议', '退款', '仲裁', 'aftersale'] }),
         item('order-analytics', '发单数据', ALL, { icon: 'TrendingUp', keywords: ['分析', '统计', 'analytics'] }),
       ],
     }),
     item('announcements', '公告管理', OPERATOR, { icon: 'Megaphone', keywords: ['通知', '弹窗', 'notice'] }),
     item('publishRequests', '发单申请', OPERATOR, { icon: 'FileCheck2', keywords: ['权限', '审批', 'publish'] }),
     item('operational-alerts', '运营预警', OPERATOR, { icon: 'BellRing', keywords: ['超时', '风险', '监控', 'alerts'] }),
-    item('chat-risk', '聊天风控', OPERATOR, { icon: 'MessageSquareWarning', keywords: ['引流', '违规', '敏感词', 'chat'] }),
+    item('chat-risk', '聊天风控', SERVICE, { icon: 'MessageSquareWarning', keywords: ['引流', '违规', '敏感词', 'chat'] }),
   ] },
   { label: '达人', items: [
     item('boosterApplications', '入驻审核', OPERATOR, { icon: 'UserCheck', keywords: ['打手', '陪玩', '申请', '试音'] }),
-    item('users', '用户与巡检', OPERATOR, {
+    item('users', '用户与巡检', SERVICE, {
       icon: 'Users',
       keywords: ['封禁', '王牌', '审核', '语音'],
       children: [
-        item('users', '用户管理', OPERATOR, { icon: 'Users', keywords: ['账号', '等级', '权限', 'users'] }),
+        item('users', '用户查询', SERVICE, { icon: 'Users', keywords: ['账号', '等级', '权限', 'users'] }),
         item('moderation', '内容巡检', OPERATOR, { icon: 'ShieldCheck', keywords: ['服务卡', '评价', '语音审核', 'moderation'] }),
       ],
     }),
@@ -47,6 +50,8 @@ const moduleGroups = [
     }),
   ] },
   { label: '资金', items: [
+    item('fund-reviews', '资金双人复核', FINANCE, { icon: 'ShieldCheck', keywords: ['大额', '审核', '双人'] }),
+    item('exports', '导出中心', ALL, { icon: 'Download', keywords: ['csv', '异步', '下载'] }),
     item('finance', '财务报表', FINANCE, { icon: 'BarChart3', keywords: ['报表', '导出', '对账', 'finance'] }),
     item('order-tips', '打赏流水', FINANCE, { icon: 'HeartHandshake', keywords: ['小费', 'tip'] }),
     item('withdrawals', '提现与打款', FINANCE, {

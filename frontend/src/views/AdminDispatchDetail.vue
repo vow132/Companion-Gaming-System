@@ -1,10 +1,11 @@
 <script setup>
 import { safeNote } from '@/utils/safeHtml'
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { Inbox, Search, Upload, Users } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
 
 import Lightbox from '@/components/Lightbox.vue'
+import AdminDispatchReviewModal from '@/components/admin/AdminDispatchReviewModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useOrdersStore } from '@/stores/orders'
@@ -24,6 +25,7 @@ const props = defineProps({
 const router = useRouter()
 const authStore = useAuthStore()
 const canManageFunds = computed(() => ['SUPER_ADMIN', 'FINANCE'].includes(authStore.user?.admin_role || 'OPERATOR'))
+const canEditOrder = computed(() => authStore.isAdmin && canManageFunds.value)
 const chatStore = useChatStore()
 const serviceFeeStore = useServiceFeeStore()
 // 后台全局服务费费率（百分数）：编辑面板开关底下显示，留空费率时预览用
@@ -205,7 +207,7 @@ const editServiceFeePreview = computed(() => {
 
 function openEditPanel() {
   const o = order.value
-  if (!o) return
+  if (!canEditOrder.value || !o || o.status !== 'PENDING') return
   editPanel.value = {
     title: '', intro: '', description: '', price: '',
     max_claims: 1, deadline: '', attachments: [], newFiles: null,
@@ -235,7 +237,7 @@ function validateEditAttachments(state) {
 
 async function removeEditAttachment(index) {
   const state = editPanel.value
-  if (!state || state.submitting || state.removingIndex !== -1) return
+  if (!canEditOrder.value || !state || state.submitting || state.removingIndex !== -1) return
   state.error = ''
   state.removingIndex = index
   try {
@@ -275,7 +277,7 @@ async function uploadOrderAttachments(orderId, files, state) {
 
 async function submitEdit() {
   const state = editPanel.value
-  if (!state || state.submitting) return
+  if (!canEditOrder.value || order.value?.status !== 'PENDING' || !state || state.submitting) return
   state.error = ''
 
   const attachmentError = validateEditAttachments(state)
@@ -377,6 +379,17 @@ const pendingReviewClaims = computed(() => claims.value.filter((claim) => getCla
 const settledClaims = computed(() => claims.value.filter((claim) => getClaimSettlementMeta(claim).isPendingSettlement || claim.status === 'SETTLED'))
 const pendingReviewCount = computed(() => pendingReviewClaims.value.length)
 const approvedCount = computed(() => settledClaims.value.length)
+const primaryActionLabel = computed(() => canManageFunds.value && pendingReviewCount.value
+  ? `审核交付 ${pendingReviewCount.value} 单`
+  : canEditOrder.value && order.value?.status === 'PENDING' ? '编辑订单' : '查看接单名单')
+
+async function openPrimaryAction() {
+  if (canManageFunds.value && pendingReviewClaims.value.length) { openReviewModal(pendingReviewClaims.value[0]); return }
+  if (canEditOrder.value && order.value?.status === 'PENDING') { detailTab.value = 'info'; openEditPanel() }
+  else detailTab.value = 'claims'
+  await nextTick()
+  document.getElementById('dispatch-tabs')?.scrollIntoView({ block: 'start' })
+}
 
 function claimAttachments(claim) {
   return normalizeAttachments(claim?.delivery_attachments)
@@ -642,7 +655,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page-shell space-y-6">
+  <div class="page-shell dispatch-page space-y-6">
     <!-- 顶栏：返回 + 标题 + 状态 -->
     <div class="flex flex-wrap items-center gap-3">
       <button type="button" class="btn-ghost !px-3 !py-2" @click="router.push({ path: '/admin', query: { tab: 'orders' } })">
@@ -746,7 +759,7 @@ onMounted(async () => {
       </section>
 
       <!-- 子导航：订单详情 / 接单名单 / 审核列表 -->
-      <nav class="tab-bar" aria-label="派单处理视图">
+      <nav id="dispatch-tabs" class="tab-bar scroll-mt-24" aria-label="派单处理视图">
         <button type="button" :class="detailTab === 'info' ? 'tab-pill-active' : 'tab-pill'" @click="detailTab = 'info'">订单详情</button>
         <button type="button" :class="detailTab === 'claims' ? 'tab-pill-active' : 'tab-pill'" @click="detailTab = 'claims'">接单名单<span v-if="claims.some(claim => claim.dispute_pending)"> · 待裁决</span></button>
         <button type="button" :class="detailTab === 'review' ? 'tab-pill-active' : 'tab-pill'" @click="detailTab = 'review'">
@@ -755,7 +768,7 @@ onMounted(async () => {
       </nav>
 
       <!-- 编辑订单（订单详情 tab，PENDING） -->
-      <section v-if="detailTab === 'info' && order.status === 'PENDING' && !editPanel" class="surface-card p-6 sm:p-8">
+      <section v-if="canEditOrder && detailTab === 'info' && order.status === 'PENDING' && !editPanel" class="surface-card p-6 sm:p-8">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <h2 class="text-lg font-semibold text-ink-1">编辑相关信息</h2>
           <button type="button" class="btn-secondary !px-5 !py-2" @click="openEditPanel">编辑订单</button>
@@ -763,7 +776,7 @@ onMounted(async () => {
         <p class="mt-2 text-sm text-ink-3">订单被接手前可修改标题、简介、报酬、名额与截止时间，也可补充或删除图片。</p>
       </section>
 
-      <section v-if="detailTab === 'info' && editPanel" class="surface-card p-6 sm:p-8">
+      <section v-if="canEditOrder && order.status === 'PENDING' && detailTab === 'info' && editPanel" class="surface-card p-6 sm:p-8">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <h2 class="text-lg font-semibold text-ink-1">编辑订单</h2>
           <button type="button" class="btn-ghost !px-4 !py-2" @click="closeEditPanel">收起</button>
@@ -1162,138 +1175,20 @@ onMounted(async () => {
       <p class="empty-state__copy">这条订单可能已被删除，或没有访问权限。</p>
     </section>
 
-    <!-- 审核弹窗：查看汇报 + 选择打款金额 -->
-    <div v-if="reviewModal" class="modal-scrim modal-scrim--sheet" @click.self="closeReviewModal">
-      <div class="modal-card modal-sheet" role="dialog" aria-modal="true" aria-label="通过审核">
-        <div class="relative z-10">
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <h3 class="text-2xl font-semibold text-ink-1">通过审核 · {{ claimBoosterName(reviewModal.claim) }}</h3>
-              <p class="mt-2 text-sm text-ink-2">
-                单号 #{{ reviewModal.claim.id }} · 报酬 <span class="font-semibold tabular-nums text-price">{{ priceLabel(order) }}</span>
-                <template v-if="reviewModal.claim.status === 'SETTLED'"> · 已结算</template>
-                <template v-if="reviewModal.claim.approved_at && reviewModal.claim.status !== 'SETTLED'"> · {{ claimStatusMeta(reviewModal.claim).label }}</template>
-              </p>
-            </div>
-            <button type="button" class="btn-ghost shrink-0 !px-4 !py-2" @click="closeReviewModal">关闭</button>
-          </div>
-
-          <!-- 二次确认提醒：打款不可撤销，置顶固定提示，别让用户误点 -->
-          <p class="message-warning mt-3 text-sm font-semibold leading-6">
-            请再次确认 确认后立即到账接单人钱包!
-          </p>
-
-          <div class="mt-5">
-            <p class="info-tile__label">汇报说明</p>
-            <p class="mt-2 break-words text-sm leading-6 text-ink-2">{{ reviewModal.claim.delivery_note || '打手未填写文字汇报' }}</p>
-          </div>
-
-          <div v-if="claimAttachments(reviewModal.claim).length" class="mt-4">
-            <p class="info-tile__label">汇报图片（点击放大）</p>
-            <div class="mt-2 grid grid-cols-3 gap-3 sm:grid-cols-5">
-              <button
-                v-for="(image, index) in claimAttachments(reviewModal.claim)"
-                :key="image.url + index"
-                type="button"
-                class="group relative overflow-hidden rounded-tile border border-line-1 bg-surface-2"
-                @click="openLightbox(claimAttachments(reviewModal.claim), index)"
-              >
-                <img :src="image.url" :alt="image.name || '汇报截图'" class="h-24 w-full object-cover transition group-hover:opacity-90" loading="lazy" />
-              </button>
-            </div>
-          </div>
-
-          <!-- 服务费拆分：设了费率时展示，避免“全额到账”误解（入账的是净额） -->
-          <div v-if="orderServiceFeeView" class="mt-5 rounded-tile border border-line-1 p-4">
-            <p class="text-sm font-semibold text-ink-1">服务费拆分</p>
-            <p class="mt-1 text-xs leading-5 text-ink-2">
-              订单金额 {{ priceLabel(order) }} · 服务费 {{ orderServiceFeeView.rate }} -{{ formatMoneyFixed(orderServiceFeeView.fee) }} · 打手实际到账 <span class="font-semibold tabular-nums text-price">{{ formatMoneyFixed(orderServiceFeeView.net) }}</span>
-            </p>
-          </div>
-
-          <!-- 打款区：仅待审核时显示 -->
-          <div v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5 space-y-3">
-            <label class="flex cursor-pointer items-start gap-3 rounded-tile border border-line-1 p-4" :class="reviewModal.payout.mode === 'full' ? 'border-primary bg-primary-soft' : ''">
-              <input v-model="reviewModal.payout.mode" type="radio" value="full" class="mt-1" />
-              <div>
-                <p class="text-sm font-semibold text-ink-1">审核通过 · 全额到账</p>
-                <p class="mt-1 text-sm tabular-nums text-price">
-                  <template v-if="orderServiceFeeView">{{ formatMoneyFixed(orderServiceFeeView.net) }} 计入打手余额（已扣除服务费 {{ orderServiceFeeView.rate }} -{{ formatMoneyFixed(orderServiceFeeView.fee) }}）</template>
-                  <template v-else>{{ priceLabel(order) }} 全部计入打手余额</template>
-                </p>
-              </div>
-            </label>
-            <label class="flex cursor-pointer items-start gap-3 rounded-tile border border-line-1 p-4" :class="reviewModal.payout.mode === 'partial' ? 'border-primary bg-primary-soft' : ''">
-              <input v-model="reviewModal.payout.mode" type="radio" value="partial" class="mt-1" />
-              <div class="flex-1">
-                <p class="text-sm font-semibold text-ink-1">部分金额到账</p>
-                <p class="mt-1 text-sm text-ink-3">手动编辑具体到账金额，剩余部分不予结算</p>
-                <div v-if="reviewModal.payout.mode === 'partial'" class="mt-3">
-                  <label class="label" for="payout-amount">到账金额</label>
-                  <input id="payout-amount" v-model="reviewModal.payout.amount" type="number" min="0.01" step="0.01" class="input" :placeholder="`最多 ${payoutCeiling()}`" :disabled="reviewModal.submitting" />
-                </div>
-              </div>
-            </label>
-            <!-- 炸单赔偿金扣除：该单设置了赔偿金时显示（0 ≤ 扣除 ≤ 赔偿金） -->
-            <div v-if="orderCompensationAmount > 0" class="rounded-tile border border-line-1 p-4">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="text-sm font-semibold text-ink-1">扣除炸单赔偿金</p>
-                <p class="text-xs tabular-nums text-ink-3">该单赔偿金 {{ formatPrice(orderCompensationAmount) }}</p>
-              </div>
-              <div class="mt-3">
-                <label class="label" for="payout-deduction">扣除金额（0 ~ {{ formatPrice(orderCompensationAmount) }}）</label>
-                <input
-                  id="payout-deduction"
-                  v-model="reviewModal.payout.deduction"
-                  type="number"
-                  min="0"
-                  :max="orderCompensationAmount"
-                  step="0.01"
-                  class="input"
-                  :disabled="reviewModal.submitting"
-                />
-                <p class="mt-1.5 text-xs leading-5 text-ink-3">打手炸单时填写，从冻结的炸单赔偿金中扣除；默认 0 不扣。</p>
-                <p v-if="payoutDeductionError()" class="mt-1.5 text-xs text-danger">{{ payoutDeductionError() }}</p>
-              </div>
-            </div>
-            <div>
-              <label class="label" for="payout-note">打款备注（可选）</label>
-              <input id="payout-note" v-model="reviewModal.payout.note" type="text" class="input" maxlength="500" placeholder="例如：目标未全部达成，按 80% 结算" :disabled="reviewModal.submitting" />
-            </div>
-          </div>
-
-          <div v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" class="mt-5">
-            <label class="label" for="admin-delivery-rejection-reason">驳回原因（至少 3 个字符）</label>
-            <textarea
-              id="admin-delivery-rejection-reason"
-              v-model="reviewModal.rejectReason"
-              rows="3"
-              maxlength="500"
-              class="input resize-none"
-              :disabled="reviewModal.submitting"
-              placeholder="说明截图需要修改的内容"
-            ></textarea>
-            <p class="mt-1 text-xs text-ink-3">{{ reviewModal.rejectReason.length }}/500</p>
-          </div>
-
-          <div class="mt-6 flex flex-wrap justify-end gap-3">
-            <button type="button" class="btn-secondary !px-5 !py-2" @click="closeReviewModal">关闭</button>
-            <button
-              v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending"
-              type="button"
-              class="btn-danger !px-5 !py-2"
-              :disabled="reviewModal.submitting || reviewModal.rejectReason.trim().length < 3"
-              @click="submitRejection"
-            >
-              {{ reviewModal.submitting ? '提交中…' : '驳回并要求重传' }}
-            </button>
-            <button v-if="canManageFunds && reviewModal.claim.status === 'DELIVERED' && !reviewModal.claim.approved_at && !reviewModal.claim.dispute_pending" type="button" class="btn-success !px-5 !py-2" :disabled="reviewModal.submitting" @click="submitPayout">
-              {{ reviewModal.submitting ? '确认中…' : (reviewModal.payout.mode === 'full' ? '审核通过（全额到账）' : '确认部分到账') }}
-            </button>
-          </div>
+    <Teleport to="body">
+      <div v-if="order && !loading && !reviewModal" class="dispatch-mobile-actions md:hidden" role="region" aria-label="订单主操作">
+        <div class="min-w-0 flex-1">
+          <p class="text-xs text-ink-3">每人报酬 · {{ order.claimed_count }} / {{ order.max_claims }} 人</p>
+          <p class="mt-1 font-semibold tabular-nums text-price">{{ priceLabel(order) }}</p>
         </div>
+        <button type="button" class="btn-primary min-h-[44px]" :disabled="Boolean(actionKey) || claimsLoading" @click="openPrimaryAction">{{ primaryActionLabel }}</button>
       </div>
-    </div>
+    </Teleport>
+
+    <AdminDispatchReviewModal v-if="reviewModal" v-model:review="reviewModal"
+      :order="order" :can-manage-funds="canManageFunds" :order-service-fee-view="orderServiceFeeView"
+      :order-compensation-amount="orderCompensationAmount" :payout-ceiling="payoutCeiling()" :deduction-error="payoutDeductionError()"
+      @close="closeReviewModal" @approve="submitPayout" @reject="submitRejection" @preview="openLightbox" />
 
     <Lightbox
       :images="lightbox.images"
@@ -1312,4 +1207,19 @@ onMounted(async () => {
   background: var(--surface-2);
   padding: 12px;
 }
+.dispatch-mobile-actions {
+  position: fixed;
+  inset-inline: 0;
+  bottom: calc(56px + env(safe-area-inset-bottom));
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line-1);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+@media (max-width: 767px) { .dispatch-page { padding-bottom: calc(144px + env(safe-area-inset-bottom)); } }
+@media (min-width: 768px) { .dispatch-mobile-actions { display: none; } }
 </style>

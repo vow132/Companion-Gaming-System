@@ -16,9 +16,10 @@ from app.models.base import Base
 
 # 适用范围
 SCOPE_ALL = "ALL"
-SCOPE_PRODUCT = "PRODUCT"   # 平台商品 / 达人服务卡下单
+SCOPE_PRODUCT = "PRODUCT"   # 平台商品
+SCOPE_SERVICE = "SERVICE"   # 达人服务卡下单
 SCOPE_CUSTOM = "CUSTOM"     # 自定义发单
-SCOPES = (SCOPE_ALL, SCOPE_PRODUCT, SCOPE_CUSTOM)
+SCOPES = (SCOPE_ALL, SCOPE_PRODUCT, SCOPE_CUSTOM, SCOPE_SERVICE)
 
 # 自动发放时机
 AUTO_NONE = "NONE"

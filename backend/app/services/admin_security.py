@@ -30,11 +30,40 @@ def ensure_super_admin(user) -> None:
         raise HTTPException(403, "此操作仅限超级管理员")
 
 
+def ensure_after_sale_review_permission(user, action: str) -> None:
+    """客服仅做非资金审阅，退款划账必须由财务岗位处理。"""
+    if user.role != UserRole.ADMIN:
+        raise HTTPException(403, "当前管理员岗位没有此操作权限")
+    role = admin_role(user)
+    if action == "approve" and role not in ("FINANCE", "SUPER_ADMIN"):
+        raise HTTPException(403, "售后退款划账仅限财务或超级管理员处理")
+    if role not in ("SUPPORT", "FINANCE", "SUPER_ADMIN"):
+        raise HTTPException(403, "当前管理员岗位没有此操作权限")
+
+
 def permitted(user, path: str, method: str = "GET") -> bool:
     if user.role != UserRole.ADMIN:
         return False
     if admin_role(user) == "SUPER_ADMIN":
         return True
+    if admin_role(user) == "SUPPORT":
+        suffix = path.removeprefix(settings.API_V1_PREFIX)
+        if suffix == "/admin/todos" or suffix.startswith("/admin/security/reauth"):
+            return True
+        if suffix.startswith("/admin/support/"):
+            return True
+        if suffix.startswith("/admin/moderation/chat-risk/events"):
+            return method in ("GET", "PATCH")
+        if suffix == "/admin/users" or re.fullmatch(r"/admin/users/[0-9]+(?:/orders)?", suffix):
+            return method == "GET"
+        if suffix == "/admin/orders" or re.fullmatch(r"/admin/orders/[0-9]+", suffix):
+            return method == "GET"
+        if suffix == "/admin/after-sales":
+            return method == "GET"
+        if re.fullmatch(r"/admin/after-sales/[0-9]+/review", suffix):
+            # The action-aware endpoint/service guard only allows reject/close.
+            return method == "POST"
+        return False
     if admin_role(user) not in ("OPERATOR", "FINANCE"):
         return False
     # Compatibility business URL uses the same job isolation as admin routes.
@@ -43,6 +72,12 @@ def permitted(user, path: str, method: str = "GET") -> bool:
     suffix = path.split("/admin", 1)[-1]
     if suffix.startswith("/security/reauth") or suffix == "/todos":
         return True
+    if suffix.startswith("/support/"):
+        return admin_role(user) == "OPERATOR"
+    if suffix.startswith("/governance/approvals"):
+        return admin_role(user) == "FINANCE"
+    if suffix.startswith("/governance/exports"):
+        return True  # The export domain separately checks the requested data kind.
     # 运营可审核入驻和发单权限，但不能改管理员、密码或余额。
     if suffix.startswith("/users"):
         if admin_role(user) == "OPERATOR":
@@ -67,7 +102,9 @@ def is_sensitive(path: str, method: str) -> bool:
     if method not in ("POST", "PUT", "PATCH", "DELETE"):
         return False
     return (
-        suffix.startswith(("/payment", "/storage", "/mail", "/wallets", "/service-fee"))
+        suffix.startswith("/governance/approvals")
+        or suffix.startswith("/governance/settings")
+        or suffix.startswith(("/payment", "/storage", "/mail", "/wallets", "/service-fee"))
         or (suffix.startswith("/users") and (method == "PATCH" or suffix.endswith(("/reset-password", "/balance", "/adjust-balance", "/adjust-deposit"))))
         or (suffix.startswith("/orders") and not suffix.endswith("/assign"))
         or suffix.startswith("/after-sales")

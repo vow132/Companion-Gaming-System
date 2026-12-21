@@ -5,6 +5,7 @@
 import SignedImage from '@/components/SignedImage.vue'
 import DeliveredClaimsPanel from '@/components/wallet/DeliveredClaimsPanel.vue'
 import BoosterIncomePanel from '@/components/wallet/BoosterIncomePanel.vue'
+import MonthlyStatementExport from '@/components/wallet/MonthlyStatementExport.vue'
 import { ref } from 'vue'
 import {
   ArrowDownLeft,
@@ -799,6 +800,8 @@ function applyWithdrawAll() {
           <span>刷新</span>
         </button>
       </div>
+
+      <MonthlyStatementExport v-if="!authStore.isAdmin" />
 
       <div class="mt-4 flex flex-wrap items-center gap-2" role="tablist" aria-label="流水分类">
         <button

@@ -4,6 +4,7 @@
 """
 
 from app.services.orders.common import *  # noqa: F401,F403
+from sqlalchemy import false
 
 
 class OrderQueryMixin:
@@ -115,6 +116,12 @@ class OrderQueryMixin:
         after_sale_only: bool = False,
         apply_hall_sort: bool = False,
         public_hall: bool = False,
+        game_id: int | None = None,
+        category: str | None = None,
+        price_min: Decimal | None = None,
+        price_max: Decimal | None = None,
+        claim_mode: str | None = None,
+        designated_only: bool = False,
     ) -> tuple[list[Order], int, datetime | None, datetime | None]:
         """
         List orders with filtering and pagination.
@@ -251,6 +258,24 @@ class OrderQueryMixin:
             # Admins see all orders (no filter)
 
         # Apply game name filter
+        filters = []
+        if game_id is not None:
+            filters.append(Order.game_id == game_id)
+        if category is not None:
+            filters.append(Order.game_id.in_(select(Game.id).where(Game.category == category)))
+        if price_min is not None:
+            filters.append(Order.price >= price_min)
+        if price_max is not None:
+            filters.append(Order.price <= price_max)
+        if claim_mode == "single":
+            filters.append(Order.max_claims == 1)
+        elif claim_mode == "multi":
+            filters.append(Order.max_claims > 1)
+        if designated_only:
+            filters.append(Order.designated_booster_id == user.id if user is not None else false())
+        query = query.where(*filters)
+        count_query = count_query.where(*filters)
+
         if game_name:
             pattern = f"%{escape_like(game_name)}%"
             query = query.where(Order.game_name.ilike(pattern))

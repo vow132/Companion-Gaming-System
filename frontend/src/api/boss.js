@@ -36,6 +36,7 @@ export const bossApi = {
 
   orderService: (id, payload) => api.post(`/services/${id}/order`, payload).then((r) => r.data),
   myOrders: (params) => api.get('/orders/', { params: clean({ mine_published: true, ...params }) }).then((r) => r.data),
+  myOrderCounts: () => api.get('/orders/my-counts').then((r) => r.data),
   wallet: () => api.get('/wallet').then((r) => r.data),
 
   boosterApplication: () => api.get('/users/me/booster-application').then((r) => r.data),

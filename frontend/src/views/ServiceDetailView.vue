@@ -3,7 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Layers } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/utils/api'
+import { navigateSafelyBack } from '@/utils/safeBackNavigation'
 import OrderMemoryControls from '@/components/order/OrderMemoryControls.vue'
+import CouponPicker from '@/components/boss/CouponPicker.vue'
 import { applyOrderMemory, readOrderMemory, saveOrderMemory } from '@/utils/orderMemory'
 
 import { useAuthStore } from '@/stores/auth'
@@ -50,7 +52,11 @@ const orderForm = ref({
 const loading = computed(() => servicesStore.loading)
 const submitting = computed(() => servicesStore.submitting)
 const service = computed(() => Number(servicesStore.currentService?.id) === Number(props.id) ? servicesStore.currentService : null)
-const payable = computed(() => serviceAmount(service.value?.price_per_hour, orderForm.value.estimated_hours, service.value?.price_unit))
+const total = computed(() => serviceAmount(service.value?.price_per_hour, orderForm.value.estimated_hours, service.value?.price_unit))
+const coupon = ref(null)
+const couponReady = ref(false)
+const couponRevision = ref(0)
+const payable = computed(() => Math.max(0, Math.round((total.value - Number(coupon.value?.discount || 0)) * 100) / 100))
 const validHours = computed(() => service.value?.price_unit === 'ORDER' || (
   Number(orderForm.value.estimated_hours) >= 1 && Number(orderForm.value.estimated_hours) <= 1000 && Number.isInteger(Number(orderForm.value.estimated_hours) * 2)
 ))
@@ -65,6 +71,8 @@ const canOrder = computed(() => authStore.isAuthenticated && !authStore.isAdmin 
 const serviceTypes = computed(() => getGameServiceTypes(game.value))
 const editing = ref(false)
 const editForm = ref({ title: '', description: '', price_per_hour: '', service_type: '' })
+
+function goBack() { navigateSafelyBack(router, route, window.history.state) }
 
 function startEdit() {
   editForm.value = {
@@ -96,13 +104,14 @@ async function handleSaveEdit() {
 }
 
 async function handleOrder() {
-  if (!service.value || submitting.value || !validHours.value || !canOrder.value || sourceLoading.value || sourceError.value) return
+  if (!service.value || submitting.value || !validHours.value || !couponReady.value || !canOrder.value || sourceLoading.value || sourceError.value) return
   submitError.value = ''
   submitMessage.value = ''
 
   const payload = {
     ...orderForm.value,
     source_order_id: sourceOrderId.value,
+    coupon_id: coupon.value?.id || undefined,
     estimated_hours: service.value.price_unit === 'ORDER' ? undefined : Number(orderForm.value.estimated_hours),
     checkout: usePurchaseIntent(authStore.user.id, 'service', props.id, service.value.price_per_hour, payable.value),
   }
@@ -113,7 +122,7 @@ async function handleOrder() {
   if (!activePage || !authStore.isCurrentSession(session, { requireSameToken: false })) return
   if (!result.success) {
     submitError.value = result.error
-    if (result.detail?.code === 'quote_changed') await servicesStore.fetchService(props.id)
+    if (result.detail?.code === 'quote_changed') { couponRevision.value += 1; await servicesStore.fetchService(props.id) }
     if (result.detail?.code !== 'checkout_changed' || !result.detail.order_id) return
   }
   completePurchase(authStore.user.id, 'service', props.id)
@@ -135,6 +144,8 @@ async function loadCurrentService() {
 watch([() => authStore.user?.id, () => props.id], () => {
   orderForm.value = { description_raw: '', estimated_hours: '1', current_rank: '', target_rank: '', server: '', notes: '', game_account: '', game_password: '' }
   sourceOrderId.value = null
+  coupon.value = null
+  couponReady.value = false
   sourceLoading.value = false
   submitError.value = ''
   submitMessage.value = ''
@@ -167,7 +178,7 @@ onMounted(async () => {
 
 <template>
   <div class="page-shell space-y-8">
-    <button class="btn-ghost self-start !px-0 text-sm" @click="router.back()">返回服务列表</button>
+    <button class="btn-ghost self-start !px-0 text-sm" @click="goBack">返回服务列表</button>
     <p v-if="sourceOrderId" class="text-sm text-ink-2">续单来自订单 #{{ sourceOrderId }}，请核对当前服务价格后确认下单。</p>
     <p v-if="sourceError" role="alert" class="text-sm text-danger">{{ sourceError }}</p>
     <OrderMemoryControls v-if="authStore.isAuthenticated" v-model="memoryEnabled" :user-id="authStore.user?.id || 0" />
@@ -379,7 +390,8 @@ onMounted(async () => {
               </div>
             </div>
 
-            <button class="btn-primary mt-6" :disabled="submitting || !validHours || sourceLoading || Boolean(sourceError)" @click="handleOrder">
+            <CouponPicker :key="`${authStore.user?.id}-${service.id}-${couponRevision}`" v-model="coupon" scope="SERVICE" :total="total" @ready="couponReady = $event" />
+            <button class="btn-primary mt-6" :disabled="submitting || !validHours || !couponReady || sourceLoading || Boolean(sourceError)" @click="handleOrder">
               {{ submitting ? '正在创建订单...' : '确认从服务卡片下单' }}
             </button>
           </template>

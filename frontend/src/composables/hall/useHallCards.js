@@ -3,6 +3,7 @@ import { boosterFeeBreakdown, formatCount, formatPayoutDelay, formatPrice, getAc
 import { getHallOrderDisplayBadgeClass, getHallOrderDisplayStatus } from '@/utils/order'
 import { rawKeyFor } from '@/utils/signedImage'
 import api from '@/utils/api'
+import { matchesHallPreferences } from '@/utils/hallPreferences'
 
 /** Claimability, card metadata, prices, wait labels and permission presentation. */
 export function useHallCards(context) {
@@ -44,11 +45,7 @@ export function useHallCards(context) {
 
   const orders = computed(() => ordersStore.orders)
 
-  const hasHallOrders = computed(() => ordersStore.hasOrdersForContext('hall', {
-    page: 1,
-    pageSize: 100,
-    slim: true,
-  }))
+  const hasHallOrders = computed(() => ordersStore.hasOrdersForContext('hall', context.hallRequestOptions.value))
 
   function isOrderClaimable(order) {
     if (!order || !['PENDING', 'LOCKED'].includes(order.status) || order.claim_status !== 'OPEN' || order.is_archived) return false
@@ -59,7 +56,8 @@ export function useHallCards(context) {
   }
 
   // 大厅固定只显示「可抢」订单：非可抢/历史订单请到「我的订单」等专用页面查看。
-  const visibleCards = computed(() => orders.value.filter(isOrderClaimable).map(order => ({
+  const visibleCards = computed(() => orders.value.filter(isOrderClaimable)
+    .filter((order) => matchesHallPreferences(order, context.appliedHallPreferences.value)).map(order => ({
     order,
     price: getCardPrice(order),
   })))

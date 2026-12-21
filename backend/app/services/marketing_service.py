@@ -13,7 +13,7 @@
 券的规则
 --------
 - 满减：托管总额（不含优惠）≥ 门槛才能用；优惠不超过托管总额。
-- 适用范围：全部 / 平台商品 / 自定义发单。达人服务卡暂不支持用券。
+- 适用范围：全部 / 平台商品 / 自定义发单 / 达人服务卡。
 - 仅限首单：该用户此前没有任何未取消的订单（作为下单 / 发单人）。
 - 管理员发单不走托管，不能用券。
 - 发放：领券中心自助领取、注册自动发（新人券）、邀请返利、后台手动发放；
@@ -38,6 +38,7 @@ from app.models.marketing import (
     SCOPE_ALL,
     SCOPE_CUSTOM,
     SCOPE_PRODUCT,
+    SCOPE_SERVICE,
     STATUS_REVOKED,
     STATUS_UNUSED,
     STATUS_USED,
@@ -322,6 +323,8 @@ async def on_order_completed(db: AsyncSession, order: Order) -> None:
 
 
 def scope_for_source(order_source: str | None) -> str:
+    if order_source == "SERVICE":
+        return SCOPE_SERVICE
     return SCOPE_PRODUCT if order_source == "PRODUCT" else SCOPE_CUSTOM
 
 
@@ -341,7 +344,7 @@ def _eligibility(coupon: UserCoupon, *, scope: str, total: Decimal, has_prior: b
     if coupon.expires_at <= now:
         return "已过期"
     if coupon.scope not in (SCOPE_ALL, scope):
-        return "仅限平台商品" if coupon.scope == SCOPE_PRODUCT else "仅限自定义发单"
+        return {SCOPE_PRODUCT: "仅限平台商品", SCOPE_SERVICE: "仅限达人服务卡", SCOPE_CUSTOM: "仅限自定义发单"}.get(coupon.scope, "适用范围不符")
     if coupon.first_order_only and has_prior:
         return "仅限首单"
     threshold = _dec(coupon.min_order_amount)

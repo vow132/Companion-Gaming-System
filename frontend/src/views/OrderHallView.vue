@@ -114,7 +114,9 @@ const {
   handleHallVisibility,
   silentRefresh,
   refreshHallAfterSortChange,
-  startHallLifecycle
+  startHallLifecycle,
+  hallPreferences, hallPage, hallFilterError, hallGames, hallCategories,
+  applyHallPreferences, setHallPage, saveHallSoundPreferences, toggleHallSoundGame
 } = useOrderHallPage()
 
 provide('OrderHallCard-context', { isFullOrder, goToOrder, getDesignationBadgeLabel, isOrderClaimable, getOrderDisplayBadgeClass, getOrderDisplayStatus, buildSummary, getMetaChips, getMetaChipClass, getAcceptWaitView, getAttachment, getPublisherNickname, getOrderUnreadCount, formatShortDate })
@@ -152,6 +154,29 @@ provide('OrderHallCard-context', { isFullOrder, goToOrder, getDesignationBadgeLa
     </section>
 
     <div v-if="error" class="message-error">{{ error }}</div>
+
+    <section class="surface-card p-4" aria-label="大厅筛选与新单声音">
+      <form class="grid grid-cols-2 items-end gap-3 md:grid-cols-4" @submit.prevent="applyHallPreferences">
+        <label class="block text-sm text-ink-2">最低金额（元）<input v-model="hallPreferences.priceMin" class="input mt-1 min-h-[44px]" type="number" min="0" step="0.01" placeholder="不限" /></label>
+        <label class="block text-sm text-ink-2">最高金额（元）<input v-model="hallPreferences.priceMax" class="input mt-1 min-h-[44px]" type="number" min="0" step="0.01" placeholder="不限" /></label>
+        <label class="block text-sm text-ink-2">游戏分类<select v-model="hallPreferences.category" class="input mt-1 min-h-[44px]"><option value="">全部分类</option><option v-for="[value, label] in hallCategories" :key="value" :value="value">{{ label }}</option></select></label>
+        <label class="block text-sm text-ink-2">游戏<select v-model="hallPreferences.gameId" class="input mt-1 min-h-[44px]"><option value="">全部游戏</option><option v-for="game in hallGames" :key="game.id" :value="String(game.id)">{{ game.name }}</option></select></label>
+        <label class="block text-sm text-ink-2">订单人数<select v-model="hallPreferences.claimMode" class="input mt-1 min-h-[44px]"><option value="">全部人数</option><option value="single">单人单</option><option value="multi">多人单</option></select></label>
+        <label class="flex min-h-[44px] items-center gap-2 text-sm text-ink-1"><input v-model="hallPreferences.designatedOnly" type="checkbox" />仅看指定单</label>
+        <button type="submit" class="btn-primary min-h-[44px]" :disabled="loading">应用筛选</button>
+      </form>
+      <p v-if="hallFilterError" class="mt-3 text-sm text-danger" role="alert">{{ hallFilterError }}</p>
+      <details class="mt-4 border-t border-line-1 pt-3">
+        <summary class="cursor-pointer text-sm font-medium text-ink-1">新单声音设置</summary>
+        <label class="mt-3 flex flex-wrap items-center gap-3 text-sm text-ink-2">仅播报金额 ≥<input v-model="hallPreferences.soundMinimum" class="input min-h-[44px] !w-28" type="number" min="0" step="0.01" placeholder="不限" @change="saveHallSoundPreferences" />元</label>
+        <p class="mt-3 text-xs text-ink-3">勾选游戏后只播报这些游戏的新单；不勾选表示全部游戏。声音过滤不影响站内通知。</p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <button v-for="game in hallGames" :key="game.id" type="button" class="filter-pill min-h-[44px]"
+            :class="{ 'filter-pill-active': hallPreferences.soundGameIds.includes(Number(game.id)) }"
+            :aria-pressed="hallPreferences.soundGameIds.includes(Number(game.id))" @click="toggleHallSoundGame(game.id)">{{ game.name }}</button>
+        </div>
+      </details>
+    </section>
 
     <!-- 订单卡网格：桌面宽屏 3 列、中等屏幕 2 列、移动 1 列 -->
     <section
@@ -205,7 +230,13 @@ provide('OrderHallCard-context', { isFullOrder, goToOrder, getDesignationBadgeLa
       <router-link v-if="authStore.isBooster" :to="{ name: 'booster-desk' }" class="btn-secondary mt-4">设置可接商品</router-link>
     </section>
 
-    <!-- 今日已接单（原分页位置）：收起时只留标题栏，查看后最多展开 100 条 -->
+    <nav v-if="isAuthenticated && (ordersStore.pagination.pages > 1 || hallPage > 1)" class="flex items-center justify-between gap-3" aria-label="大厅分页">
+      <button type="button" class="btn-secondary min-h-[44px]" :disabled="loading || hallPage <= 1" @click="setHallPage(hallPage - 1)">上一页</button>
+      <span class="text-sm tabular-nums text-ink-2">{{ hallPage }} / {{ ordersStore.pagination.pages }} · {{ ordersStore.pagination.total }} 单</span>
+      <button type="button" class="btn-secondary min-h-[44px]" :disabled="loading || hallPage >= ordersStore.pagination.pages" @click="setHallPage(hallPage + 1)">下一页</button>
+    </nav>
+
+    <!-- 今日已接单：收起时只留标题栏，查看后最多展开 100 条 -->
     <section v-if="hallRecentClaimsVisible" class="surface-card p-4 sm:p-5" aria-label="今日已接单">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-base font-semibold text-ink-1">

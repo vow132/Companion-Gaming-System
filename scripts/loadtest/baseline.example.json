@@ -1,0 +1,16 @@
+{
+  "measured": false,
+  "observed_at": null,
+  "target": "SET_TEST_API_URL",
+  "scenario": "read | claim | ws",
+  "http": { "qps": null, "requests": null, "p95_ms": null, "p99_ms": null, "unexpected_rate": null },
+  "endpoints": {
+    "hall_refresh": { "qps": null, "requests": null, "p95_ms": null, "p99_ms": null },
+    "wallet_query": { "qps": null, "requests": null, "p95_ms": null, "p99_ms": null },
+    "claim_burst": { "qps": null, "requests": null, "p95_ms": null, "p99_ms": null },
+    "chat_send": { "qps": null, "requests": null, "p95_ms": null, "p99_ms": null }
+  },
+  "claims": { "accepted": null, "conflicts": null, "limited": null, "invariants_ok": null },
+  "websocket": { "authenticated_rate": null, "delivered_rate": null, "delivery_p95_ms": null, "delivery_p99_ms": null, "errors": null },
+  "thresholds": {}
+}

@@ -12,7 +12,7 @@ const TABS = [
   { key: 'USED', label: '已使用' },
   { key: 'EXPIRED', label: '已过期' },
 ]
-const SCOPE_TEXT = { ALL: '全部订单可用', PRODUCT: '平台商品可用', CUSTOM: '自定义发单可用' }
+const SCOPE_TEXT = { ALL: '全部订单可用', PRODUCT: '平台商品可用', CUSTOM: '自定义发单可用', SERVICE: '达人服务卡可用' }
 
 const tab = ref('UNUSED')
 const coupons = ref([])
@@ -127,7 +127,7 @@ onMounted(load)
                 <template v-else>有效期至 {{ formatDateTime(c.expires_at) }}</template>
               </p>
             </div>
-            <router-link v-if="c.status === 'UNUSED'" :to="c.scope === 'CUSTOM' ? { name: 'order-create' } : { name: 'boss-category' }" class="bx-btn bx-btn-ghost bx-btn-sm">去使用</router-link>
+            <router-link v-if="c.status === 'UNUSED'" :to="c.scope === 'CUSTOM' ? { name: 'order-create' } : c.scope === 'SERVICE' ? { name: 'boss-boosters' } : { name: 'boss-category' }" class="bx-btn bx-btn-ghost bx-btn-sm">去使用</router-link>
           </li>
         </ul>
       </section>

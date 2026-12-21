@@ -20,6 +20,7 @@ const end = ref(localDay(0))
 const summary = ref(null)
 const loading = ref(false)
 const error = ref('')
+const exportMessage = ref('')
 
 const month = ref(localDay(0).slice(0, 7))
 const boosters = ref([])
@@ -88,6 +89,10 @@ async function loadBoosters() {
 async function download(url, params, filename) {
   try {
     const res = await api.get(url, { params: { ...params, format: 'csv' }, responseType: 'blob' })
+    if (res.status === 202) {
+      exportMessage.value = JSON.parse(await res.data.text()).message
+      return
+    }
     const href = URL.createObjectURL(res.data)
     const link = document.createElement('a')
     link.href = href
@@ -143,6 +148,7 @@ onMounted(() => {
     </div>
 
     <p v-if="error" class="message-error mt-4">{{ error }}</p>
+    <p v-if="exportMessage" class="message-success mt-4" role="status">{{ exportMessage }}</p>
 
     <template v-if="summary">
       <div class="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="finance-snapshot">

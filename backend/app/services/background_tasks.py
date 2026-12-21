@@ -211,6 +211,34 @@ async def _recharge_sync_loop() -> None:
             logger.exception("Recharge sync scan failed")
 
 
+async def _admin_exports_loop() -> None:
+    from app.core.singleton import run_exclusive
+    from app.services.admin_export_service import process_export_jobs
+
+    while True:
+        try:
+            await run_exclusive("admin_exports", process_export_jobs, metric="admin_exports")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Admin export worker failed; will retry")
+        await asyncio.sleep(30)
+
+
+async def _history_archive_loop() -> None:
+    from app.core.singleton import run_exclusive
+    from app.services.history_archive_service import archive_history_once
+
+    while True:
+        try:
+            await run_exclusive("history_archive", archive_history_once, metric="history_archive")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("History archive copy failed; will retry")
+        await asyncio.sleep(3600)
+
+
 def start_background_tasks(*, enabled: bool = True) -> list[asyncio.Task]:
     if not enabled:
         logger.info("Embedded background tasks disabled")
@@ -223,7 +251,10 @@ def start_background_tasks(*, enabled: bool = True) -> list[asyncio.Task]:
         ("staging_cleanup", _staging_cleanup_loop),
         ("operational_alerts", _operational_alert_loop),
         ("risk_metrics", _risk_metrics_loop),
+        ("admin_exports", _admin_exports_loop),
     )
+    if settings.HISTORY_ARCHIVE_ENABLED:
+        jobs += (("history_archive", _history_archive_loop),)
     tasks = [asyncio.create_task(job(), name=f"scheduler:{name}") for name, job in jobs]
     logger.info(
         "Started %s background jobs (risk metrics interval=%ss)",

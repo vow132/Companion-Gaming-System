@@ -5,6 +5,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from sqlalchemy import event, insert, text
+from sqlalchemy.dialects import mysql
 
 from app.api.endpoints import search as search_endpoint
 from app.db import session as session_module
@@ -21,7 +22,7 @@ async def test_search_uses_replica_but_signs_on_primary(client, db_session, monk
             self.rolled_back = False
 
         async def execute(self, statement):
-            self.queries.append(str(statement))
+            self.queries.append(str(statement.compile(dialect=mysql.dialect())))
             return await db_session.execute(statement)
 
         async def rollback(self):

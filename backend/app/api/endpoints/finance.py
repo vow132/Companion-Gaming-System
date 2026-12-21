@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from app.models.admin_audit import AdminAuditLog
@@ -154,15 +154,17 @@ async def booster_income(
 ):
     today = product_local_date(datetime.now(timezone.utc))
     month = month or today.strftime("%Y-%m")
+    if format == "csv":
+        from app.services import admin_export_service
+
+        result = await admin_export_service.request_export(db, _admin, "BOOSTER_INCOME", {"month": month})
+        if isinstance(result, str):
+            return _csv_response(result, f"booster-income-{month}.csv")
+        return JSONResponse(admin_export_service.job_response(result), status_code=202)
     try:
         rows = await finance_report_service.boosters_for_month(db, month)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    if format == "csv":
-        content = finance_report_service.to_csv(rows, finance_report_service.BOOSTER_CSV_HEADERS)
-        db.add(AdminAuditLog(actor_id=_admin.id, method="GET", path="/admin/finance/booster-income",
-                             reason=f"导出打手收入月报 {month}，共 {len(rows)} 行"))
-        return _csv_response(content, f"booster-income-{month}.csv")
     return {
         "month": month,
         "items": rows,
