@@ -79,7 +79,8 @@ describe('改密码后本设备保持登录（令牌轮换）', () => {
     expect(result).toEqual({ success: true })
     expect(store.accessToken).toBe('new-access')
     expect(store.refreshToken).toBe('new-refresh')
-    expect(localStorage.getItem('access_token')).toBe('new-access')
+    // access 只存内存；refresh 轮换后写回 localStorage
+    expect(localStorage.getItem('access_token')).toBeNull()
     expect(localStorage.getItem('refresh_token')).toBe('new-refresh')
   })
 
