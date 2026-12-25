@@ -18,4 +18,5 @@ class AdminAuditLog(Base):
     session_id: Mapped[str | None] = mapped_column(String(64))
     target_ids: Mapped[dict | None] = mapped_column(JSON)
     changes: Mapped[list | None] = mapped_column(JSON)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())

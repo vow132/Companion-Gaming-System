@@ -330,6 +330,7 @@ class WalletService:
             WalletTransactionType.WITHDRAWAL_FREEZE,
             WalletTransactionType.ESCROW_HOLD,
             WalletTransactionType.DEPOSIT_HOLD,
+            WalletTransactionType.DEPOSIT_REHOLD,
             WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
             WalletTransactionType.TIP_PAYMENT,
         ):

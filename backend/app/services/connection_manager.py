@@ -584,6 +584,12 @@ class ConnectionManager:
             self._writers.pop(ws, None)
             self._outboxes.pop(ws, None)
 
+    async def flush_deliveries(self) -> None:
+        """等待当前所有异步投递队列排空（供测试确定性断言使用）。"""
+        while self._writers:
+            tasks = list(self._writers.values())
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _drop_socket(self, uid: int, ws: WebSocket, code: int, reason: str) -> None:
         try:
             async with self._lock:

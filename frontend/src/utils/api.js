@@ -67,28 +67,41 @@ export function refreshAccessToken(authStore) {
   if (pendingRefresh.has(original)) return pendingRefresh.get(original)
 
   async function rotate() {
+    let activeRefresh = original
     const alreadyRotated = () => isNewerRefresh(original, authStore.refreshToken) && authStore.accessToken
     const adopt = (tokens) => {
-      if (authStore.refreshToken === original && tokens?.access && tokens.refresh) {
+      if ((authStore.refreshToken === original || authStore.refreshToken === activeRefresh) && tokens?.access && tokens.refresh) {
         authStore.setTokens(tokens.access, tokens.refresh)
         return tokens.access
       }
       return alreadyRotated()
     }
-    const existing = alreadyRotated() || adopt(await findRefreshedTokens(original))
+    const found = await findRefreshedTokens(original)
+    const existing = alreadyRotated() || adopt(found)
     if (existing) return existing
+    if (found?.refresh && isNewerRefresh(original, found.refresh)) activeRefresh = found.refresh
     if (authStore.refreshToken !== original) throw new Error('登录会话已切换')
-    try {
-      const { data } = await axios.post(apiPath('/auth/refresh'), { refresh_token: original }, { timeout: 15000 })
+    const requestRefresh = async (token) => {
+      const { data } = await axios.post(apiPath('/auth/refresh'), { refresh_token: token }, { timeout: 15000 })
       const access = adopt({ access: data.access_token, refresh: data.refresh_token })
       if (!access) throw new Error('登录会话已切换')
       announceRefresh(authStore.accessToken, authStore.refreshToken)
       return access
+    }
+    try {
+      return await requestRefresh(activeRefresh)
     } catch (error) {
       // 无 Web Locks 的浏览器可能同时提交旧一代。读取同会话获胜者的结果。
       if (error.response?.status === 401) {
-        const fresh = alreadyRotated() || adopt(await findRefreshedTokens(original, 1500, true))
+        const retryFound = await findRefreshedTokens(original, 1500, true)
+        const fresh = alreadyRotated() || adopt(retryFound)
         if (fresh) return fresh
+        // 获胜标签页写入 localStorage 后已关闭（内存 access 为空）：用更新一代 refresh 再换一次。
+        if (retryFound?.refresh && isNewerRefresh(activeRefresh, retryFound.refresh)) {
+          activeRefresh = retryFound.refresh
+          if (authStore.refreshToken !== original) throw new Error('登录会话已切换')
+          return await requestRefresh(activeRefresh)
+        }
       }
       throw error
     }

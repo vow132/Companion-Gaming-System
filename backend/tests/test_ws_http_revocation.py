@@ -213,6 +213,7 @@ async def test_delayed_http_invalidation_preserves_newly_validated_identity(
         assert not fresh.closed.is_set()
         assert peer.connections[identity.user.id] == [(replacement.sid, fresh)]
         await peer.send_to_user(identity.user.id, {"event": "after-delayed-invalidation"})
+        await peer.flush_deliveries()
         assert any(frame.get("event") == "after-delayed-invalidation" for frame in fresh.messages)
         assert all(not any(frame.get("event") == "after-delayed-invalidation" for frame in ws.messages)
                    for ws in old_sockets)
@@ -261,6 +262,7 @@ async def test_producer_only_publish_failure_is_recovered_on_healthy_peer_withou
     _, fresh_sockets = await connect_validated((peer,), new_token)
     await asyncio.sleep(0.15)
     await peer.send_to_user(identity.user.id, {"event": "healthy-new-jwt"})
+    await peer.flush_deliveries()
     assert not fresh_sockets[0].closed.is_set()
     assert any(frame.get("event") == "healthy-new-jwt" for frame in fresh_sockets[0].messages)
 

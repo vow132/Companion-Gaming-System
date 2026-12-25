@@ -147,4 +147,12 @@ describe('跨标签页同步轮换令牌', () => {
     expect(result.refresh).toBe(refresh)
     expect(local.getItem('refresh_token')).toBeNull()
   })
+
+  it('记住登录时另一个标签页已刷新并关闭（内存无 access），回退返回 localStorage 中更新一代 refresh', async () => {
+    const original = refreshToken('session-a', 0)
+    const newerRefresh = refreshToken('session-a', 1)
+    local.setItem('refresh_token', newerRefresh)
+    const result = await findRefreshedTokens(original, 30)
+    expect(result).toEqual({ access: null, refresh: newerRefresh, remember: true })
+  })
 })

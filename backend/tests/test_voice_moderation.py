@@ -162,9 +162,21 @@ async def test_moderation_clears_only_selected_tags_and_records_reason(client, a
     assert user.voice_url == url and path.exists() and not user.profile_hidden
     assert (await client.patch(endpoint, json={"reason": "no fields"}, headers=auth_header(admin_user))).status_code == 422
     assert (await client.patch(endpoint, json={"rank_tags": [], "reason": " "}, headers=auth_header(admin_user))).status_code == 422
-    audit = await db_session.scalar(select(AdminAuditLog).where(AdminAuditLog.path.endswith("/details")).order_by(AdminAuditLog.id.desc()))
+    audit = await db_session.scalar(
+        select(AdminAuditLog)
+        .where(AdminAuditLog.path.endswith("/details"), AdminAuditLog.status_code == 200)
+        .order_by(AdminAuditLog.id.desc())
+    )
     assert audit.reason == "清除违规英雄标签"
     assert any("heroes" in change["fields"] for change in audit.changes)
+    failed_audits = (
+        await db_session.scalars(
+            select(AdminAuditLog)
+            .where(AdminAuditLog.path.endswith("/details"), AdminAuditLog.status_code != 200)
+            .order_by(AdminAuditLog.id.desc())
+        )
+    ).all()
+    assert [row.status_code for row in failed_audits] == [422, 422]
 
 
 @pytest.mark.parametrize("restriction", ["hidden", "preference", "inactive", "demoted", "replaced"])

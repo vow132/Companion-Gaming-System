@@ -10,8 +10,15 @@ from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select, update
+from sqlalchemy.exc import (
+    DataError,
+    DBAPIError,
+    IntegrityError,
+    TimeoutError as SQLAlchemyTimeoutError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import HTTPConnection
 
@@ -66,33 +73,50 @@ async def _create_admin_audit(db: AsyncSession) -> None:
         ) from exc
 
 
-async def _finalize_admin_audit(db: AsyncSession, status_code: int) -> None:
-    """把业务结果回填到独立提交的审计行（状态码追加在 changes 末尾）。
+def _status_code_for_exception(exc: BaseException) -> int:
+    """将业务/框架异常映射为准确的 HTTP 状态码用于审计记录。"""
+    if isinstance(exc, HTTPException):
+        return exc.status_code
+    if isinstance(exc, RequestValidationError):
+        return status.HTTP_422_UNPROCESSABLE_ENTITY
+    if isinstance(exc, IntegrityError):
+        return status.HTTP_409_CONFLICT
+    if isinstance(exc, DataError):
+        return status.HTTP_400_BAD_REQUEST
+    if isinstance(exc, (SQLAlchemyTimeoutError, DBAPIError)):
+        return status.HTTP_503_SERVICE_UNAVAILABLE
+    return status.HTTP_500_INTERNAL_SERVER_ERROR
 
-    模型没有 status_code 列（加列需迁移），状态码以
-    ``{"status_code": int}`` 追加在 changes 列表末尾，保留 changes[0]
-    的原有结构。回填失败只记日志：尝试记录已落库，不能让审计回填
-    掩盖业务结果或原异常。
+
+async def finalize_admin_audit(db: AsyncSession, status_code: int) -> None:
+    """把业务结果回填到独立提交的审计行（写入独立 status_code 列，不污染 changes）。
+
+    回填是幂等的（pop admin_audit_id），保证只执行一次。回填失败只记日志：
+    尝试记录已落库，不能让审计回填掩盖业务结果或原异常。
     """
-    audit_id = db.info.get("admin_audit_id")
+    audit_id = db.info.pop("admin_audit_id", None)
+    db.info.pop("admin_audit_pending_status", None)
     if audit_id is None:
         return
     try:
         log: AdminAuditLog = db.info["admin_audit"]
-        changes = list(log.changes or []) + [{"status_code": status_code}]
         async with session_module.async_session_factory() as session:
             await session.execute(
                 update(AdminAuditLog)
                 .where(AdminAuditLog.id == audit_id)
                 .values(
+                    status_code=status_code,
                     reason=(log.reason or "")[:500] or None,
                     target_ids=dict(log.target_ids) if log.target_ids is not None else None,
-                    changes=changes,
+                    changes=list(log.changes or []),
                 )
             )
             await session.commit()
     except Exception:
         logger.exception("管理员审计结果回填失败，audit_id=%s", audit_id)
+
+
+_finalize_admin_audit = finalize_admin_audit
 
 
 async def get_current_user(
@@ -259,21 +283,19 @@ async def _audited_current_user(
     """
     try:
         yield current_user
-    except HTTPException as exc:
-        await _finalize_admin_audit(db, exc.status_code)
-        raise
-    except Exception:
-        await _finalize_admin_audit(db, 500)
+    except Exception as exc:
+        await finalize_admin_audit(db, _status_code_for_exception(exc))
         raise
     if db.info.get("admin_audit_id") is not None:
         try:
             # 主会话提交前 flush，让 before_flush 捕获未落库的变更明细。
             await db.flush()
-        except Exception:
-            await _finalize_admin_audit(db, 500)
+        except Exception as exc:
+            await finalize_admin_audit(db, _status_code_for_exception(exc))
             raise
         route = request.scope.get("route")
-        await _finalize_admin_audit(db, getattr(route, "status_code", None) or 200)
+        # 延迟到主会话 commit 成功后再落状态码，避免 commit 失败却误记 200。
+        db.info["admin_audit_pending_status"] = getattr(route, "status_code", None) or 200
 
 
 async def get_current_active_user(

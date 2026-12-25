@@ -34,6 +34,10 @@ async def commit_and_run_hooks(session: AsyncSession) -> None:
     await session.commit()
     # Clear synchronously after a confirmed commit, before any hook can fail.
     session.info.pop(_ROLLBACK_ASSETS, None)
+    if session.info.get("admin_audit_id") is not None:
+        from app.api.deps import finalize_admin_audit
+
+        await finalize_admin_audit(session, session.info.pop("admin_audit_pending_status", 200))
     await drain_registry()
 
 
@@ -60,6 +64,10 @@ async def _rollback_and_cleanup(session: AsyncSession) -> None:
         await session.rollback()
     except Exception:
         logger.warning("request rollback failed before asset cleanup", exc_info=True)
+    if session.info.get("admin_audit_id") is not None:
+        from app.api.deps import finalize_admin_audit
+
+        await finalize_admin_audit(session, 500)
     callbacks = session.info.pop(_ROLLBACK_ASSETS, [])
     for factory in callbacks:
         try:

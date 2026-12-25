@@ -77,8 +77,27 @@ async def test_withdrawal_fee_snapshot_and_net_payout(
     headers = auth_header(admin_user)
     assert (await client.post(f"/admin/withdrawals/{data['id']}/review", json={"action": "approve"},
                               headers=headers)).status_code == 200
+    # 已入批次的提现禁止手工 mark-paid，须先导出再导入渠道回执完成打款结算。
     assert (await client.post(f"/admin/withdrawals/{data['id']}/mark-paid",
-                              json={"payment_reference": "fee-reconciliation"}, headers=headers)).status_code == 200
+                              json={"payment_reference": "fee-reconciliation"}, headers=headers)).status_code == 409
+    export_resp = await client.get(
+        f"/admin/withdrawals/payout-batches/{batch['id']}/export.xls",
+        headers=headers,
+    )
+    assert export_resp.status_code == 200, export_resp.text
+    receipt_csv = (
+        "账号户称,测试公司,付款账户,pay@alipay.com,订单号,FEE-BATCH-1,付款状态,全部成功\r\n"
+        "\r\n"
+        "序号,创建时间,订单号,流水号,收款账号,姓名,金额,状态,备注,失败原因\r\n"
+        f"{data['id']},2026-01-01 10:00:00,FEE-ORDER-1,fee-reconciliation,13800000000,张三,38.00,成功,GW提现单W{data['id']},\r\n"
+    ).encode("utf-8-sig")
+    receipt_resp = await client.post(
+        f"/admin/withdrawals/payout-batches/{batch['id']}/import-receipt",
+        files={"file": ("fee-receipt.csv", receipt_csv, "text/csv")},
+        headers=headers,
+    )
+    assert receipt_resp.status_code == 200, receipt_resp.text
+    assert receipt_resp.json()["success"] == 1
     assert (await client.post(f"/admin/users/{user_id}/adjust-deposit",
                               json={"delta": 5, "remark": "保证金人工追加"}, headers=headers)).status_code == 200
     totals = (await client.get("/admin/finance/summary", headers=headers)).json()["totals"]

@@ -4,11 +4,10 @@ Handles user registration, login, and token management.
 """
 
 
-import asyncio
 import logging
 import time
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, BackgroundTasks, Request, status
 from fastapi.exceptions import HTTPException
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,10 +56,6 @@ router = APIRouter(prefix="/auth", tags=["认证"])
 logger = logging.getLogger(__name__)
 
 
-# 后台发信任务强引用（事件循环只持弱引用，防任务被 GC，模式同 post_commit）
-_password_reset_tasks: set[asyncio.Task[None]] = set()
-
-
 async def _send_password_reset_code(email: str, ip: str) -> None:
     """找回密码发信（后台独立会话）：账号不存在/停用/冷却/邮件未配置
     一律静默，只记日志。请求路径同步发信时，耗时与 429/503 报错都能
@@ -81,7 +76,12 @@ async def _send_password_reset_code(email: str, ip: str) -> None:
 
 
 @router.post("/password-reset/code", response_model=MessageResponse, summary="获取找回密码验证码")
-async def send_password_reset_code(payload: EmailCodeRequest, db: DatabaseSession, request: Request):
+async def send_password_reset_code(
+    payload: EmailCodeRequest,
+    db: DatabaseSession,
+    request: Request,
+    background_tasks: BackgroundTasks,
+):
     ip = client_ip_from_request(request)
     email = email_code_service.normalize_email(str(payload.email))
     await enforce_key_limit(f"password_reset_code:ip:{ip}", 10, 3600, code="email_code_rate_limited")
@@ -92,9 +92,7 @@ async def send_password_reset_code(payload: EmailCodeRequest, db: DatabaseSessio
         payload.captcha_id, payload.captcha_code, "register"
     ):
         raise HTTPException(400, detail={"code": "captcha_invalid", "message": "图形验证码错误或已过期"})
-    task = asyncio.create_task(_send_password_reset_code(email, ip))
-    _password_reset_tasks.add(task)
-    task.add_done_callback(_password_reset_tasks.discard)
+    background_tasks.add_task(_send_password_reset_code, email, ip)
     return MessageResponse(message="若邮箱对应有效账号，验证码已发送，请检查邮箱", success=True)
 
 

@@ -129,10 +129,13 @@ export function announceRefresh(access, refresh) {
 export async function findRefreshedTokens(original, waitMs = SHARE_TIMEOUT_MS, waitForRemembered = false) {
   const stored = readStoredTokens()
   if (stored.access && isNewerRefresh(original, stored.refresh)) return stored
+  // access 仅存内存时，记住登录的另一个标签页可能已把新 refresh 写入 localStorage 后关闭。
+  let fallbackRefresh = stored.remember && isNewerRefresh(original, stored.refresh) ? stored.refresh : null
   const claims = refreshClaims(original)
-  if (!claims || (stored.remember && !waitForRemembered)) return null
+  if (!claims) return fallbackRefresh ? { access: null, refresh: fallbackRefresh, remember: true } : null
+  if (stored.remember && !waitForRemembered && !fallbackRefresh) return null
   const bus = getChannel()
-  if (!bus) return null
+  if (!bus) return fallbackRefresh ? { access: null, refresh: fallbackRefresh, remember: true } : null
   return new Promise((resolve) => {
     const finish = (tokens) => {
       clearTimeout(timer)
@@ -146,8 +149,11 @@ export async function findRefreshedTokens(original, waitMs = SHARE_TIMEOUT_MS, w
     function onStorage() {
       const next = readStoredTokens()
       if (next.access && isNewerRefresh(original, next.refresh)) finish(next)
+      else if (next.remember && isNewerRefresh(original, next.refresh)) fallbackRefresh = next.refresh
     }
-    const timer = setTimeout(() => finish(null), waitMs)
+    const timer = setTimeout(() => {
+      finish(fallbackRefresh ? { access: null, refresh: fallbackRefresh, remember: true } : null)
+    }, waitMs)
     globalThis.addEventListener?.('storage', onStorage)
     bus.addEventListener('message', receive)
     bus.postMessage({ type: 'rotation-request', sid: claims.sid, gen: claims.gen || 0 })

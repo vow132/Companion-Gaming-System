@@ -323,7 +323,7 @@ async def test_actual_admin_cancellation_clears_hint_after_commit(db_session, ca
     await service.accept_order(order.id, boosters[0])
     await db_session.commit()
     assert await claim_cache_service.is_full(order.id)
-    await service.cancel_order_by_admin(order.id)
+    await service.cancel_order_by_admin(order.id, reason="管理员取消清理缓存测试")
     await db_session.commit()
     assert not await claim_cache_service.is_full(order.id)
     assert redis_client.key("order", "claim_full", order.id) not in cache_redis.values
