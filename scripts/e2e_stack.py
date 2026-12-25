@@ -41,7 +41,15 @@ results = []
 
 def redis_code(cid):
     prefix = ENV.get("REDIS_KEY_PREFIX", "gbp:")
-    return compose("exec", "-T", "redis", "redis-cli", "HGET", f"{prefix}captcha:{cid}", "code").strip()
+    args = ["exec", "-T"]
+    password = ENV.get("REDIS_PASSWORD", "")
+    if password:
+        args += ["-e", f"REDISCLI_AUTH={password}"]
+    args += ["redis", "redis-cli"]
+    if password:
+        args.append("--no-auth-warning")
+    args += ["HGET", f"{prefix}captcha:{cid}", "code"]
+    return compose(*args).strip()
 
 async def main():
     async with httpx.AsyncClient(timeout=20, trust_env=False) as c:

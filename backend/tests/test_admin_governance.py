@@ -20,7 +20,7 @@ from app.db import session as session_module
 from app.models.withdrawal import WithdrawalChannel, WithdrawalRequest, WithdrawalStatus
 from app.models.withdrawal_payout_batch import WithdrawalPayoutBatch, WithdrawalPayoutCategory
 from app.services import admin_export_service, fund_approval_service, support_queue_service
-from app.services.admin_security import permitted
+from app.services.admin_security import authorize_admin_business, permitted
 from app.services.wallet_service import WalletService
 from app.services.withdrawal_payout_service import WithdrawalPayoutService
 from tests.conftest import auth_header
@@ -52,6 +52,20 @@ def test_support_role_is_a_strict_allowlist():
     assert not permitted(admin, "/api/v1/admin/after-sales/3/review", "DELETE")
     assert not permitted(admin, "/api/v1/admin/after-sales/3/transfer", "POST")
     assert not permitted(admin, "/api/v1/admin/after-sales-payments", "GET")
+
+
+@pytest.mark.parametrize("role", ["SUPPORT", "OPERATOR"])
+@pytest.mark.parametrize("path", [
+    "/api/v1/orders/+123/refund",
+    "/api/v1/orders/1_23/cancel",
+    "/api/v1/orders/%20123/refund",
+    "/api/v1/orders/123%20/cancel",
+])
+async def test_authorize_admin_business_blocks_coerced_order_ids(role, path):
+    admin = SimpleNamespace(id=1, role=UserRole.ADMIN, admin_role=role, token_version=1)
+    with pytest.raises(HTTPException) as exc:
+        await authorize_admin_business(admin, path, "PUT", "sid-test")
+    assert exc.value.status_code == 403
 
 
 async def test_support_http_can_query_basics_but_cannot_see_wallet(client, admin_user, db_session):

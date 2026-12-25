@@ -931,7 +931,7 @@ class OrderCancellationMixin:
         order: Order,
         *,
         reason: str,
-        close_as_completed_if_settled: bool = False,
+        close_as_completed_if_settled: bool = True,
     ) -> Order:
         """对调用方已锁定的订单统一执行取消及幂等资金清理。"""
         if order.status == OrderStatus.COMPLETED:
@@ -1017,8 +1017,9 @@ class OrderCancellationMixin:
             and close_as_completed_if_settled
             and original_status != OrderStatus.CANCELLED
         ):
-            # 管理员关闭剩余名额时，有已结算记录则收口完成：保留已结算
-            # 交付凭证，claimed_count/booster_id 只指向已结算名额。
+            # 有已结算名额时关闭剩余名额一律收口为 COMPLETED：保留已结算
+            # 交付凭证，claimed_count/booster_id 只指向已结算名额，
+            # 并补齐与自动完成一致的营销返利和服务单量统计。
             order.status = OrderStatus.COMPLETED
             order.completed_at = now
             settled_claims = [
@@ -1029,6 +1030,15 @@ class OrderCancellationMixin:
             order.claimed_count = len(settled_claims)
             if settled_claims:
                 order.booster_id = min(settled_claims, key=lambda c: c.id).booster_id
+            from app.services import marketing_service
+
+            await marketing_service.on_order_completed(self._db, order)
+            if order.service_id is not None:
+                await self._db.execute(
+                    update(BoosterService)
+                    .where(BoosterService.id == order.service_id)
+                    .values(order_count=BoosterService.order_count + 1)
+                )
         else:
             order.delivery_attachments = None
             order.delivery_note = None

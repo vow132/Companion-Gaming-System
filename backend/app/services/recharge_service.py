@@ -142,6 +142,11 @@ async def create_recharge_order(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="充值金额必须大于 0",
         )
+    if amount > Decimal("9999999999.99"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="充值金额超出系统上限",
+        )
 
     await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
     window_start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=PENDING_RECHARGE_WINDOW_HOURS)

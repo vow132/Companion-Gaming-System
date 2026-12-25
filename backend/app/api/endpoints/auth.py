@@ -555,8 +555,11 @@ async def login(
             remember=credentials.remember_device,
         )
 
-    # 需要邮箱验证码：60 秒内刚发过就复用那封邮件（重复点登录不会卡住）
+    # 需要邮箱验证码：60 秒内刚发过就复用那封邮件（重复点登录不会卡住）；
+    # 若该 challenge_id 已被消费，则必须重新签发，防止把新验证码绑到已失效挑战上。
     recent = await email_code_service.recent_login_challenge(db, user.email)
+    if recent is not None and await _challenge_is_consumed(recent[0]):
+        recent = None
     if recent is not None:
         challenge_id, resend_after = recent
     else:
@@ -591,6 +594,8 @@ async def login_verify(
     db: DatabaseSession,
     request: Request,
 ) -> TokenResponse:
+    from sqlalchemy import select
+
     ip = client_ip_from_request(request)
     await enforce_key_limit(f"login_verify:ip:{ip}", 30, 60, code="login_rate_limited")
     user, claims = await _load_challenge(db, payload.challenge_token)
@@ -598,6 +603,8 @@ async def login_verify(
     # 账号/cid 维度限流：仅 IP 限流时代理池可对单账号无限撞验证码
     await enforce_key_limit(f"login_verify:user:{user.id}", 10, 600, code="login_rate_limited")
     await enforce_key_limit(f"login_verify:cid:{cid}", 10, 600, code="login_rate_limited")
+    # 串行化同一用户的 login/verify 与 login/resend，并延后到提交后再写 Redis 消费标记。
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
     await email_code_service.verify(
         db,
         email=user.email,
@@ -605,8 +612,8 @@ async def login_verify(
         code=payload.code,
         challenge_id=cid,
     )
-    # 核验成功即消费挑战：同一 challenge_token 不能再重发或换新会话
-    await _consume_challenge(cid)
+    # 核验成功在事务提交后消费挑战：避免 DB 回滚时 Redis 提前毒化导致 60 秒锁死。
+    await run_after_commit(lambda cid=cid: _consume_challenge(cid))
     if not user.is_verified:
         # 收到了发往账号邮箱的验证码 = 邮箱真实可用
         user.is_verified = True
@@ -630,6 +637,9 @@ async def login_resend(
     db: DatabaseSession,
     request: Request,
 ) -> EmailCodeSentResponse:
+    from sqlalchemy import select
+    from app.models.email_code import EmailCode
+
     ip = client_ip_from_request(request)
     await enforce_key_limit(f"login_resend:ip:{ip}", 10, 600, code="email_code_rate_limited")
     user, claims = await _load_challenge(db, payload.challenge_token)
@@ -643,6 +653,20 @@ async def login_resend(
         )
     setting = await get_or_create_site_setting(db)
     if not setting.login_email_code_required:
+        raise _challenge_expired()
+    # 串行化同一用户的 verify 与 resend，防止已核验的 cid 仍发出新码。
+    await db.execute(select(User.id).where(User.id == user.id).with_for_update())
+    consumed_row = await db.scalar(
+        select(EmailCode.id)
+        .where(
+            EmailCode.email == email_code_service.normalize_email(user.email),
+            EmailCode.purpose == "login",
+            EmailCode.challenge_id == cid,
+            EmailCode.consumed_at.is_not(None),
+        )
+        .limit(1)
+    )
+    if consumed_row is not None or await _challenge_is_consumed(cid):
         raise _challenge_expired()
     await email_code_service.issue_and_send(
         db, setting, email=user.email, purpose="login", ip_address=ip,

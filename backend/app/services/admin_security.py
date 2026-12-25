@@ -129,18 +129,26 @@ async def authorize_admin_business(user, path: str, method: str, sid: str) -> No
     suffix = _normalize_path(path).removeprefix(settings.API_V1_PREFIX)
     if method not in ("POST", "PUT", "PATCH", "DELETE"):
         return
-    if re.match(r"^/orders/[0-9]+(?:/|$)", suffix):
-        if suffix.endswith("/claim-control") and method == "PUT" and admin_role(user) == "OPERATOR":
+    if suffix in ("/orders", "/orders/", "/orders/create", "/orders/analyze"):
+        if admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
+            raise HTTPException(403, "当前管理员岗位没有发单权限")
+        return
+    if suffix.startswith("/orders/"):
+        parts = suffix.split("/")
+        # 无论 path param 是 +123 / %20123 / 1_23 等 Pydantic 可强转写法，均进入岗位与复验拦截。
+        tail = "/" + "/".join(parts[3:]) if len(parts) > 3 else ""
+        if tail == "/claim-control" and method == "PUT" and admin_role(user) == "OPERATOR":
             return  # The endpoint checks the individual action before changing intake or funds.
-        if re.fullmatch(r"/orders/[0-9]+/attachments(?:/[0-9]+)?", suffix) and method in ("POST", "DELETE"):
+        if (
+            tail == "/attachments"
+            or (len(parts) == 5 and parts[3] == "attachments" and parts[4])
+        ) and method in ("POST", "DELETE"):
             if admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
                 raise HTTPException(403, "当前管理员岗位没有此操作权限")
             return
         if admin_role(user) not in ("SUPER_ADMIN", "FINANCE"):
             raise HTTPException(403, "订单资金与结算操作仅限财务或超级管理员")
         await require_reauth(user, sid)
-    elif suffix in ("/orders", "/orders/", "/orders/create", "/orders/analyze") and admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
-        raise HTTPException(403, "当前管理员岗位没有发单权限")
 
 
 def _key(user, sid: str) -> str:

@@ -173,6 +173,16 @@ class ConnectionManager:
                 await self._bus_failure_task
             self._bus_failure_task = None
         self._bus_unavailable_since = None
+        # 在宣布订阅就绪前先注册 worker 路由键，避免首批连接落入未注册盲窗。
+        client = redis_client.get_redis()
+        if client is not None:
+            with contextlib.suppress(Exception):
+                now = time.time()
+                async with client.pipeline(transaction=True) as pipe:
+                    pipe.zadd(self._workers_key(), {self._worker_id: now})
+                    pipe.zadd(self._routed_workers_key(), {self._worker_id: now})
+                    pipe.expire(self._routed_workers_key(), _PRESENCE_TTL_SECONDS)
+                    await pipe.execute()
         self._subscription_ready.set()
 
     # ── 跨进程（Redis）支持 ───────────────────────────────────────────
@@ -660,6 +670,7 @@ class ConnectionManager:
             async with self._lock:
                 user_ids = [str(uid) for uid in self.connections]
 
+        snapshot_uids = set(user_ids)
         key = self._presence_key()
         temporary_key = key + ":tmp"
         # 先清残留临时集；正式集直到 rename 才被原子替换。
@@ -684,6 +695,25 @@ class ConnectionManager:
                     pipe.expire(
                         self._user_route_key(uid), _PRESENCE_TTL_SECONDS
                     )
+                await pipe.execute()
+
+        # 补偿 rename/delete 窗口内发生的并发连接与断开，避免丢失或复活。
+        async with self._lock:
+            current_uids = {str(uid) for uid in self.connections}
+        added_uids = sorted(current_uids - snapshot_uids)
+        removed_uids = sorted(snapshot_uids - current_uids)
+        if added_uids or removed_uids:
+            async with client.pipeline(transaction=False) as pipe:
+                if added_uids:
+                    pipe.sadd(key, *added_uids)
+                    pipe.expire(key, _PRESENCE_TTL_SECONDS)
+                    for uid in added_uids:
+                        pipe.sadd(self._user_route_key(uid), self._worker_id)
+                        pipe.expire(self._user_route_key(uid), _PRESENCE_TTL_SECONDS)
+                if removed_uids:
+                    pipe.srem(key, *removed_uids)
+                    for uid in removed_uids:
+                        pipe.srem(self._user_route_key(uid), self._worker_id)
                 await pipe.execute()
 
         async with client.pipeline(transaction=True) as pipe:
@@ -718,7 +748,7 @@ class ConnectionManager:
         async with self._lock:
             if user_id in self.connections:
                 return
-        # 不持全局锁做 Redis I/O；释放锁后的重连竞态由 15s 心跳自愈。
+        # 不持全局锁做 Redis I/O；若期间发生重连，立即补回在线与路由键。
         with contextlib.suppress(Exception):
             async with client.pipeline(transaction=False) as pipe:
                 pipe.srem(self._presence_key(), str(user_id))
@@ -726,6 +756,10 @@ class ConnectionManager:
                 await asyncio.wait_for(
                     pipe.execute(), _PRESENCE_REMOVE_TIMEOUT_SECONDS
                 )
+        async with self._lock:
+            reconnected = user_id in self.connections
+        if reconnected:
+            await self._presence_add(user_id)
 
     async def connect(
         self, user_id: int, websocket: WebSocket, sid: str = "", *, auth_epoch: tuple[int, int] | None = None,

@@ -40,6 +40,7 @@ from app.models.withdrawal_payout_batch import (
     WithdrawalPayoutBatchStatus,
     WithdrawalPayoutCategory,
 )
+from app.services.fund_lock_service import lock_fund_users
 from app.services.withdrawal_channel_service import (
     CHANNEL_LABELS,
     get_or_create_withdrawal_channel_settings,
@@ -761,6 +762,19 @@ class WithdrawalPayoutService:
                 detail=f"回执文件解析失败：{exc}",
             ) from exc
 
+        # 统一采用 User -> Batch -> WithdrawalRequest -> Wallet 锁顺序，
+        # 提前按 user_id 升序锁定批次全部提现归属人，避免与 admin.id 交错引发 AB-BA 死锁。
+        pre_user_ids = {
+            int(uid)
+            for uid in (
+                await self._db.execute(
+                    select(WithdrawalRequest.user_id).where(
+                        WithdrawalRequest.payout_batch_id == batch_id
+                    )
+                )
+            ).scalars().all()
+        }
+        await lock_fund_users(self._db, pre_user_ids)
         batch = await self._lock_batch(batch_id)
         # 未导出就导回执会锁死批次编辑；已关账再导会重开批次并覆写
         # 对账元数据（imported_by/reference_no），一律直接拒绝。
@@ -777,6 +791,11 @@ class WithdrawalPayoutService:
 
         # 匹配池包含批次内全部提现（含终态），好让重复导入时能命中并安全跳过。
         items = await self._load_batch_items(batch_id, lock=True)
+        if not {int(item.user_id) for item in items}.issubset(pre_user_ids):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="批次提现单列表已变更，请刷新后重新导入回执",
+            )
         item_by_id = {item.id: item for item in items}
 
         # ---- 阶段一：完整匹配（此阶段绝不动钱）----
@@ -807,7 +826,7 @@ class WithdrawalPayoutService:
                     exception_kinds[index] = "CONFLICT"
                     item.receipt_issue = "同一回执中渠道状态互相矛盾，请核对后补导"
                     item = None
-                if item is not None and item.id in consumed:
+                if item is not None and row["status"] != "UNKNOWN" and item.id in consumed:
                     if row["status"] == "SUCCESS" and (
                         item.status == WithdrawalStatus.PAID
                         or item.id in success_consumed

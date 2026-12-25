@@ -33,8 +33,12 @@ workers=$cpus
 (( workers > 8 )) && workers=8
 redis_mb=256
 (( mem_mb < 4096 )) && redis_mb=128
+db_mem_mb=$(( pool_mb + 1024 ))
+redis_mem_mb=$(( redis_mb + 256 ))
+backend_mem_mb=$(( workers * 400 + 512 ))
+(( backend_mem_mb < 1536 )) && backend_mem_mb=1536
 
-python3 - "$pool_mb" "$workers" "$redis_mb" "${1:-}" <<'PY'
+python3 - "$pool_mb" "$workers" "$redis_mb" "$db_mem_mb" "$redis_mem_mb" "$backend_mem_mb" "${1:-}" <<'PY'
 import base64
 import os
 import re
@@ -42,7 +46,7 @@ import secrets
 import sys
 import tempfile
 
-pool_mb, workers, redis_mb, option = sys.argv[1:]
+pool_mb, workers, redis_mb, db_mem_mb, redis_mem_mb, backend_mem_mb, option = sys.argv[1:]
 root_pw, db_pw, secret, admin_pw = (secrets.token_urlsafe(n) for n in (24, 24, 48, 12))
 enc_keys = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
 text = open(".env.example", encoding="utf-8").read()
@@ -56,6 +60,9 @@ values = {
     "MYSQL_INNODB_BUFFER_POOL_SIZE": f"{pool_mb}M",
     "WEB_CONCURRENCY": workers,
     "REDIS_MAXMEMORY": f"{redis_mb}mb",
+    "DB_MEM_LIMIT": f"{db_mem_mb}m",
+    "REDIS_MEM_LIMIT": f"{redis_mem_mb}m",
+    "BACKEND_MEM_LIMIT": f"{backend_mem_mb}m",
     "REDIS_PASSWORD": secrets.token_urlsafe(24),
 }
 for key, value in values.items():

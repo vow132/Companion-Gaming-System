@@ -852,11 +852,6 @@ class WalletService:
 
         order_id = order.id
         tx_type = WalletTransactionType.ORDER_INCOME
-        existing = await self._find_order_transaction(
-            order_id, booster_id, tx_type
-        )
-        if existing is not None:
-            return None
 
         if payout_amount is not None:
             income = calculate_order_income(order, payout_amount)
@@ -1296,36 +1291,46 @@ class WalletService:
         historical_hold = max(-_to_decimal(historical_hold), _ZERO)
         if historical_hold <= _ZERO:
             return None
-        if target_total is not None:
-            target_total = min(target_total, historical_hold)
+        effective_target = (
+            min(target_total, historical_hold)
+            if target_total is not None
+            else historical_hold
+        )
 
         outstanding = await self._outstanding_compensation_hold(
             locked.id,
             order_id=order_id,
             booster_id=booster_id,
         )
-        requested = amount
-        if target_total is not None:
-            requested = min(
-                requested,
-                max(target_total - outstanding, _ZERO),
-            )
+        requested = min(amount, max(effective_target - outstanding, _ZERO))
         if requested <= _ZERO:
             return None
 
-        available = max(_to_decimal(locked.available_balance), _ZERO)
-        actual = min(requested, available)
+        from app.services.after_sale_service import pending_refund_reserve
+        from app.services.marketing_service import invite_reward_reserve
+
+        reserve = await pending_refund_reserve(self._db, locked.user_id)
+        reserve += await invite_reward_reserve(self._db, locked.user_id)
+        available_reserve_gap = max(
+            reserve - max(_to_decimal(locked.deposit_balance), _ZERO),
+            _ZERO,
+        )
+        reholdable = max(
+            _to_decimal(locked.available_balance) - available_reserve_gap,
+            _ZERO,
+        )
+        actual = min(requested, reholdable)
         if actual < requested:
             logger.warning(
                 "Order %s compensation rehold for booster %s insufficient: "
-                "requested %s, available %s, actual %s, outstanding %s, target %s",
+                "requested %s, reholdable %s, actual %s, outstanding %s, target %s",
                 order_id,
                 booster_id,
                 requested,
-                available,
+                reholdable,
                 actual,
                 outstanding,
-                target_total,
+                effective_target,
             )
         if actual <= _ZERO:
             return None
@@ -1955,6 +1960,16 @@ class WalletService:
         reject: status -> REJECTED, frozen amount unfrozen back to
         available balance with a WITHDRAWAL_REFUND ledger entry.
         """
+        # 统一采用 User -> WithdrawalRequest -> Wallet 锁顺序，避免与审批流程 AB-BA 死锁。
+        owner_id = await self._db.scalar(
+            select(WithdrawalRequest.user_id).where(WithdrawalRequest.id == withdrawal_id)
+        )
+        if owner_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="提现记录不存在",
+            )
+        await lock_fund_users(self._db, [owner_id])
         result = await self._db.execute(
             select(WithdrawalRequest)
             .where(WithdrawalRequest.id == withdrawal_id)
@@ -2029,6 +2044,16 @@ class WalletService:
         Admin marks an APPROVED withdrawal as PAID: deducts the frozen
         amount, accumulates total_withdrawn and records the payout.
         """
+        # 统一采用 User -> WithdrawalRequest -> Wallet 锁顺序，避免与审批流程 AB-BA 死锁。
+        owner_id = await self._db.scalar(
+            select(WithdrawalRequest.user_id).where(WithdrawalRequest.id == withdrawal_id)
+        )
+        if owner_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="提现记录不存在",
+            )
+        await lock_fund_users(self._db, [owner_id])
         result = await self._db.execute(
             select(WithdrawalRequest)
             .where(WithdrawalRequest.id == withdrawal_id)

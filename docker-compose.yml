@@ -13,7 +13,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    mem_limit: ${DB_MEM_LIMIT:-2g}
+    mem_limit: ${DB_MEM_LIMIT:-4g}
     cpus: ${DB_CPUS:-2.0}
     image: ${MYSQL_IMAGE:-mysql:8.4}
     restart: unless-stopped
@@ -58,7 +58,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    mem_limit: ${REDIS_MEM_LIMIT:-512m}
+    mem_limit: ${REDIS_MEM_LIMIT:-768m}
     cpus: ${REDIS_CPUS:-0.5}
     image: ${REDIS_IMAGE:-redis:7.2-alpine}
     restart: unless-stopped
@@ -88,11 +88,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    mem_limit: ${BACKEND_MEM_LIMIT:-2g}
+    mem_limit: ${BACKEND_MEM_LIMIT:-4g}
     cpus: ${BACKEND_CPUS:-2.0}
-    tmpfs:
-      - /tmp
-    image: ${BACKEND_IMAGE:?必须设置 BACKEND_IMAGE 为不可变镜像（tag@sha256:digest）}
+    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:sha-required}
     restart: unless-stopped
     environment: &backend-environment
       TZ: ${TZ:-UTC}
@@ -185,9 +183,7 @@ services:
       - no-new-privileges:true
     mem_limit: ${SCHEDULER_MEM_LIMIT:-1g}
     cpus: ${SCHEDULER_CPUS:-1.0}
-    tmpfs:
-      - /tmp
-    image: ${BACKEND_IMAGE:?必须设置 BACKEND_IMAGE 为不可变镜像（tag@sha256:digest）}
+    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:sha-required}
     restart: unless-stopped
     init: true
     command: ["python", "-m", "scripts.scheduler_worker"]
@@ -264,7 +260,7 @@ services:
     mem_limit: ${RESTORE_DRILL_MEM_LIMIT:-2g}
     cpus: ${RESTORE_DRILL_CPUS:-1.0}
     profiles: ["restore-drill"]
-    image: ${BACKEND_IMAGE:?必须设置 BACKEND_IMAGE 为不可变镜像（tag@sha256:digest）}
+    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:sha-required}
     restart: unless-stopped
     entrypoint: ["sh", "/app/scripts/restore-entrypoint.sh"]
     command: ["python", "-m", "scripts.restore_drill_worker"]
@@ -308,10 +304,10 @@ services:
     cpus: ${FRONTEND_CPUS:-0.5}
     read_only: true
     tmpfs:
-      - /tmp
-      - /var/cache/nginx
-      - /var/run
-    image: ${FRONTEND_IMAGE:?必须设置 FRONTEND_IMAGE 为不可变镜像（tag@sha256:digest）}
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /var/cache/nginx:uid=1001,gid=1001,mode=0755
+      - /var/run:uid=1001,gid=1001,mode=0755
+    image: ${FRONTEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-frontend:sha-required}
     restart: unless-stopped
     ports:
       # 只绑定宿主机回环：生产必须经已备案域名的宿主 nginx 反代访问。

@@ -28,6 +28,15 @@ _PAIR_SUBQUERY = """
 """
 
 
+_ALL_PAIR_SUBQUERY = """
+    SELECT p.conversation_id AS conversation_id,
+           MIN(p.user_id) AS lo, MAX(p.user_id) AS hi
+    FROM conversation_participants p
+    GROUP BY p.conversation_id
+    HAVING COUNT(*) = 2
+"""
+
+
 def upgrade():
     op.add_column("conversations", sa.Column("private_user_low_id", sa.Integer(), nullable=True))
     op.add_column("conversations", sa.Column("private_user_high_id", sa.Integer(), nullable=True))
@@ -52,6 +61,29 @@ def upgrade():
         SET c.private_user_low_id = pair.lo,
             c.private_user_high_id = pair.hi
         WHERE c.type = 'PRIVATE'
+    """)
+    # 第二遍回填历史「恰好 2 名参与者且含管理员」的 PRIVATE 会话，
+    # 排除第一遍已占用 pair 键的组合，避免唯一约束冲突。
+    op.execute(f"""
+        UPDATE conversations c
+        JOIN ({_ALL_PAIR_SUBQUERY}) pair ON pair.conversation_id = c.id
+        JOIN (
+            SELECT MAX(c2.id) AS keep_id, pair2.lo AS lo, pair2.hi AS hi
+            FROM conversations c2
+            JOIN ({_ALL_PAIR_SUBQUERY}) pair2 ON pair2.conversation_id = c2.id
+            WHERE c2.type = 'PRIVATE' AND c2.private_user_low_id IS NULL
+            GROUP BY pair2.lo, pair2.hi
+        ) keep ON keep.keep_id = c.id
+        LEFT JOIN (
+            SELECT private_user_low_id AS lo, private_user_high_id AS hi
+            FROM conversations
+            WHERE private_user_low_id IS NOT NULL AND private_user_high_id IS NOT NULL
+        ) used ON used.lo = pair.lo AND used.hi = pair.hi
+        SET c.private_user_low_id = pair.lo,
+            c.private_user_high_id = pair.hi
+        WHERE c.type = 'PRIVATE'
+          AND c.private_user_low_id IS NULL
+          AND used.lo IS NULL
     """)
     op.create_unique_constraint(
         "uq_conversations_private_pair", "conversations",

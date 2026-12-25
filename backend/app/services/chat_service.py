@@ -8,10 +8,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException, UploadFile, status
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, joinedload, noload, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.security import escape_like
 from app.core.title_rules import apply_title_replacements
@@ -1228,6 +1229,35 @@ class ChatService:
         else:
             query = query.where(Conversation.order_id == order_id)
 
+        if conversation_type == ConversationType.PRIVATE:
+            low_id, high_id = sorted((user_id, target_user_id))
+            pair_id = await self._db.scalar(
+                select(Conversation.id)
+                .where(
+                    Conversation.type == ConversationType.PRIVATE,
+                    Conversation.order_id.is_(None),
+                    Conversation.private_user_low_id == low_id,
+                    Conversation.private_user_high_id == high_id,
+                )
+                .order_by(Conversation.id.desc())
+                .limit(1)
+            )
+            if pair_id is not None:
+                return await self._get_conversation_or_404(pair_id)
+            # 仅回退到尚未回填 pair 键、且不含第三方的历史两人私聊，
+            # 防止把已拉入管理员/第三方的三人会话当成双人私聊劫持。
+            other_participant = aliased(ConversationParticipant)
+            query = query.where(
+                Conversation.private_user_low_id.is_(None),
+                Conversation.private_user_high_id.is_(None),
+                ~exists(
+                    select(1).where(
+                        other_participant.conversation_id == Conversation.id,
+                        other_participant.user_id.not_in((user_id, target_user_id)),
+                    )
+                ),
+            )
+
         if (
             conversation_type == ConversationType.ORDER
             and order_id is not None
@@ -1260,30 +1290,65 @@ class ChatService:
         *,
         for_update: bool = False,
     ) -> Conversation:
-        # 冲突恢复路径须整条锁定当前读：selectinload 的额外快照读在
-        # REPEATABLE READ 下看不到并发提交的赢家会话及参与者。
-        participants_loader = (
-            joinedload(Conversation.participants).joinedload(
-                ConversationParticipant.user
+        if for_update:
+            # 拆分锁定读取，避免 7 表 LEFT OUTER JOIN ... FOR UPDATE
+            # 意外锁住 orders/games/booster_services/users 引发行锁竞争与死锁。
+            conversation = (
+                await self._db.execute(
+                    select(Conversation)
+                    .options(noload(Conversation.order), noload(Conversation.participants))
+                    .where(Conversation.id == conversation_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if conversation is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="会话不存在",
+                )
+            participants = list(
+                (
+                    await self._db.execute(
+                        select(ConversationParticipant)
+                        .options(selectinload(ConversationParticipant.user))
+                        .where(ConversationParticipant.conversation_id == conversation_id)
+                        .order_by(ConversationParticipant.id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
+                )
+                .scalars()
+                .all()
             )
-            if for_update
-            else selectinload(Conversation.participants).joinedload(
-                ConversationParticipant.user
+            set_committed_value(conversation, "participants", participants)
+            order_obj = (
+                (
+                    await self._db.execute(
+                        select(Order)
+                        .where(Order.id == conversation.order_id)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one_or_none()
+                if conversation.order_id is not None
+                else None
             )
-        )
+            set_committed_value(conversation, "order", order_obj)
+            return conversation
+
         query = (
             select(Conversation)
             .options(
                 joinedload(Conversation.order),
-                participants_loader,
+                selectinload(Conversation.participants).joinedload(
+                    ConversationParticipant.user
+                ),
             )
             .where(Conversation.id == conversation_id)
             # 始终 populate_existing：其它路径 noload 写入 identity map
             # 的 None/[] 不能污染本次加载。
             .execution_options(populate_existing=True)
         )
-        if for_update:
-            query = query.with_for_update()
 
         result = await self._db.execute(query)
         conversation = result.scalars().unique().one_or_none()

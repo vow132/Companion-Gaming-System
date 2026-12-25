@@ -113,6 +113,12 @@ export const useChatStore = defineStore('chat', () => {
     return authStore.isCurrentSession(context)
   }
 
+  function isCurrentWsAuthContext(context) {
+    // 多标签页共享 BroadcastChannel 刷新会轮换内存 accessToken，
+    // 只要 sessionGeneration 未变仍属同一登录会话，不能让旧标签页 WS 永久断开。
+    return authStore.isCurrentSession(context, { requireSameToken: false })
+  }
+
   // 冷加载竞态：/auth/me 未返回时 user 为空，此时发出的请求落地后会被
   // isCurrentAuthContext 判为跨会话而静默丢弃（移动端消息中心偶发
   // 「暂无对话」、刷新会话页偶发「会话不存在」的根因）。先等 auth 初始化
@@ -1041,7 +1047,7 @@ export const useChatStore = defineStore('chat', () => {
     const token = authStore.accessToken
     const authContext = captureAuthContext()
 
-    if (!token || !isCurrentAuthContext(authContext)) {
+    if (!token || !isCurrentWsAuthContext(authContext)) {
       return
     }
 
@@ -1087,7 +1093,7 @@ export const useChatStore = defineStore('chat', () => {
       socket.value = null
       socketStatus.value = 'disconnected'
       recoveryInFlight = false
-      if (shouldReconnect && authStore.accessToken && isCurrentAuthContext(authContext)) {
+      if (shouldReconnect && authStore.accessToken && isCurrentWsAuthContext(authContext)) {
         scheduleReconnect()
       }
       return
@@ -1130,7 +1136,7 @@ export const useChatStore = defineStore('chat', () => {
         return
       }
 
-      if (shouldReconnect && useAuthStore().accessToken && isCurrentAuthContext(authContext)) {
+      if (shouldReconnect && useAuthStore().accessToken && isCurrentWsAuthContext(authContext)) {
         scheduleReconnect()
       }
     }
@@ -1145,7 +1151,7 @@ export const useChatStore = defineStore('chat', () => {
     }, WS_CONNECTING_TIMEOUT_MS)
 
     nextSocket.onopen = () => {
-      if (socket.value !== nextSocket || !isCurrentAuthContext(authContext)) {
+      if (socket.value !== nextSocket || !isCurrentWsAuthContext(authContext)) {
         nextSocket.close()
         return
       }
@@ -1162,7 +1168,7 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     nextSocket.onmessage = (event) => {
-      if (socket.value !== nextSocket || !isCurrentAuthContext(authContext)) {
+      if (socket.value !== nextSocket || !isCurrentWsAuthContext(authContext)) {
         nextSocket.close()
         return
       }
@@ -1269,14 +1275,14 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     // 会话仍然有效：本设备用新令牌恢复连接
-    if (isCurrentAuthContext(authContext)) {
+    if (isCurrentWsAuthContext(authContext)) {
       shouldReconnect = true
       scheduleReconnect()
     }
   }
 
   async function handleWsMessage(event, authContext = captureAuthContext()) {
-    if (!isCurrentAuthContext(authContext)) return
+    if (!isCurrentWsAuthContext(authContext)) return
     let payload = null
 
     try {
@@ -1307,7 +1313,7 @@ export const useChatStore = defineStore('chat', () => {
 
         if (!conversations.value.some((item) => item.id === conversationId)) {
           await fetchConversation(conversationId)
-          if (!isCurrentAuthContext(authContext)) return
+          if (!isCurrentWsAuthContext(authContext)) return
         }
 
         appendMessage(conversationId, message)
@@ -1320,7 +1326,7 @@ export const useChatStore = defineStore('chat', () => {
           } else {
             incrementConversationUnread(conversationId)
             // 网页内弹窗推送：仅真人发来的新消息（sender_id 为空的是订单系统推送，不弹）
-            if (message.sender_id != null && isCurrentAuthContext(authContext)) {
+            if (message.sender_id != null && isCurrentWsAuthContext(authContext)) {
               const conversation = conversations.value.find((item) => item.id === conversationId)
               const senderName = message.sender?.username
                 || conversation?.other_participants?.map((item) => item.username).filter(Boolean).join(' / ')
@@ -1395,7 +1401,7 @@ export const useChatStore = defineStore('chat', () => {
 
         if (!conversations.value.some((item) => item.id === conversationId)) {
           await fetchConversation(conversationId)
-          if (!isCurrentAuthContext(authContext)) return
+          if (!isCurrentWsAuthContext(authContext)) return
         } else {
           addAdminParticipant(conversationId, data.admin)
         }
@@ -1440,11 +1446,11 @@ export const useChatStore = defineStore('chat', () => {
 
       case 'notification': {
         // 与全站轮询共用通知偏好和 toast 去重；真人聊天仍走 new_message。
-        if (!isCurrentAuthContext(authContext)) return
+        if (!isCurrentWsAuthContext(authContext)) return
         try {
           const notificationsStore = useNotificationsStore()
           notificationsStore.handleRealtimeNotification(data)
-          notificationsStore.announceOrderNotification(data, { isCurrent: () => isCurrentAuthContext(authContext) })
+          notificationsStore.announceOrderNotification(data, { isCurrent: () => isCurrentWsAuthContext(authContext) })
         } catch {
           // notifications store may not be loaded yet – ignore
         }
