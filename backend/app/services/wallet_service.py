@@ -964,7 +964,8 @@ class WalletService:
         booster_id: int,
         tx_type: WalletTransactionType,
     ) -> WalletTransaction | None:
-        """按订单幂等键读取已有流水。"""
+        """按订单幂等键锁定当前读；调用方须先锁钱包，避免 RR 快照读
+        看不到并发提交的流水导致误报 500/漏赔。"""
         result = await self._db.execute(
             select(WalletTransaction)
             .where(
@@ -972,6 +973,7 @@ class WalletService:
                 WalletTransaction.booster_id == booster_id,
                 WalletTransaction.type == tx_type,
             )
+            .with_for_update()
             .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
@@ -988,28 +990,25 @@ class WalletService:
             WalletTransactionType.COUPON_SUBSIDY,
             WalletTransactionType.COUPON_SUBSIDY_REVERSAL,
         )
-        # amount 带符号，公式与订单层一致，禁止挪用其它订单的冻结金。
-        signed_amount = case(
-            (
-                WalletTransaction.type.in_(negative_types),
-                -WalletTransaction.amount,
-            ),
-            (
-                WalletTransaction.type.in_(positive_types),
-                WalletTransaction.amount,
-            ),
-            else_=0,
-        )
+        # 锁定当前读逐行聚合：普通 SUM 是 RR 快照读，并发释放提交后
+        # 仍可能读旧 held 重复释放。amount 带符号，公式与订单层一致。
         result = await self._db.execute(
-            select(func.coalesce(func.sum(signed_amount), _ZERO)).where(
+            select(WalletTransaction.amount, WalletTransaction.type)
+            .where(
                 WalletTransaction.wallet_id == wallet_id,
                 WalletTransaction.order_id == order_id,
                 WalletTransaction.type.in_(negative_types + positive_types),
             )
+            .with_for_update()
         )
-        return _to_decimal(result.scalar_one()).quantize(
-            _CENT, rounding=ROUND_HALF_UP
-        )
+        held = _ZERO
+        for amount, tx_type in result:
+            amount = _to_decimal(amount)
+            if tx_type in negative_types:
+                held -= amount
+            elif tx_type in positive_types:
+                held += amount
+        return held.quantize(_CENT, rounding=ROUND_HALF_UP)
 
     async def release_escrow(
         self,

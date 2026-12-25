@@ -725,6 +725,15 @@ class WithdrawalPayoutService:
         filename: str,
     ) -> dict:
         """导入渠道回执：成功的标记已打款、失败的驳回退回，并关账批次。"""
+        # 批次不存在 404 先于文件校验/解析；轻量检查不拿行锁，
+        # 解析后 _lock_batch 仍做锁定复检。
+        exists = await self._db.scalar(
+            select(WithdrawalPayoutBatch.id).where(
+                WithdrawalPayoutBatch.id == batch_id
+            )
+        )
+        if exists is None:
+            raise HTTPException(404, "打款批次不存在")
         lowered = (filename or "").lower()
         if not (lowered.endswith(".xls") or lowered.endswith(".csv")):
             raise HTTPException(
@@ -782,12 +791,8 @@ class WithdrawalPayoutService:
             for item in items:
                 by_recipient[(item.account_no.strip(), item.account_name.strip(), _payout_amount(item))].append(item)
             matches = [(row, self._match_row(row, item_by_id, by_recipient)) for row in detail_rows]
-            # 零命中必须在构建计划、写入异常及任何资金变动之前拒绝。
-            if not any(item is not None for _, item in matches):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="回执未命中本批次任何提现，请确认文件是否传错批次",
-                )
+            # 零命中不直接拒绝：未命中行进异常队列待人工复核，批次保持
+            # PARTIAL 不关账，错传文件靠不关账+复核兜底。
 
             outcomes = defaultdict(set)
             for row, item in matches:

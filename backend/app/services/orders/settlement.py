@@ -428,7 +428,9 @@ class OrderSettlementMixin:
         from app.services.credit_service import get_credit_service
         await get_credit_service(self._db).recalculate(claim.booster_id)
 
-    async def auto_settle_due_claim(self, order: Order, claim: OrderClaim) -> bool:
+    async def auto_settle_due_claim(
+        self, order: Order, claim: OrderClaim, *, now: datetime | None = None
+    ) -> bool:
         """自动结算已到期名额；调用方须先按规范锁定订单和名额。"""
         # 护栏：调度器筛选不能代替持锁后的方法内复检。
         if claim.status != ClaimLifecycleStatus.DELIVERED:
@@ -446,7 +448,14 @@ class OrderSettlementMixin:
         ):
             return False
 
-        now = datetime.now(timezone.utc)
+        # 复检时间与调度器扫描口径一致：注入 now 时按注入时间判定到期，
+        # 生产默认真实时间。
+        if now is None:
+            now = datetime.now(timezone.utc)
+        elif now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        else:
+            now = now.astimezone(timezone.utc)
         # settlement_due_at 为空的是 ORDER_DELAY 名额：到期由调度器按订单
         # 时效现算，方法内无从复检，只能拦截已落库的明确到期时间。
         due_at = claim.settlement_due_at
@@ -488,7 +497,7 @@ class OrderSettlementMixin:
         claim.status = ClaimLifecycleStatus.SETTLED
         claim.settled_at = now
         await self._db.flush()
-        await self._auto_complete_if_done(order)
+        await self._auto_complete_if_done(order, now=now)
 
         from app.services.credit_service import get_credit_service
 

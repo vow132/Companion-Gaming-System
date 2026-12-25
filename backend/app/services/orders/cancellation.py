@@ -966,16 +966,8 @@ class OrderCancellationMixin:
             claim.status == ClaimLifecycleStatus.SETTLED for claim in claims
         )
 
-        # 普通取消路径不能吞掉已结算名额；已取消订单仍允许幂等修复。
-        if (
-            settled_exists
-            and not close_as_completed_if_settled
-            and original_status != OrderStatus.CANCELLED
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="订单已有已结算名额，无法整单取消",
-            )
+        # 普通取消保留已结算名额（下方循环跳过 SETTLED、只释放剩余
+        # 托管）；管理员强制关闭走 close_as_completed_if_settled 收口。
 
         # 所有钱包统一升序预锁，再逐名额清理，避免打手与发布人反向加锁。
         await self._lock_wallets_by_user_id(

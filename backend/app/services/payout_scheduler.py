@@ -393,6 +393,7 @@ async def _scan_due_payouts_page(
                 done = await order_service.auto_settle_due_claim(
                     locked_order,
                     locked_claim,
+                    now=now,
                 )
             if not done:
                 continue

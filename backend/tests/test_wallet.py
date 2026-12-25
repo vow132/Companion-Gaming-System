@@ -97,6 +97,8 @@ async def test_duplicate_settle_does_not_double_credit(
     wallet_service = get_wallet_service(db_session)
     tx = await wallet_service.settle_order_income(order_obj)
     assert tx is None  # already settled
+    # 释放锁定当前读的行锁，避免阻塞下方 API 请求
+    await db_session.rollback()
 
     # Also a second confirm attempt through the API must be rejected
     resp = await client.put(

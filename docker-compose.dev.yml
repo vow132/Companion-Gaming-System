@@ -62,7 +62,7 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     networks:
-      - game-boosting-network
+      - edge
     depends_on:
       - backend
     command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"

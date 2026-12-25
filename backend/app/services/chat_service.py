@@ -388,6 +388,7 @@ class ChatService:
         existing = await self._get_conversation_or_404(
             conversation_id,
             populate_existing=True,
+            for_update=True,
         )
         return await self._attach_unread_count(existing, current_user_id)
 
@@ -878,6 +879,7 @@ class ChatService:
                 ),
             )
             .limit(1)
+            .with_for_update()
         )
         if admin_exists is not None:
             raise HTTPException(
@@ -1255,19 +1257,33 @@ class ChatService:
         self,
         conversation_id: int,
         populate_existing: bool = False,
+        *,
+        for_update: bool = False,
     ) -> Conversation:
+        # 冲突恢复路径须整条锁定当前读：selectinload 的额外快照读在
+        # REPEATABLE READ 下看不到并发提交的赢家会话及参与者。
+        participants_loader = (
+            joinedload(Conversation.participants).joinedload(
+                ConversationParticipant.user
+            )
+            if for_update
+            else selectinload(Conversation.participants).joinedload(
+                ConversationParticipant.user
+            )
+        )
         query = (
             select(Conversation)
             .options(
                 joinedload(Conversation.order),
-                selectinload(Conversation.participants).joinedload(
-                    ConversationParticipant.user
-                ),
+                participants_loader,
             )
             .where(Conversation.id == conversation_id)
+            # 始终 populate_existing：其它路径 noload 写入 identity map
+            # 的 None/[] 不能污染本次加载。
+            .execution_options(populate_existing=True)
         )
-        if populate_existing:
-            query = query.execution_options(populate_existing=True)
+        if for_update:
+            query = query.with_for_update()
 
         result = await self._db.execute(query)
         conversation = result.scalars().unique().one_or_none()
