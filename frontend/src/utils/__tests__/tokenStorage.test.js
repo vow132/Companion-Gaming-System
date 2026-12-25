@@ -42,14 +42,17 @@ afterEach(() => {
 describe('令牌存放位置跟随「N 天内免登录」', () => {
   it('勾选时写 localStorage，未勾选时写本标签页 sessionStorage', () => {
     writeStoredTokens('a1', 'r1', true)
-    expect(local.getItem('access_token')).toBe('a1')
+    // access 只存内存，不落任何 Web Storage
+    expect(local.getItem('access_token')).toBeNull()
+    expect(local.getItem('refresh_token')).toBe('r1')
     expect(session.getItem('access_token')).toBeNull()
     expect(readStoredTokens()).toEqual({ access: 'a1', refresh: 'r1', remember: true })
 
     writeStoredTokens('a2', 'r2', false)
     expect(local.getItem('access_token')).toBeNull()
     expect(local.getItem('refresh_token')).toBeNull()
-    expect(session.getItem('access_token')).toBe('a2')
+    expect(session.getItem('access_token')).toBeNull()
+    expect(session.getItem('refresh_token')).toBe('r2')
     expect(readStoredTokens()).toEqual({ access: 'a2', refresh: 'r2', remember: false })
   })
 
@@ -64,6 +67,7 @@ describe('令牌存放位置跟随「N 天内免登录」', () => {
   it('存储不可用时不抛错', () => {
     globalThis.sessionStorage = undefined
     expect(() => writeStoredTokens('a', 'r', false)).not.toThrow()
+    // sessionStorage 不可用时 refresh 无处可存，access 内存配对失效
     expect(readStoredTokens().access).toBeNull()
   })
 })
@@ -84,7 +88,8 @@ describe('新标签页向已登录的标签页借令牌', () => {
     }
     const tokens = await borrowSessionTokens(1000)
     expect(tokens).toEqual({ access: 'shared-a', refresh: 'shared-r' })
-    expect(session.getItem('access_token')).toBe('shared-a')
+    expect(session.getItem('access_token')).toBeNull()
+    expect(session.getItem('refresh_token')).toBe('shared-r')
     expect(readStoredTokens().remember).toBe(false)
   })
 

@@ -28,13 +28,25 @@ def resolve_service_fee_rate(order_rate: Decimal | int | str | None) -> Decimal:
     returns a fraction so callers keep a single unit. The result is clamped
     to [0, 1] so a bad value can never invert a payout.
     """
-    if order_rate is None:
-        rate = Decimal(str(settings.COMMISSION_RATE))
-    else:
-        rate = Decimal(str(order_rate)) / _HUNDRED
-    if rate < _ZERO:
+    source = settings.COMMISSION_RATE if order_rate is None else order_rate
+    try:
+        rate = source if isinstance(source, Decimal) else Decimal(str(source))
+    except (InvalidOperation, ValueError, TypeError):
         return _ZERO
-    if rate > _ONE:
+
+    # 无法解析或非有限配置按零处理，不允许异常配置反转打款。
+    if not rate.is_finite():
+        return _ZERO
+    if rate <= _ZERO:
+        return _ZERO
+
+    if order_rate is not None:
+        # 订单费率单位为百分数；先钳制再换算，避免异常大值参与运算。
+        if rate >= _HUNDRED:
+            return _ONE
+        rate = rate / _HUNDRED
+
+    if rate >= _ONE:
         return _ONE
     return rate
 

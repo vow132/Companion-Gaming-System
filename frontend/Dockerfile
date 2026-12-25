@@ -16,7 +16,8 @@ COPY package*.json ./
 
 # Install dependencies
 # Use npm ci when lockfile exists; fallback to npm install for repos without lockfile.
-RUN if [ -f package-lock.json ]; then npm ci --include=dev; else npm install; fi
+# lockfile 缺失直接失败，避免不可复现构建
+RUN npm ci --include=dev
 
 # Copy source code
 COPY . .
@@ -45,7 +46,6 @@ RUN addgroup -g 1001 -S appgroup && \
     adduser -S -D -H -u 1001 -h /var/cache/nginx -s /sbin/nologin -G appgroup appuser && \
     chown -R appuser:appgroup /var/cache/nginx && \
     chown -R appuser:appgroup /var/log/nginx && \
-    chown -R appuser:appgroup /etc/nginx/conf.d && \
     sed -i '/^[[:space:]]*pid[[:space:]]/d' /etc/nginx/nginx.conf && \
     echo 'pid /tmp/nginx.pid;' >> /etc/nginx/nginx.conf
 

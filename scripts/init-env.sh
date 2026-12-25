@@ -56,6 +56,7 @@ values = {
     "MYSQL_INNODB_BUFFER_POOL_SIZE": f"{pool_mb}M",
     "WEB_CONCURRENCY": workers,
     "REDIS_MAXMEMORY": f"{redis_mb}mb",
+    "REDIS_PASSWORD": secrets.token_urlsafe(24),
 }
 for key, value in values.items():
     pattern = re.compile(rf"^#?\s*{key}=.*$", re.MULTILINE)

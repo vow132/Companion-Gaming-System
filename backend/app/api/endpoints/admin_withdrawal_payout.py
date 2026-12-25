@@ -54,8 +54,9 @@ def _content_disposition(filename: str) -> str:
     这里给出 ASCII 兜底名 + RFC 5987 的 UTF-8 百分号编码名，浏览器优先使用
     后者，既不丢中文文件名也不炸响应头。
     """
-    # 引号/反斜杠会破坏带引号的 filename 参数
-    clean = filename.replace('"', "'").replace("\\", "_")
+    # 引号/反斜杠会破坏带引号的 filename 参数；控制字符（含 CR/LF）会
+    # 破坏响应头本身，一律剔除（service 层已白名单清洗 remark，这里兜底）。
+    clean = re.sub(r"[\x00-\x1f\x7f]", "_", filename).replace('"', "'").replace("\\", "_")
     ascii_fallback = re.sub(r"[^ -~]+", "_", clean).strip("_")
     if not re.search(r"[A-Za-z0-9]", ascii_fallback):
         ascii_fallback = "payout.xls"

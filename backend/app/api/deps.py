@@ -3,22 +3,28 @@ API dependencies module.
 FastAPI dependency injection functions for authentication and authorization.
 """
 
+import logging
+import re
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import HTTPConnection
 
 from app.core.security import token_session_version, verify_token
+from app.db import session as session_module
 from app.db.session import get_async_session
-from starlette.requests import HTTPConnection
 from app.models.admin_audit import AdminAuditLog
 from app.models.user import BOOSTER_ONLY_DETAIL, HALL_FORBIDDEN_DETAIL, User, UserRole
 from app.models.user_session import UserSession
 from app.services import user_session_service
 from app.services import admin_audit_service  # noqa: F401
+
+logger = logging.getLogger(__name__)
 
 # HTTP Bearer token security scheme
 security = HTTPBearer(
@@ -26,6 +32,67 @@ security = HTTPBearer(
     description="JWT Bearer token authentication",
     auto_error=False,
 )
+
+
+async def _create_admin_audit(db: AsyncSession) -> None:
+    """管理员写操作的审计尝试记录：独立会话立即提交。
+
+    此前审计行 db.add 在业务会话里，岗位校验/二次认证 403、业务抛错
+    回滚时审计行一并丢弃——最该留痕的事件恰好不留痕。现在尝试记录先
+    独立落库，业务会话里只留一个 transient 对象供 before_flush 事件与
+    endpoint 填充 changes/reason/target_ids，结束时由
+    ``_finalize_admin_audit`` 回填。审计写不进去时管理员写操作
+    fail-closed（503），不允许无审计地改数据。
+    """
+    log: AdminAuditLog = db.info["admin_audit"]
+    try:
+        row = AdminAuditLog(
+            actor_id=log.actor_id, method=log.method, path=log.path,
+            reason=log.reason, ip_address=log.ip_address,
+            session_id=log.session_id,
+            target_ids=dict(log.target_ids) if log.target_ids is not None else None,
+            changes=list(log.changes or []),
+        )
+        async with session_module.async_session_factory() as session:
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            db.info["admin_audit_id"] = row.id
+    except Exception as exc:
+        logger.exception("管理员审计尝试记录写入失败")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="审计服务暂不可用，请稍后重试",
+        ) from exc
+
+
+async def _finalize_admin_audit(db: AsyncSession, status_code: int) -> None:
+    """把业务结果回填到独立提交的审计行（状态码追加在 changes 末尾）。
+
+    模型没有 status_code 列（加列需迁移），状态码以
+    ``{"status_code": int}`` 追加在 changes 列表末尾，保留 changes[0]
+    的原有结构。回填失败只记日志：尝试记录已落库，不能让审计回填
+    掩盖业务结果或原异常。
+    """
+    audit_id = db.info.get("admin_audit_id")
+    if audit_id is None:
+        return
+    try:
+        log: AdminAuditLog = db.info["admin_audit"]
+        changes = list(log.changes or []) + [{"status_code": status_code}]
+        async with session_module.async_session_factory() as session:
+            await session.execute(
+                update(AdminAuditLog)
+                .where(AdminAuditLog.id == audit_id)
+                .values(
+                    reason=(log.reason or "")[:500] or None,
+                    target_ids=dict(log.target_ids) if log.target_ids is not None else None,
+                    changes=changes,
+                )
+            )
+            await session.commit()
+    except Exception:
+        logger.exception("管理员审计结果回填失败，audit_id=%s", audit_id)
 
 
 async def get_current_user(
@@ -142,29 +209,75 @@ async def get_current_user(
             detail="账户已被禁用",
         )
 
-    request.state.auth_sid = sid
-    method = request.scope.get("method")
+    method = request.scope.get("method") or "GET"
     if user.role == UserRole.ADMIN:
+        from app.core.client_ip import client_ip_from_request
         from app.services.admin_security import authorize_admin_business
-        await authorize_admin_business(user, request.url.path, method or "GET", sid)
-        from app.core.client_ip import client_ip_from_request
-        db.info["admin_audit_context"] = {"ip_address": client_ip_from_request(request)[:64], "session_id": sid,
-                                         "target_ids": dict(request.path_params)}
-    if user.role == UserRole.ADMIN and method in ("POST", "PUT", "PATCH", "DELETE"):
-        from app.core.client_ip import client_ip_from_request
 
-        log = AdminAuditLog(actor_id=user.id, method=method, path=request.url.path[:512],
-                            session_id=sid, ip_address=client_ip_from_request(request)[:64],
-                            target_ids={key: int(value) if key.endswith("_id") and str(value).isdigit() and len(str(value)) < 20 else str(value)[:100]
-                                        for key, value in request.path_params.items()},
-                            reason=(request.headers.get("X-Admin-Reason") or "")[:500] or None)
-        db.add(log)
-        db.info["admin_audit"] = log
+        ip_address = client_ip_from_request(request)[:64]
+        db.info["admin_audit_context"] = {"ip_address": ip_address, "session_id": sid,
+                                         "target_ids": dict(request.path_params)}
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            # transient 对象不进业务会话：before_flush 事件与 endpoint
+            # 继续往它身上填 changes/reason，尝试记录已独立提交（见
+            # _create_admin_audit），业务回滚不再丢审计。
+            # target_ids 只认 ASCII 数字：Unicode 上标数字能过 isdigit
+            # 却让 int() 抛错（500），用 [0-9] 正则收口。
+            log = AdminAuditLog(
+                actor_id=user.id, method=method, path=request.url.path[:512],
+                session_id=sid, ip_address=ip_address,
+                target_ids={key: int(value) if key.endswith("_id") and isinstance(value, str)
+                            and re.fullmatch(r"[0-9]{1,19}", value) else str(value)[:100]
+                            for key, value in request.path_params.items()},
+                reason=(request.headers.get("X-Admin-Reason") or "")[:500] or None,
+                changes=[],
+            )
+            db.info["admin_audit"] = log
+            await _create_admin_audit(db)
+        try:
+            await authorize_admin_business(user, request.url.path, method, sid)
+        except HTTPException as exc:
+            # yield 依赖此时尚未进入，授权失败的状态码在这里回填。
+            await _finalize_admin_audit(db, exc.status_code)
+            raise
+    # 全部校验（含管理员岗位）通过后才暴露已验证的 sid，避免 403 后
+    # request.state 残留 auth_sid 被后续代码误用。
+    request.state.auth_sid = sid
     return user
 
 
-async def get_current_active_user(
+async def _audited_current_user(
+    request: HTTPConnection,
     current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_async_session, scope="function")],
+) -> AsyncIterator[User]:
+    """CurrentUser 的审计收口：业务结束/抛错时回填审计状态码。
+
+    get_current_user 本身被 middleware 与 get_optional_current_user 直接
+    await，不能改成 yield；审计 finalize 放在这一层。依赖缓存保证同一
+    请求只执行一次。CancelledError 不捕获，原样传播（尝试记录已落库）。
+    """
+    try:
+        yield current_user
+    except HTTPException as exc:
+        await _finalize_admin_audit(db, exc.status_code)
+        raise
+    except Exception:
+        await _finalize_admin_audit(db, 500)
+        raise
+    if db.info.get("admin_audit_id") is not None:
+        try:
+            # 主会话提交前 flush，让 before_flush 捕获未落库的变更明细。
+            await db.flush()
+        except Exception:
+            await _finalize_admin_audit(db, 500)
+            raise
+        route = request.scope.get("route")
+        await _finalize_admin_audit(db, getattr(route, "status_code", None) or 200)
+
+
+async def get_current_active_user(
+    current_user: Annotated[User, Depends(_audited_current_user, scope="function")],
 ) -> User:
     """
     Dependency to ensure user is active.
@@ -227,7 +340,7 @@ def require_role(*allowed_roles: UserRole):
             ...
     """
     async def role_checker(
-        current_user: Annotated[User, Depends(get_current_user)],
+        current_user: Annotated[User, Depends(_audited_current_user, scope="function")],
     ) -> User:
         if current_user.role not in allowed_roles:
             role_names = ", ".join(role.value for role in allowed_roles)
@@ -242,7 +355,7 @@ def require_role(*allowed_roles: UserRole):
 
 # Pre-defined role dependencies for convenience
 async def get_current_booster(
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(_audited_current_user, scope="function")],
 ) -> User:
     """Only BOOSTER accounts act as boosters (老板 USER 需先申请入驻)."""
     if current_user.role == UserRole.ADMIN:
@@ -269,7 +382,7 @@ def ensure_hall_access(user: User) -> None:
 
 async def get_current_admin(
     request: HTTPConnection,
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(_audited_current_user, scope="function")],
 ) -> User:
     from app.services.admin_security import is_sensitive, permitted, require_reauth
 
@@ -306,27 +419,31 @@ async def get_optional_current_user(
 
     try:
         return await get_current_user(request, credentials, db)
-    except HTTPException:
+    except HTTPException as exc:
+        # 只把未认证降级为游客；403（封禁/管理员风控）等必须原样抛，
+        # 否则被禁用账号会静默变成匿名继续访问公开接口。
+        if exc.status_code != status.HTTP_401_UNAUTHORIZED:
+            raise
+        if hasattr(request.state, "auth_sid"):
+            delattr(request.state, "auth_sid")
         return None
 
 
 async def get_current_session_id(
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None,
-        Depends(security),
-    ],
+    request: HTTPConnection,
+    _user: Annotated[User, Depends(get_current_user)],
 ) -> str | None:
-    """只解码令牌取设备会话 ID，不查库（登出/改密码保留当前设备时用）。"""
-    if credentials is None:
-        return None
-    payload = verify_token(credentials.credentials, token_type="access")
-    if payload is None:
-        return None
-    return payload.get("sid")
+    """读 get_current_user 已验证并写入 request.state 的设备会话 ID。
+
+    此前这里再验签一次：令牌在两次校验间隙过期会得到 sid=None，登出
+    返回成功却不吊销会话、改密码可能签发 sid=None 的死令牌。使用处都
+    同时依赖 CurrentUser 且声明顺序在前（auth.py/push.py 已核查）。
+    """
+    return getattr(request.state, "auth_sid", None)
 
 
 # Type aliases for cleaner dependency injection
-CurrentUser = Annotated[User, Depends(get_current_user)]
+CurrentUser = Annotated[User, Depends(_audited_current_user, scope="function")]
 CurrentActiveUser = Annotated[User, Depends(get_current_active_user)]
 CurrentVerifiedUser = Annotated[User, Depends(get_current_verified_user)]
 OptionalCurrentUser = Annotated[User | None, Depends(get_optional_current_user)]
@@ -334,18 +451,21 @@ CurrentSessionId = Annotated[str | None, Depends(get_current_session_id)]
 DatabaseSession = Annotated[AsyncSession, Depends(get_async_session, scope="function")]
 
 
-async def get_read_session(primary: DatabaseSession):
-    """只读重查询用的会话：配置了 DB_READ_URL 时走副本，否则复用本请求的主库会话。
+async def get_read_session(
+    primary: Annotated[AsyncSession, Depends(get_async_session, scope="function")],
+) -> AsyncIterator[AsyncSession]:
+    """只读重查询用的会话：配置了 DB_READ_URL 时走副本独立会话，
+    未配置时复用请求主会话（不双占主库连接池，也保留测试 override）。
 
-    只用于看板/分析/排行榜这类允许几秒复制延迟的只读接口；任何写入或
-    「写后立即读」的接口都必须用 DatabaseSession。
+    只用于看板/分析/排行榜这类允许几秒复制延迟的只读接口；任何写入
+    或「写后立即读」的接口都必须用 DatabaseSession。
     """
-    from app.db import session as session_module
-
-    if session_module.read_session_factory is None:
+    # AsyncSession 懒 checkout：配了副本时 primary 未被使用就不会占连接
+    factory = session_module.read_session_factory
+    if factory is None:
         yield primary
         return
-    async with session_module.read_session_factory() as session:
+    async with factory() as session:
         try:
             yield session
         finally:

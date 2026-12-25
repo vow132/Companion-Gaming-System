@@ -55,7 +55,8 @@ export const useAuthStore = defineStore('auth', () => {
   // 令牌位置由「N 天内免登录」决定（localStorage / 本标签页 sessionStorage），
   // 见 utils/tokenStorage.js
   const storedTokens = readStoredTokens()
-  const accessToken = ref(storedTokens.access)
+  // access 只在内存：整页刷新后由 initialize() 用 refresh 换新
+  const accessToken = ref(null)
   const refreshToken = ref(storedTokens.refresh)
   const rememberDevice = ref(storedTokens.remember)
   const loading = ref(false)

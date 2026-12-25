@@ -68,7 +68,8 @@ COPY --from=builder /install /usr/local
 
 RUN groupadd -r appgroup && useradd -r -g appgroup -d /app appuser
 
-COPY --chown=appuser:appgroup . .
+# 代码归 root 只读，运行用户不可改源码/入口脚本
+COPY . .
 
 # Windows CRLF → LF；上传目录预先建好并归属 appuser（命名卷首次挂载会继承
 # 镜像内目录的属主）。

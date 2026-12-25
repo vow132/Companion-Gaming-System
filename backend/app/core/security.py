@@ -74,6 +74,9 @@ def hash_password(password: str) -> str:
     Returns:
         Hashed password string.
     """
+    # 空字节会让 bcrypt 抛 ValueError 变 500；Schema 层先拦截，这里兜底
+    if "\x00" in password:
+        raise ValueError("密码不能包含控制字符")
     return bcrypt.hashpw(
         _bcrypt_input(password), bcrypt.gensalt(rounds=_BCRYPT_ROUNDS)
     ).decode("ascii")
@@ -90,7 +93,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     Returns:
         True if password matches, False otherwise.
     """
-    if not hashed_password:
+    if not hashed_password or "\x00" in plain_password:
         return False
     try:
         return bcrypt.checkpw(
@@ -105,12 +108,13 @@ def encrypt_text(plain_text: str | None) -> str | None:
     Encrypt sensitive text for storage.
     Returns None for empty input.
     """
-    if plain_text is None:
+    if plain_text is None or plain_text == "":
         return None
-    value = plain_text.strip()
-    if not value:
-        return None
-    return _get_fernet().encrypt(value.encode("utf-8")).decode("utf-8")
+    # 不再 strip：游戏密码可能含首尾空格，落库裁剪会让打手登录失败。
+    # 是否去空格由上层按字段决定（已核查：admin_storage 保存 COS 密钥前
+    # 已 strip；EncryptedString 列类型对纯空白原样返回，支付商户密钥的
+    # 规范化由其上层 schema 负责）。
+    return _get_fernet().encrypt(plain_text.encode("utf-8")).decode("utf-8")
 
 
 def decrypt_text(cipher_text: str | None) -> str | None:

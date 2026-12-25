@@ -296,10 +296,16 @@ class ProductOrderCreate(BaseModel):
             raise ValueError("请填写联系方式（游戏ID / 微信）")
         return value.strip()
 
-    @field_validator("game_account", "game_password", "server", "notes")
+    @field_validator("game_account", "server", "notes")
     @classmethod
     def _strip(cls, value: str | None) -> str | None:
         return _strip_or_none(value)
+
+    @field_validator("game_password")
+    @classmethod
+    def _preserve_game_password(cls, value: str | None) -> str | None:
+        # 游戏密码含首尾空格是有效凭据的一部分，只把空串归一化为 None
+        return None if value == "" else value
 
 
 # ── 管理端 ───────────────────────────────────────────────────────────────

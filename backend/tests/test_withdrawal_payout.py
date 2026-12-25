@@ -2318,11 +2318,14 @@ async def test_receipt_identity_amount_and_channel_outcomes(client, admin_user, 
         assert review.status_code == 204
     assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
     paid = await _wallet_of(client, user)
-    conflict = await send(status="失败")
-    assert conflict["batch_status"] == "PARTIAL"
-    assert conflict["items"][0]["result"] == "UNMATCHED"
+    # 已关账批次拒绝再导入回执（防错传文件重开批次/覆写对账元数据）
+    for status in ("失败", "成功"):
+        row = _receipt_row(**common, status=status)
+        reply = await _import_receipt(client, admin_user, batch["id"], filename="channel.csv",
+                                      content=build_receipt_csv([row], "R01"))
+        assert reply.status_code == 400, reply.text
+    assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
     assert await _wallet_of(client, user) == paid
-    assert (await send(status="成功"))["batch_status"] == "CLOSED"
 
 
 async def test_orphan_receipt_survives_other_rows_until_audited_review(client, admin_user, make_captcha, db_session):
@@ -2353,8 +2356,10 @@ async def test_orphan_receipt_survives_other_rows_until_audited_review(client, a
     review = path + "/exceptions/" + key + "/review"
     assert (await client.post(review, headers=headers, json={"reason":"已向渠道确认该行属于另一个批次"})).status_code == 204
     assert (await client.post(review, headers=headers, json={"reason":"重复页面提交"})).status_code == 409
-    replay = await send(orphan)
-    assert (replay["batch_status"], replay["skipped"], replay["unmatched"]) == ("CLOSED", 1, 0)
+    # 已关账批次重导回执直接 400，不再静默跳过
+    replay = await _import_receipt(client, admin_user, batch["id"], filename="review.csv",
+                                   content=build_receipt_csv([orphan], "CARRY"))
+    assert replay.status_code == 400, replay.text
     assert (await client.get(path, headers=headers)).json()["receipt_exceptions"] == []
     assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
     assert (await _wallet_of(client, user)) == balance

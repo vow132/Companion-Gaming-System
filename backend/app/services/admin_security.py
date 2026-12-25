@@ -41,7 +41,19 @@ def ensure_after_sale_review_permission(user, action: str) -> None:
         raise HTTPException(403, "当前管理员岗位没有此操作权限")
 
 
+def _normalize_path(path: str) -> str:
+    """路径规范化：折叠重复斜杠、去掉尾斜杠（根路径保留）。
+
+    岗位权限按路径字符串匹配，``//admin//users``、``/admin/users/``
+    这类等价写法此前会落到不同的匹配结果（多为误拒，个别前缀规则下
+    也可能误放）；匹配前统一规范化。路由模板匹配需重写全部
+    [0-9]+/endswith 规则，风险大于收益，暂以规范化收口残余风险。
+    """
+    return re.sub(r"/+", "/", path or "/").rstrip("/") or "/"
+
+
 def permitted(user, path: str, method: str = "GET") -> bool:
+    path = _normalize_path(path)
     if user.role != UserRole.ADMIN:
         return False
     if admin_role(user) == "SUPER_ADMIN":
@@ -96,7 +108,7 @@ def permitted(user, path: str, method: str = "GET") -> bool:
 
 
 def is_sensitive(path: str, method: str) -> bool:
-    suffix = path.split("/admin", 1)[-1]
+    suffix = _normalize_path(path).split("/admin", 1)[-1]
     if suffix.startswith("/backup"):
         return "/download" in suffix or method != "GET"
     if method not in ("POST", "PUT", "PATCH", "DELETE"):
@@ -114,7 +126,7 @@ def is_sensitive(path: str, method: str) -> bool:
 
 async def authorize_admin_business(user, path: str, method: str, sid: str) -> None:
     """业务路由的 CurrentUser 也必须遵守后台岗位，不能凭 ADMIN 绕过。"""
-    suffix = path.removeprefix(settings.API_V1_PREFIX)
+    suffix = _normalize_path(path).removeprefix(settings.API_V1_PREFIX)
     if method not in ("POST", "PUT", "PATCH", "DELETE"):
         return
     if re.match(r"^/orders/[0-9]+(?:/|$)", suffix):

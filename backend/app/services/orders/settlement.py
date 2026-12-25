@@ -204,6 +204,21 @@ class OrderSettlementMixin:
         role = result.scalar_one_or_none()
         return role is not None and role != UserRole.ADMIN
 
+    async def _lock_wallets_by_user_id(self, user_ids) -> dict[int, "Wallet"]:
+        """按用户 ID 升序锁定钱包，返回 user_id 到钱包的映射。
+
+        全项目锁序规范：
+        参与方 User 行（user_id 升序，lock_fund_order）
+        → 订单 → 名额（id 升序）→ 钱包（user_id 升序）。
+        调用前必须已按上述顺序持有所需的用户、订单及名额行锁。
+        """
+        wallet_service = get_wallet_service(self._db)
+        wallets = {}
+        for user_id in sorted(set(user_ids)):
+            wallet = await wallet_service.get_or_create_wallet(user_id)
+            wallets[user_id] = await wallet_service._lock_wallet(wallet.id)
+        return wallets
+
     async def _settle_booster_funds(
         self,
         order: Order,
@@ -216,42 +231,57 @@ class OrderSettlementMixin:
     ) -> Decimal | None:
         """结算一个打手在某订单上的全部资金流。
 
-        1) 打手入账 ORDER_INCOME +P（幂等键 (order_id, booster_id, type)）；
-        2) 炸单赔偿金：扣除 C 走 COMPENSATION_DEDUCT 不返还，剩余
-           compensation_amount - C 走 DEPOSIT_RELEASE 回补打手可用余额；
-        3) 非管理员发布人：从该单托管冻结里扣出一个整单价格额度——
-           打手净额走 ORDER_PAYMENT，服务费差额走 SERVICE_FEE_SETTLE
-           （只减冻结、不动可用）并写入 platform_income（幂等）；
-           显式部分打款时不收服务费，未裁定给打手的本金按补贴比例退回；
-           托管不足时整笔结算回滚。
-
-        Returns:
-            实际入账金额 P；该打手已结算过（幂等命中）时返回 None。
+        打手收入、赔偿扣除及返还、发布人托管打款和服务费沿用钱包层幂等。
+        返回实际入账金额；已结算过时返回 None。
         """
+        # 护栏：必须在任何资金操作前拒绝负数，不能用截断掩盖非法参数。
+        for amount, message in (
+            (payout_amount, "到账金额不能为负数"),
+            (fee_amount, "服务费不能为负数"),
+            (deduction, "炸单赔偿扣除金额不能为负数"),
+        ):
+            if _to_decimal(amount) < _ZERO:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=message,
+                )
+
         wallet_service = get_wallet_service(self._db)
-        # 分成档位：只影响「按费率计算」的默认打款；显式打款金额本来就不计服务费
+        # 护栏：无论是否托管，统一按 user_id 锁发布人和打手钱包，
+        # 不允许因发布人/打手角色翻转而形成相反的钱包锁序。
+        wallets = await self._lock_wallets_by_user_id(
+            (order.user_id, booster_id)
+        )
+
+        # 分成档位：只影响默认打款；显式打款金额本来就不计服务费。
         tier_rate = None
         if payout_amount is None:
             from app.services import commission_service
 
-            tier_rate = await commission_service.booster_fee_rate(self._db, order, booster_id)
+            tier_rate = await commission_service.booster_fee_rate(
+                self._db, order, booster_id
+            )
+
         escrow_backed = await self._publisher_requires_escrow(order)
         if escrow_backed:
             price = _to_decimal(order.price)
             if calculate_order_income(order, payout_amount, tier_rate) > price:
                 raise HTTPException(409, "到账金额超过本名额托管金额")
             if await self._publisher_escrow_held(order) < price:
-                prior = await self._db.scalar(select(WalletTransaction.id).where(
-                    WalletTransaction.order_id == order.id, WalletTransaction.booster_id == booster_id,
-                    WalletTransaction.type == WalletTransactionType.ORDER_INCOME,
-                ))
+                prior = await self._db.scalar(
+                    select(WalletTransaction.id).where(
+                        WalletTransaction.order_id == order.id,
+                        WalletTransaction.booster_id == booster_id,
+                        WalletTransaction.type == WalletTransactionType.ORDER_INCOME,
+                    )
+                )
                 if prior is not None:
                     return None
                 raise HTTPException(409, "本订单托管不足，已取消结算")
-            payer = await wallet_service.get_or_create_wallet(order.user_id)
-            payer = await wallet_service._lock_wallet(payer.id)
-            if payer.frozen_balance < price:
+            payer = wallets[order.user_id]
+            if _to_decimal(payer.frozen_balance) < price:
                 raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
+
         income_tx = await wallet_service.settle_order_income(
             order,
             payout_amount=payout_amount,
@@ -263,16 +293,15 @@ class OrderSettlementMixin:
             return None
         payout = _to_decimal(income_tx.amount)
 
-        # 炸单赔偿金：扣除 + 剩余返还
+        # 炸单赔偿金：扣除 + 剩余返还。
         compensation = _to_decimal(order.compensation_amount)
         if compensation > _ZERO:
-            deduct = _to_decimal(deduction)
-            deduct = min(max(deduct, _ZERO), compensation)
-            booster_wallet = await wallet_service.get_or_create_wallet(booster_id)
+            deduct = min(_to_decimal(deduction), compensation)
+            booster_wallet = wallets[booster_id]
             if deduct > _ZERO:
                 # 先扣该订单/打手名额自己的赔付冻结；保证金档位免除
-                # 预冻结时，差额再从保证金扣。WalletService 按流水范围
-                # 计算两部分，绝不消费提现、托管或其他订单的冻结余额。
+                # 预冻结时，差额再从保证金扣。钱包层按流水范围计算，
+                # 不得消费提现、托管或其他订单的冻结余额。
                 await wallet_service.deduct_compensation(
                     booster_wallet,
                     amount=deduct,
@@ -282,6 +311,7 @@ class OrderSettlementMixin:
                 )
             remainder = compensation - deduct
             if remainder > _ZERO:
+                # 钱包层按该名额剩余冻结上限释放，交付已解冻时不会重复返还。
                 await wallet_service.release_deposit(
                     booster_wallet,
                     amount=remainder,
@@ -293,31 +323,50 @@ class OrderSettlementMixin:
         if escrow_backed:
             if payout > _ZERO:
                 paid = await wallet_service.pay_order_from_escrow(
-                    order, booster_id=booster_id, amount=payout, note=note
+                    order,
+                    booster_id=booster_id,
+                    amount=payout,
+                    note=note,
                 )
                 if paid is None:
                     raise HTTPException(409, "订单打款流水已存在，请核对账目")
-            # An explicit payout is the administrator's final net award. The
-            # unawarded principal belongs to the buyer; it is not a service fee.
-            fee = _to_decimal(fee_amount) if fee_amount is not None else (price - payout if payout_amount is None else _ZERO)
+
+            # 显式打款是最终净额；未裁定本金退给发布人，不作为服务费。
+            fee = (
+                _to_decimal(fee_amount)
+                if fee_amount is not None
+                else (price - payout if payout_amount is None else _ZERO)
+            )
             if fee < _ZERO or payout + fee > price:
                 raise HTTPException(409, "审核资金拆分超过托管金额")
             if fee > _ZERO:
                 settled = await wallet_service.settle_service_fee(
-                    order, booster_id=booster_id, amount=fee, note=note
+                    order,
+                    booster_id=booster_id,
+                    amount=fee,
+                    note=note,
                 )
                 if settled is None:
                     raise HTTPException(409, "订单服务费流水已存在，请核对账目")
-                rate = (fee * 100 / price).quantize(Decimal("0.01")) if fee_amount is not None else resolve_service_fee_rate(
-                    tier_rate if tier_rate is not None else order.service_fee_rate
-                ) * 100
+                rate = (
+                    (fee * 100 / price).quantize(Decimal("0.01"))
+                    if fee_amount is not None
+                    else resolve_service_fee_rate(
+                        tier_rate if tier_rate is not None else order.service_fee_rate
+                    ) * 100
+                )
                 await platform_income_service.record_order_service_fee(
-                    self._db, order_id=order.id, booster_id=booster_id,
-                    amount=fee, rate=rate,
+                    self._db,
+                    order_id=order.id,
+                    booster_id=booster_id,
+                    amount=fee,
+                    rate=rate,
                 )
             if price > payout + fee:
                 await self.release_escrow(
-                    order, requested=price - payout - fee, reason="审核部分打款，退回剩余本金"
+                    order,
+                    requested=price - payout - fee,
+                    reason="审核部分打款，退回剩余本金",
                 )
 
         return payout
@@ -380,28 +429,53 @@ class OrderSettlementMixin:
         await get_credit_service(self._db).recalculate(claim.booster_id)
 
     async def auto_settle_due_claim(self, order: Order, claim: OrderClaim) -> bool:
-        """Auto-settle a due claim using its stored approval terms."""
+        """自动结算已到期名额；调用方须先按规范锁定订单和名额。"""
+        # 护栏：调度器筛选不能代替持锁后的方法内复检。
         if claim.status != ClaimLifecycleStatus.DELIVERED:
             return False
-        if order.status == OrderStatus.DISPUTED:
+        if order.status not in (
+            OrderStatus.PENDING,
+            OrderStatus.LOCKED,
+            OrderStatus.DELIVERED,
+        ):
             return False
-        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.settlement_paused:
             return False
-        # 旧实现在这里对「订单没填 payout_delay_* 且档位也没给时长」的名额直接
-        # return False（当时的语义是"两边都没承诺 → 永不自动结算，需人工审核"）。
-        # 老板 2026-10-18 改为「发布不填到账时效 = 默认 3 天」后，该情形已由
-        # DEFAULT_PAYOUT_DELAY_DAYS 兜底、到期时间恒定可算，这道拦截会让钱
-        # 永远不到账（线上表现就是"还是没有"），故删除。
-        # A held AFTER_APPROVAL claim must have a concrete review snapshot.
-        # Older partial snapshot data is left untouched for manual recovery;
-        # never recalculate an arbitrary payout at scheduler time.
+        if claim.dispute_pending or await self._has_pending_cancel_request(
+            order_id=order.id, claim_id=claim.id
+        ):
+            return False
+
+        now = datetime.now(timezone.utc)
+        # settlement_due_at 为空的是 ORDER_DELAY 名额：到期由调度器按订单
+        # 时效现算，方法内无从复检，只能拦截已落库的明确到期时间。
+        due_at = claim.settlement_due_at
+        if due_at is not None:
+            if due_at.tzinfo is None:
+                due_at = due_at.replace(tzinfo=timezone.utc)
+            if due_at > now:
+                return False
+
+        # 护栏：旧数据中的负数审核快照不得进入钱包资金操作。
+        if any(
+            _to_decimal(amount) < _ZERO
+            for amount in (
+                claim.approved_payout_amount,
+                claim.approved_service_fee_amount,
+                claim.approved_deduction,
+            )
+        ):
+            return False
+
+        # 审核后计时必须有明确的审核金额；不在调度时重算残缺快照。
         if (
             claim.settlement_mode_snapshot == SETTLEMENT_MODE_AFTER_APPROVAL
             and claim.approved_payout_amount is None
         ):
             return False
+
         payout_amount = claim.approved_payout_amount
-        deduction = claim.approved_deduction if claim.approved_deduction is not None else _ZERO
+        deduction = _to_decimal(claim.approved_deduction)
         note = claim.approved_note or "到账时效自动结算"
         await self._settle_booster_funds(
             order,
@@ -412,20 +486,19 @@ class OrderSettlementMixin:
             fee_amount=claim.approved_service_fee_amount,
         )
         claim.status = ClaimLifecycleStatus.SETTLED
-        claim.settled_at = datetime.now(timezone.utc)
+        claim.settled_at = now
         await self._db.flush()
         await self._auto_complete_if_done(order)
+
         from app.services.credit_service import get_credit_service
+
         await get_credit_service(self._db).recalculate(claim.booster_id)
         return True
 
-    async def _auto_complete_if_done(self, order: Order, *, now: datetime | None = None) -> bool:
-        """Auto-complete the order once every claim is settled and the quota
-        is exhausted (or claiming was closed).
-
-        Preserves the legacy service order_count increment on the transition
-        into COMPLETED. Must be called with the order row locked.
-        """
+    async def _auto_complete_if_done(
+        self, order: Order, *, now: datetime | None = None
+    ) -> bool:
+        """全部名额结束且停止接单或名额耗尽后自动完结；调用方须持订单行锁。"""
         if order.status == OrderStatus.DISPUTED:
             return False
         terminal = order.status in (OrderStatus.COMPLETED, OrderStatus.CANCELLED)
@@ -440,6 +513,9 @@ class OrderSettlementMixin:
             for status_value, count in counts_result.all()
         }
         now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
         expired = False
         if order.deadline is not None:
             deadline = order.deadline
@@ -448,50 +524,86 @@ class OrderSettlementMixin:
             expired = deadline <= now
             if expired and not terminal:
                 order.claim_status = ClaimStatus.CLOSED
-        closed = expired or order.claim_status == ClaimStatus.CLOSED or order.is_archived
-        active = counts.get(ClaimLifecycleStatus.CLAIMED, 0) + counts.get(ClaimLifecycleStatus.DELIVERED, 0)
-        # Older assigned orders may predate claim rows; their payout is still owed.
+
+        closed = (
+            expired
+            or order.claim_status == ClaimStatus.CLOSED
+            or order.is_archived
+        )
+        quota_exhausted = order.claimed_count >= order.max_claims
+        active = (
+            counts.get(ClaimLifecycleStatus.CLAIMED, 0)
+            + counts.get(ClaimLifecycleStatus.DELIVERED, 0)
+        )
+        settled = counts.get(ClaimLifecycleStatus.SETTLED, 0)
+
+        # 旧派单可能没有名额行，仍须保留其待结算资金。
         if not counts and order.booster_id is not None:
             active = 1
-        if closed and order.intake_escrow_checked_at is None:
+
+        # 护栏：名额耗尽也必须对账；临转终态时复检，不能把之前的
+        # 接单关闭对账标记当成后续资金结算仍一致的证明。
+        if (closed or quota_exhausted) and (
+            order.intake_escrow_checked_at is None
+            or (not terminal and not active)
+        ):
             price = _to_decimal(order.price)
-            settled = counts.get(ClaimLifecycleStatus.SETTLED, 0)
-            unused = max(order.max_claims - max(order.claimed_count, active + settled), 0)
+            unused = max(
+                order.max_claims - max(order.claimed_count, active + settled),
+                0,
+            )
             retained = price * active
             held = await self._publisher_escrow_held(order)
             if held < _ZERO:
-                logger.warning("Negative escrow ledger requires manual reconciliation for order %s", order.id)
+                logger.error("订单 %s 托管流水为负，需人工对账", order.id)
                 return False
+
+            # 保留既有终态一致性检查，异常旧单不得自动退款。
             if terminal and held > _ZERO:
                 consistent_terminal = counts and not active and (
                     (order.status == OrderStatus.COMPLETED and settled > 0)
                     or (order.status == OrderStatus.CANCELLED and settled == 0)
                 )
                 if not consistent_terminal:
-                    logger.warning("Manual escrow reconciliation required for closed order %s", order.id)
+                    logger.error("订单 %s 终态与名额或托管不一致，需人工对账", order.id)
                     return False
+
             if held > _ZERO and held != retained:
-                # Only transfer a proven whole-slot surplus. Old or contradictory
-                # assignments stay available for manual ledger reconciliation.
+                # 仅释放已证明属于完整未使用名额的余额，保留旧派单护栏。
                 matched_slots = order.claimed_count == active + settled
                 legacy_assignment = not counts and order.booster_id is not None
-                if not matched_slots or legacy_assignment or held != retained + price * unused:
-                    logger.warning("Manual escrow reconciliation required for closed order %s", order.id)
+                if (
+                    not matched_slots
+                    or legacy_assignment
+                    or held != retained + price * unused
+                ):
+                    logger.error("订单 %s 名额与托管不一致，需人工对账", order.id)
                     return False
-                await self.release_escrow(order, requested=price * unused, reason="抢单截止，退回未接名额托管")
+                await self.release_escrow(
+                    order,
+                    requested=price * unused,
+                    reason="抢单截止，退回未接名额托管",
+                )
             order.intake_escrow_checked_at = now
+
         if terminal or active:
             return False
-        if closed or order.claimed_count >= order.max_claims:
-            if not counts.get(ClaimLifecycleStatus.SETTLED, 0):
+
+        if closed or quota_exhausted:
+            order.claim_status = ClaimStatus.CLOSED
+            if not settled:
                 order.status = OrderStatus.CANCELLED
+                order.booster_id = None
+                order.claimed_count = 0
                 order.game_password = None
                 order.cancelled_at = order.cancelled_at or now
                 return True
+
             order.status = OrderStatus.COMPLETED
             order.completed_at = now
             order.game_password = None
-            # 邀请返利：被邀请人的第一张完成订单给邀请人发券（幂等）
+
+            # 邀请返利：被邀请人的第一张完成订单给邀请人发券（幂等）。
             from app.services import marketing_service
 
             await marketing_service.on_order_completed(self._db, order)
@@ -596,12 +708,7 @@ class OrderSettlementMixin:
         return await self.release_escrow(order, requested=None, reason=reason)
 
     async def pause_order_settlement(self, order: Order) -> None:
-        """暂停该单进行中名额的到账倒计时（取消协商挂起/订单争议期间）。
-
-        调度器只结算 settlement_paused=False 的 DELIVERED 名额，因此暂停后
-        即使 settlement_due_at 到期也不会自动打款。只影响当前
-        CLAIMED/DELIVERED 的名额；SETTLED/CANCELLED 名额不参与计时，无需处理。
-        """
+        """暂停该单进行中名额的到账倒计时；调用方须先持订单行锁。"""
         claims_result = await self._db.execute(
             select(OrderClaim)
             .where(
@@ -610,14 +717,42 @@ class OrderSettlementMixin:
                     (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
                 ),
             )
+            # 护栏：多名额统一按 id 升序取锁。
+            .order_by(OrderClaim.id)
             .with_for_update()
         )
         for claim in claims_result.scalars().all():
             claim.settlement_paused = True
         await self._db.flush()
 
+    async def _resume_claim_settlement(self, claim, *, now=None):
+        """恢复一个已确认不存在争议或取消协商的名额。"""
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+
+        was_paused = claim.settlement_paused
+        claim.settlement_paused = False
+        if not was_paused or claim.settlement_due_at is None:
+            return
+
+        due_at = claim.settlement_due_at
+        if due_at.tzinfo is None:
+            due_at = due_at.replace(tzinfo=timezone.utc)
+        if due_at <= now:
+            # 护栏：无 paused_at 列只能保守顺延，精确补回暂停时长需新增列；
+            # 空快照或零时长兜底 24 小时，避免恢复后立即自动结算。
+            hours = int(claim.settle_hours_snapshot or 0)
+            if hours <= 0:
+                hours = 24
+            claim.settlement_due_at = now + timedelta(hours=hours)
+
     async def resume_order_settlement(self, order: Order) -> None:
-        """恢复该单进行中名额的到账倒计时（取消协商处理完/争议撤销后）。"""
+        """恢复无争议、无待处理取消协商的进行中名额。"""
+        # 护栏：订单仍处于争议状态时，不恢复任何名额。
+        if order.status == OrderStatus.DISPUTED:
+            return
+
         claims_result = await self._db.execute(
             select(OrderClaim)
             .where(
@@ -626,10 +761,17 @@ class OrderSettlementMixin:
                     (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
                 ),
             )
+            .order_by(OrderClaim.id)
             .with_for_update()
         )
+        now = datetime.now(timezone.utc)
         for claim in claims_result.scalars().all():
-            claim.settlement_paused = False
+            # 护栏：取消协商按名额复检，不因其他名额已处理而误恢复。
+            if claim.dispute_pending or await self._has_pending_cancel_request(
+                order_id=order.id, claim_id=claim.id
+            ):
+                continue
+            await self._resume_claim_settlement(claim, now=now)
         await self._db.flush()
 
     async def reset_delivery_submission(
@@ -667,6 +809,61 @@ class OrderSettlementMixin:
             order.status = OrderStatus.LOCKED
         await self._db.flush()
 
+    async def _refreeze_compensation_on_reject(self, order, claim):
+        """驳回前尝试补回该名额赔偿冻结；缺少钱包接口时仅告警。"""
+        compensation = _to_decimal(order.compensation_amount)
+        if compensation <= _ZERO:
+            return
+
+        wallet_service = get_wallet_service(self._db)
+        # 护栏：补冻也是资金操作，发布人和打手钱包仍按统一顺序预锁。
+        wallets = await self._lock_wallets_by_user_id(
+            (order.user_id, claim.booster_id)
+        )
+        wallet = wallets[claim.booster_id]
+        outstanding = _to_decimal(
+            await wallet_service.outstanding_compensation_hold(
+                wallet,
+                order_id=order.id,
+                booster_id=claim.booster_id,
+            )
+        )
+        shortfall = compensation - outstanding
+        if shortfall <= _ZERO:
+            return
+
+        rehold = getattr(wallet_service, "rehold_compensation", None)
+        if not callable(rehold):
+            # hold_deposit 已被唯一键幂等消费，交付解冻后重调也无法回冻。
+            logger.warning(
+                "订单 %s 名额 %s 担保未回冻，缺口 %s；需钱包层提供 "
+                "rehold_compensation 接口，不能重调 hold_deposit 代替",
+                order.id,
+                claim.id,
+                shortfall,
+            )
+            return
+
+        try:
+            await rehold(
+                wallet,
+                amount=shortfall,
+                target_total=compensation,
+                order_id=order.id,
+                booster_id=claim.booster_id,
+                note="交付驳回重新冻结",
+            )
+        except HTTPException as exc:
+            # 护栏：余额不足等业务异常不阻断交付驳回，不伪造冻结成功。
+            logger.warning(
+                "订单 %s 名额 %s 驳回补冻失败，缺口 %s，状态码 %s：%s",
+                order.id,
+                claim.id,
+                shortfall,
+                exc.status_code,
+                exc.detail,
+            )
+
     async def review_claim(
         self,
         order_id: int,
@@ -678,18 +875,11 @@ class OrderSettlementMixin:
         deduction: Decimal | None = None,
         rejection_reason: str | None = None,
     ) -> dict[str, Any]:
-        """
-        The order publisher or an admin approves or rejects one booster's
-        delivered claim (名额审核).
+        """发布人或管理员审核一个名额的交付记录。
 
-        Settles the payout for that booster only; the order auto-completes
-        when all claims are settled and the quota is exhausted. Returns the
-        updated claim in the API contract shape.
-
-        deduction 为炸单赔偿扣除金额（0 ~ compensation_amount，缺省 0）：
-        扣除部分 COMPENSATION_DEDUCT 不返还打手，剩余部分解冻回补。
+        deduction 为炸单赔偿扣除金额，缺省为零；未扣除部分解冻返还。
+        审核后计时的名额保存审核快照，其他名额直接结算。
         """
-        # 审核权：发单用户审核自己的单（人人可发单模式），管理员兜底
         if action not in ("approve", "reject"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -707,10 +897,22 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="只有订单发布人或管理员才能审核交付记录",
             )
-        if order.status == OrderStatus.DISPUTED and reviewer.role != UserRole.ADMIN:
+
+        # 护栏：权限通过后、锁名额前统一拦截争议和终态，管理员也不能绕过。
+        if order.status not in (
+            OrderStatus.PENDING,
+            OrderStatus.LOCKED,
+            OrderStatus.DELIVERED,
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="订单正在等待管理员裁决，暂不能审核交付记录",
+                detail="订单当前状态不允许审核交付记录",
+            )
+        # 护栏：在非管理员参数被忽略前也拒绝负数输入。
+        if _to_decimal(payout_amount) < _ZERO:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="到账金额不能为负数",
             )
 
         claim_result = await self._db.execute(
@@ -724,7 +926,9 @@ class OrderSettlementMixin:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="交付记录不存在",
             )
-        if claim.dispute_pending or await self._has_pending_cancel_request(order_id=order.id, claim_id=claim.id):
+        if claim.dispute_pending or await self._has_pending_cancel_request(
+            order_id=order.id, claim_id=claim.id
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="该名额有待处理的取消协商或平台争议",
@@ -752,13 +956,15 @@ class OrderSettlementMixin:
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="驳回原因至少需要 3 个字符",
                 )
-            # Clear only the rejected submission. Old proof files are removed
-            # after commit so the booster can upload a fresh set safely.
+
+            # 只清理本次被驳回的提交；旧附件由提交成功后的调用方清理。
             rejected_attachment_urls = [
                 str(item.get("url"))
                 for item in (claim.delivery_attachments or [])
                 if isinstance(item, dict) and item.get("url")
             ]
+            # 护栏：先尝试恢复赔偿担保，再重置交付；缺接口或余额不足仅告警。
+            await self._refreeze_compensation_on_reject(order, claim)
             await self.reset_delivery_submission(claim, order, reason)
 
             await self._db.refresh(claim)
@@ -766,10 +972,7 @@ class OrderSettlementMixin:
             result["_rejected_attachment_urls"] = rejected_attachment_urls
             return result
 
-        # 发布人自审固定结账金额（老板 2026-10-12 口径：审核时不能调节结单
-        # 多少钱，只能固定结账钱）：非管理员审核一律忽略客户端传来的
-        # 金额/扣除/备注，按「订单报酬-服务费」的固定净额结算；管理员兜底
-        # 路径（派单台）仍可逐笔调节。
+        # 发布人自审固定结账金额；管理员仍可逐笔调节金额、扣除和备注。
         if reviewer.role != UserRole.ADMIN:
             payout_amount = None
             deduction = None
@@ -783,7 +986,7 @@ class OrderSettlementMixin:
                     detail=f"到账金额不能超过订单报酬 {cap}",
                 )
 
-        # 炸单赔偿扣除校验
+        # 炸单赔偿扣除校验。
         compensation = _to_decimal(order.compensation_amount)
         if deduction is not None:
             deduct = _to_decimal(deduction)
@@ -798,10 +1001,12 @@ class OrderSettlementMixin:
                     detail=f"炸单赔偿扣除金额需在 0 ~ {compensation} 之间",
                 )
 
-        # AFTER_APPROVAL stores the review payout terms and starts the timer.
-        # A later deposit upgrade may shorten the timer, but must not change
-        # the concrete net payout or deduction approved by the reviewer.
-        if await self._holds_after_approval(claim) and claim.settle_hours_snapshot > 0:
+        # 审核后计时保存具体资金快照；后续档位升级不得改变已审核金额。
+        # 护栏：兼容历史空时长快照，不能直接对 None 做大小比较。
+        if (
+            await self._holds_after_approval(claim)
+            and (claim.settle_hours_snapshot or 0) > 0
+        ):
             approved_at = datetime.now(timezone.utc)
             claim.approved_at = approved_at
             tier_rate = None
@@ -816,9 +1021,10 @@ class OrderSettlementMixin:
             )
             claim.approved_service_fee_amount = (
                 max(_ZERO, _to_decimal(order.price) - claim.approved_payout_amount)
-                if payout_amount is None else _ZERO
+                if payout_amount is None
+                else _ZERO
             )
-            claim.approved_deduction = _to_decimal(deduction) if deduction is not None else _ZERO
+            claim.approved_deduction = _to_decimal(deduction)
             claim.approved_note = note.strip() if note and note.strip() else None
             claim.settlement_due_at = approved_at + timedelta(
                 hours=max(int(claim.settle_hours_snapshot or 0), 0)
@@ -848,9 +1054,11 @@ class OrderSettlementMixin:
         await self._db.refresh(claim)
 
         logger.info(
-            f"Order {order_id} claim {claim_id} reviewed (approve) by user {reviewer.id}"
+            "Order %s claim %s approved and settled by user %s",
+            order_id,
+            claim_id,
+            reviewer.id,
         )
-
         return await self._claim_view_with_user(claim, order)
 
     async def confirm_order(
@@ -985,6 +1193,11 @@ class OrderSettlementMixin:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="存在多个待审核记录，请逐个审核",
                 )
+            if payout_amount < _ZERO:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="到账金额不能为负数",
+                )
             cap = await self._payout_cap(order)
             if delivered_claims and len(delivered_claims) > len(approved_claims) and payout_amount > cap:
                 raise HTTPException(
@@ -992,6 +1205,11 @@ class OrderSettlementMixin:
                     detail=f"到账金额不能超过订单报酬 {cap}",
                 )
 
+        # 多名额逐个结算前按 user_id 升序预锁全部钱包，避免名额遍历
+        # 顺序（claim id）与钱包锁序不一致形成 AB-BA。
+        await self._lock_wallets_by_user_id(
+            [order.user_id] + [claim.booster_id for claim in delivered_claims]
+        )
         for claim in delivered_claims:
             # An already approved AFTER_APPROVAL claim has immutable review
             # terms. Ignore compatibility payload overrides for that claim and

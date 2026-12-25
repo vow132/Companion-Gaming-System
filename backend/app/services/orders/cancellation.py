@@ -5,26 +5,47 @@
 
 from html import escape
 
-from app.services.fund_lock_service import lock_fund_order, lock_fund_order_users
+from app.services.fund_lock_service import lock_fund_order
 from app.services.orders.common import *  # noqa: F401,F403
 
 
 class OrderCancellationMixin:
     """取消、协商取消、争议。"""
 
-    async def reject_designation(self, order_id: int, user: User, *, reason: str, block_publisher: bool = False) -> Order:
-        await lock_fund_order_users(self._db, order_id, [user.id])
-        order = await lock_fund_order(self._db, order_id)
+    async def reject_designation(
+        self,
+        order_id: int,
+        user: User,
+        *,
+        reason: str,
+        block_publisher: bool = False,
+    ) -> Order:
+        # 一次按 user_id 升序锁全部参与方，禁止子集预锁造成 AB-BA。
+        order = await lock_fund_order(
+            self._db, order_id, extra_user_ids=[user.id]
+        )
         if order is None:
             raise HTTPException(404, "订单不存在")
         if user.role != UserRole.BOOSTER or order.designated_booster_id != user.id:
             raise HTTPException(403, "只有指定打手可拒绝该订单")
-        if order.status != OrderStatus.PENDING or order.claimed_count or order.booster_id is not None:
+        if (
+            order.status != OrderStatus.PENDING
+            or order.claimed_count
+            or order.booster_id is not None
+        ):
             raise HTTPException(409, "订单已接单或已结束，无法拒接")
         if block_publisher:
             from app.services.blacklist_service import add_blacklist
-            await add_blacklist(self._db, user, target_user_id=order.user_id, reason=reason)
-        return await self._cancel_order_locked(order, reason=f"指定打手拒单：{reason}")
+
+            await add_blacklist(
+                self._db,
+                user,
+                target_user_id=order.user_id,
+                reason=reason,
+            )
+        return await self._cancel_order_locked(
+            order, reason=f"指定打手拒单：{reason}"
+        )
 
     async def cancel_order(
         self,
@@ -78,13 +99,7 @@ class OrderCancellationMixin:
         order_id: int,
         reason: str | None = None,
     ) -> Order:
-        """Cancel an order through the admin intervention workflow.
-
-        Intervention cancellation is allowed regardless of the current order
-        status, but uses the same claim and wallet cleanup as normal
-        cancellation. The cleanup is deliberately idempotent so retrying an
-        intervention cannot release a hold or escrow balance twice.
-        """
+        """管理员取消订单；已取消订单允许无原因重试幂等清理。"""
         order = await lock_fund_order(self._db, order_id)
         if order is None:
             raise HTTPException(
@@ -92,11 +107,30 @@ class OrderCancellationMixin:
                 detail="订单不存在",
             )
 
-        if reason and order.status != OrderStatus.CANCELLED:
-            order.notes = f"[ADMIN] {escape(reason)}" + (
+        # 已完成订单禁止再次取消，避免改写终态及资金语义。
+        if order.status == OrderStatus.COMPLETED:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="订单已完成，无法取消",
+            )
+
+        audit_reason = (reason or "").strip()
+        if order.status != OrderStatus.CANCELLED:
+            # 真正改变状态必须留下有效审计原因；同状态修复不要求原因。
+            if len(audit_reason) < 3:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="取消原因去除首尾空白后至少需要 3 个字",
+                )
+            order.notes = f"[ADMIN] {escape(audit_reason)}" + (
                 f"\n{order.notes}" if order.notes else ""
             )
-        return await self._cancel_order_locked(order, reason="订单取消，托管解冻")
+
+        return await self._cancel_order_locked(
+            order,
+            reason="订单取消，托管解冻",
+            close_as_completed_if_settled=True,
+        )
 
     async def _has_pending_cancel_request(
         self, *, order_id: int, claim_id: int | None = None
@@ -181,16 +215,27 @@ class OrderCancellationMixin:
             )
             .where(
                 WalletTransaction.wallet_id == wallet_id,
-                WalletTransaction.booster_id == booster_id,
                 WalletTransaction.order_id.in_(order_ids),
-                WalletTransaction.type.in_(
-                    (
-                        WalletTransactionType.DEPOSIT_HOLD,
-                        WalletTransactionType.DEPOSIT_RELEASE,
-                        WalletTransactionType.COMPENSATION_DEDUCT,
-                        # 取消协商的赔偿扣除同样消耗该名额的冻结赔付。
-                        WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
-                    )
+                or_(
+                    (WalletTransaction.booster_id == booster_id)
+                    & WalletTransaction.type.in_(
+                        (
+                            WalletTransactionType.DEPOSIT_HOLD,
+                            WalletTransactionType.DEPOSIT_RELEASE,
+                            WalletTransactionType.DEPOSIT_REHOLD,
+                            WalletTransactionType.COMPENSATION_DEDUCT,
+                            # 取消协商的赔偿扣除同样消耗该名额的冻结赔付。
+                            WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+                        )
+                    ),
+                    # 驳回补冻流水 booster_id 为 NULL，靠 wallet+order 归属
+                    WalletTransaction.booster_id.is_(None)
+                    & WalletTransaction.type.in_(
+                        (
+                            WalletTransactionType.DEPOSIT_REHOLD,
+                            WalletTransactionType.DEPOSIT_RELEASE,
+                        )
+                    ),
                 ),
             )
             .group_by(WalletTransaction.order_id, WalletTransaction.type)
@@ -201,7 +246,7 @@ class OrderCancellationMixin:
             if order_id is None:
                 continue
             total = _to_decimal(total)
-            if tx_type == WalletTransactionType.DEPOSIT_HOLD:
+            if tx_type in (WalletTransactionType.DEPOSIT_HOLD, WalletTransactionType.DEPOSIT_REHOLD):
                 holds[order_id] = holds.get(order_id, _ZERO) + max(-total, _ZERO)
             elif tx_type == WalletTransactionType.DEPOSIT_RELEASE:
                 holds[order_id] = holds.get(order_id, _ZERO) - max(total, _ZERO)
@@ -243,32 +288,55 @@ class OrderCancellationMixin:
             return {}
         result = await self._db.execute(
             select(
+                WalletTransaction.wallet_id,
                 WalletTransaction.booster_id,
                 WalletTransaction.type,
                 func.coalesce(func.sum(WalletTransaction.amount), 0),
             )
             .where(
                 WalletTransaction.wallet_id.in_(wallet_ids),
-                WalletTransaction.booster_id.in_(booster_ids),
                 WalletTransaction.order_id == order_id,
-                WalletTransaction.type.in_(
-                    (
-                        WalletTransactionType.DEPOSIT_HOLD,
-                        WalletTransactionType.DEPOSIT_RELEASE,
-                        WalletTransactionType.COMPENSATION_DEDUCT,
-                        WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
-                    )
+                or_(
+                    WalletTransaction.booster_id.in_(booster_ids)
+                    & WalletTransaction.type.in_(
+                        (
+                            WalletTransactionType.DEPOSIT_HOLD,
+                            WalletTransactionType.DEPOSIT_RELEASE,
+                            WalletTransactionType.DEPOSIT_REHOLD,
+                            WalletTransactionType.COMPENSATION_DEDUCT,
+                            WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+                        )
+                    ),
+                    WalletTransaction.booster_id.is_(None)
+                    & WalletTransaction.type.in_(
+                        (
+                            WalletTransactionType.DEPOSIT_REHOLD,
+                            WalletTransactionType.DEPOSIT_RELEASE,
+                        )
+                    ),
                 ),
             )
-            .group_by(WalletTransaction.booster_id, WalletTransaction.type)
+            .group_by(
+                WalletTransaction.wallet_id,
+                WalletTransaction.booster_id,
+                WalletTransaction.type,
+            )
         )
         holds: dict[int, Decimal] = {}
         deductions: dict[int, Decimal] = {}
-        for booster_id, tx_type, total in result.all():
+        booster_by_wallet = {
+            wallet_by_booster[bid].id: bid
+            for bid in booster_ids
+            if bid in wallet_by_booster
+        }
+        for wallet_id, booster_id, tx_type, total in result.all():
+            if booster_id is None:
+                # DEPOSIT_REHOLD 靠 wallet 归属到打手
+                booster_id = booster_by_wallet.get(wallet_id)
             if booster_id is None:
                 continue
             total = _to_decimal(total)
-            if tx_type == WalletTransactionType.DEPOSIT_HOLD:
+            if tx_type in (WalletTransactionType.DEPOSIT_HOLD, WalletTransactionType.DEPOSIT_REHOLD):
                 holds[booster_id] = holds.get(booster_id, _ZERO) + max(-total, _ZERO)
             elif tx_type == WalletTransactionType.DEPOSIT_RELEASE:
                 holds[booster_id] = holds.get(booster_id, _ZERO) - max(total, _ZERO)
@@ -540,10 +608,13 @@ class OrderCancellationMixin:
         action: str,
         decision_reason: str | None = None,
     ) -> OrderCancelRequest:
-        """Only the request recipient may accept/reject; approval cancels one claim."""
+        """仅申请接收方可裁决；同意取消只处理申请对应的名额。"""
         order = await lock_fund_order(self._db, order_id)
         if order is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="订单不存在")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="订单不存在",
+            )
 
         request_result = await self._db.execute(
             select(OrderCancelRequest)
@@ -555,7 +626,10 @@ class OrderCancellationMixin:
         )
         request = request_result.scalar_one_or_none()
         if request is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="取消申请不存在")
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="取消申请不存在",
+            )
         if user.id != request.recipient_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -574,7 +648,10 @@ class OrderCancellationMixin:
 
         claim_result = await self._db.execute(
             select(OrderClaim)
-            .where(OrderClaim.id == request.claim_id, OrderClaim.order_id == order_id)
+            .where(
+                OrderClaim.id == request.claim_id,
+                OrderClaim.order_id == order_id,
+            )
             .with_for_update()
         )
         claim = claim_result.scalar_one_or_none()
@@ -585,13 +662,13 @@ class OrderCancellationMixin:
             request.status = OrderCancelRequestStatus.REJECTED
             request.decision_reason = decision_note
             request.resolved_at = now
-            # 拒绝取消只结束协商，不驳回交付。交付、审核金额及既定到账时间
-            # 都应保留；pending 期间的新交付已由 deliver_order 的行锁检查阻止。
-            # 独立的平台介入仍需暂停结算。
+            # 拒绝取消不驳回交付、不清审核快照；恢复时统一顺延过期到账时间。
+            # 独立的平台争议仍需暂停，不能被取消协商的结束覆盖。
             if claim is not None:
-                claim.settlement_paused = (
-                    order.status == OrderStatus.DISPUTED or bool(claim.dispute_pending)
-                )
+                if order.status == OrderStatus.DISPUTED or claim.dispute_pending:
+                    claim.settlement_paused = True
+                else:
+                    await self._resume_claim_settlement(claim)
             await self._db.flush()
             await self._db.refresh(request)
             return request
@@ -599,21 +676,33 @@ class OrderCancellationMixin:
         if (
             order.status not in (OrderStatus.LOCKED, OrderStatus.DELIVERED)
             or claim is None
-            or claim.status not in (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
+            or claim.status not in (
+                ClaimLifecycleStatus.CLAIMED,
+                ClaimLifecycleStatus.DELIVERED,
+            )
         ):
             request.status = OrderCancelRequestStatus.CANCELLED
             request.decision_reason = "订单或接单名额状态已变化，申请已关闭"
             request.resolved_at = now
-            # 协商已收口：恢复该单其余名额的到账倒计时。
-            if claim is not None and order.status != OrderStatus.DISPUTED:
-                claim.settlement_paused = False
+            # 过期申请关闭也走统一恢复逻辑；仍有争议时保持暂停。
+            if claim is not None:
+                if order.status == OrderStatus.DISPUTED or claim.dispute_pending:
+                    claim.settlement_paused = True
+                else:
+                    await self._resume_claim_settlement(claim)
             await self._db.flush()
             await self._db.refresh(request)
             return request
 
         amount = _to_decimal(request.compensation_amount).quantize(_ZERO)
+        # 扣打手、入账发布人前统一升序预锁，禁止跨钱包反向加锁。
+        await self._lock_wallets_by_user_id(
+            [claim.booster_id, order.user_id]
+        )
         wallet_service = get_wallet_service(self._db)
-        booster_wallet = await wallet_service.get_or_create_wallet(claim.booster_id)
+        booster_wallet = await wallet_service.get_or_create_wallet(
+            claim.booster_id
+        )
         booster_wallet = await wallet_service._lock_wallet(booster_wallet.id)
         collectible = await self._cancel_compensation_collectible(
             wallet_service,
@@ -627,40 +716,51 @@ class OrderCancellationMixin:
                 detail="接单人可扣款项已不足以履行该赔偿金额（冻结赔付+可用余额+保证金不足），请拒绝并重新协商",
             )
 
-        # Accepted requests only cancel the selected slot.  The agreed
-        # compensation is taken from the booster in the order
-        # 冻结赔付 → 可用余额 → 保证金 and credited to the publisher at the
-        # same amount; any remaining scoped hold is released back.  Other
-        # boosters and claims are untouched.
+        # 赔偿按冻结赔付 → 可用余额 → 保证金扣取，只处理当前名额。
+        actual = _ZERO
         if amount > _ZERO:
-            actual = await wallet_service.consume_cancel_compensation(
-                booster_wallet,
-                amount=amount,
-                order_id=order.id,
-                booster_id=claim.booster_id,
-                note=f"双方同意取消名额：{request.reason[:200]}",
-            )
-            if actual > _ZERO:
-                publisher_wallet = await wallet_service.get_or_create_wallet(
-                    order.user_id
-                )
-                await wallet_service.credit(
-                    publisher_wallet,
-                    amount=actual,
-                    tx_type=WalletTransactionType.CANCEL_COMPENSATION_IN,
+            actual = _to_decimal(
+                await wallet_service.consume_cancel_compensation(
+                    booster_wallet,
+                    amount=amount,
                     order_id=order.id,
                     booster_id=claim.booster_id,
-                    remark=f"取消名额赔偿入账（打手 #{claim.booster_id}）",
+                    note=f"双方同意取消名额：{request.reason[:200]}",
                 )
-        await self._finish_cancelled_claim(order, claim, amount, request.reason, now)
+            )
+
+        # 必须足额履行约定；异常交由事务边界整笔回滚，禁止部分扣款后取消。
+        if actual != amount:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="实际扣取赔偿金额与约定金额不一致，请重新协商",
+            )
+
+        if actual > _ZERO:
+            publisher_wallet = await wallet_service.get_or_create_wallet(
+                order.user_id
+            )
+            await wallet_service.credit(
+                publisher_wallet,
+                amount=actual,
+                tx_type=WalletTransactionType.CANCEL_COMPENSATION_IN,
+                order_id=order.id,
+                booster_id=claim.booster_id,
+                remark=f"取消名额赔偿入账（打手 #{claim.booster_id}）",
+            )
+
+        await self._finish_cancelled_claim(
+            order, claim, actual, request.reason, now
+        )
         from app.services.credit_service import get_credit_service
+
         await get_credit_service(self._db).recalculate(claim.booster_id)
 
         request.status = OrderCancelRequestStatus.APPROVED
         request.decision_reason = decision_note
         request.resolved_at = now
-        # 名额已取消、协商收口：恢复该单其余名额的到账倒计时。
         claim.settlement_paused = False
+
         await self._db.flush()
         await self._db.refresh(request)
         await self._db.refresh(order)
@@ -673,10 +773,23 @@ class OrderCancellationMixin:
         )
         return request
 
-    async def _finish_cancelled_claim(self, order: Order, claim: OrderClaim, amount: Decimal, reason: str, now: datetime) -> None:
+    async def _finish_cancelled_claim(
+        self,
+        order: Order,
+        claim: OrderClaim,
+        amount: Decimal,
+        reason: str,
+        now: datetime,
+    ) -> None:
+        # 本方法也可能被其他路径调用，资金操作前统一升序预锁双方钱包。
+        await self._lock_wallets_by_user_id(
+            [claim.booster_id, order.user_id]
+        )
         wallet_service = get_wallet_service(self._db)
-        booster_wallet = await wallet_service.get_or_create_wallet(claim.booster_id)
-        # 未纳入赔偿的剩余冻结赔付原样解冻，归还打手可用余额（无剩余时为 no-op）。
+        booster_wallet = await wallet_service.get_or_create_wallet(
+            claim.booster_id
+        )
+        # 未纳入赔偿的剩余冻结赔付原样解冻，无剩余时为 no-op。
         await wallet_service.release_all_compensation_hold(
             booster_wallet,
             order_id=order.id,
@@ -692,35 +805,82 @@ class OrderCancellationMixin:
         claim.status = ClaimLifecycleStatus.CANCELLED
         claim.approved_at = None
         claim.approved_payout_amount = None
+        claim.approved_service_fee_amount = None
+        # 取消赔偿仍按原约定记入扣款及说明，不作为结算审核快照使用。
         claim.approved_deduction = amount if amount > _ZERO else None
         claim.approved_note = reason[:500]
         claim.settlement_mode_snapshot = None
         claim.settle_hours_snapshot = None
         claim.settlement_due_at = None
+        claim.settlement_paused = False
+
         if int(order.max_claims or 1) <= 1:
             order.status = OrderStatus.CANCELLED
             order.cancelled_at = order.cancelled_at or now
             order.claim_status = ClaimStatus.CLOSED
+            order.game_password = None
+            order.claimed_count = 0
+            order.booster_id = None
+            order.delivery_attachments = None
+            order.delivery_note = None
         else:
             order.claimed_count = max(int(order.claimed_count or 0) - 1, 0)
-            # The refunded slot no longer has funding. Only the other slots remain available.
+            # 已退款的名额不再有资金，只保留其他名额对应的容量。
             order.max_claims -= 1
             if order.booster_id == claim.booster_id:
-                order.booster_id = await self._db.scalar(select(OrderClaim.booster_id).where(
-                    OrderClaim.order_id == order.id, OrderClaim.id != claim.id,
-                    OrderClaim.status != ClaimLifecycleStatus.CANCELLED,
-                ).order_by(OrderClaim.id).limit(1))
-            if order.claim_status == ClaimStatus.FULL and order.claimed_count < order.max_claims:
+                order.booster_id = await self._db.scalar(
+                    select(OrderClaim.booster_id)
+                    .where(
+                        OrderClaim.order_id == order.id,
+                        OrderClaim.id != claim.id,
+                        OrderClaim.status != ClaimLifecycleStatus.CANCELLED,
+                    )
+                    .order_by(OrderClaim.id)
+                    .limit(1)
+                )
+            if (
+                order.claim_status == ClaimStatus.FULL
+                and order.claimed_count < order.max_claims
+            ):
                 order.claim_status = ClaimStatus.OPEN
-            order.status = OrderStatus.LOCKED if order.booster_id else OrderStatus.PENDING
+
+            # 仅普通进行中状态允许重算，争议等状态不得被名额取消降级。
+            # 已结算打手仍可能被保留为 booster_id，不能据此判断活跃名额。
+            if order.status in (
+                OrderStatus.PENDING,
+                OrderStatus.LOCKED,
+                OrderStatus.DELIVERED,
+            ):
+                active_claim_id = await self._db.scalar(
+                    select(OrderClaim.id)
+                    .where(
+                        OrderClaim.order_id == order.id,
+                        OrderClaim.id != claim.id,
+                        OrderClaim.status.in_(
+                            (
+                                ClaimLifecycleStatus.CLAIMED,
+                                ClaimLifecycleStatus.DELIVERED,
+                            )
+                        ),
+                    )
+                    .order_by(OrderClaim.id)
+                    .limit(1)
+                )
+                order.status = (
+                    OrderStatus.LOCKED
+                    if active_claim_id is not None
+                    else OrderStatus.PENDING
+                )
+
             await self._db.flush()
             await self._auto_complete_if_done(order, now=now)
 
-        # Refunded slots remain removed from max_claims; clearing a hint must
-        # never recreate an unfunded slot. The database remains authoritative.
+        # 已退款名额始终从 max_claims 移除，清缓存提示不能重建无资金名额。
         from app.services import claim_cache_service
 
-        await claim_cache_service.update_after_commit(self._db, order.id, full=False)
+        await claim_cache_service.update_after_commit(
+            self._db, order.id, full=False
+        )
 
 
     async def claim_dispute(
@@ -754,19 +914,37 @@ class OrderCancellationMixin:
                 raise HTTPException(400, "请选择裁决方式并填写理由")
             if resolution == "cancel":
                 await self._finish_cancelled_claim(order, claim, _ZERO, reason, datetime.now(timezone.utc))
+                claim.settlement_paused = False
+            else:
+                # 恢复结算走统一 helper：暂停期间已过期的 due 顺延，
+                # 避免裁决恢复即被调度器秒结。
+                await self._resume_claim_settlement(claim)
             claim.dispute_pending = False
-            claim.settlement_paused = False
             claim.dispute_resolution = reason.strip()
         await self._db.flush()
         from app.services.credit_service import get_credit_service
         await get_credit_service(self._db).recalculate(claim.booster_id)
         return order, claim
 
-    async def _cancel_order_locked(self, order: Order, *, reason: str) -> Order:
-        """Apply cancellation cleanup to an order already locked by caller."""
-        # Lock active claims plus CANCELLED claims.  The latter is important
-        # for repairing rows left by older cancellation code: their scoped
-        # DEPOSIT_HOLD can remain even though the lifecycle is already closed.
+    async def _cancel_order_locked(
+        self,
+        order: Order,
+        *,
+        reason: str,
+        close_as_completed_if_settled: bool = False,
+    ) -> Order:
+        """对调用方已锁定的订单统一执行取消及幂等资金清理。"""
+        if order.status == OrderStatus.COMPLETED:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="订单已完成，无法取消",
+            )
+
+        original_status = order.status
+        now = datetime.now(timezone.utc)
+
+        # 固定名额锁顺序；包含已取消名额以修复历史遗留冻结，
+        # 包含已结算名额以保护终态及已落账资金。
         claims_result = await self._db.execute(
             select(OrderClaim)
             .where(
@@ -776,17 +954,44 @@ class OrderCancellationMixin:
                         ClaimLifecycleStatus.CLAIMED,
                         ClaimLifecycleStatus.DELIVERED,
                         ClaimLifecycleStatus.CANCELLED,
+                        ClaimLifecycleStatus.SETTLED,
                     )
                 ),
             )
+            .order_by(OrderClaim.id)
             .with_for_update()
         )
-        claims_needing_cleanup = list(claims_result.scalars().all())
+        claims = list(claims_result.scalars().all())
+        settled_exists = any(
+            claim.status == ClaimLifecycleStatus.SETTLED for claim in claims
+        )
+
+        # 普通取消路径不能吞掉已结算名额；已取消订单仍允许幂等修复。
+        if (
+            settled_exists
+            and not close_as_completed_if_settled
+            and original_status != OrderStatus.CANCELLED
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="订单已有已结算名额，无法整单取消",
+            )
+
+        # 所有钱包统一升序预锁，再逐名额清理，避免打手与发布人反向加锁。
+        await self._lock_wallets_by_user_id(
+            [order.user_id] + [claim.booster_id for claim in claims]
+        )
         wallet_service = get_wallet_service(self._db)
-        for claim in claims_needing_cleanup:
-            booster_wallet = await wallet_service.get_or_create_wallet(claim.booster_id)
-            # Compute from scoped ledger rows rather than order compensation;
-            # this repairs old rows and never releases another order's hold.
+
+        for claim in claims:
+            if claim.status == ClaimLifecycleStatus.SETTLED:
+                # 已结算名额及其资金保持原状。
+                continue
+
+            booster_wallet = await wallet_service.get_or_create_wallet(
+                claim.booster_id
+            )
+            # 按订单和打手的流水作用域解冻；重复调用不会重复释放。
             await wallet_service.release_all_compensation_hold(
                 booster_wallet,
                 order_id=order.id,
@@ -794,24 +999,54 @@ class OrderCancellationMixin:
                 note="订单取消，炸单赔偿金解冻",
             )
 
-        order.status = OrderStatus.CANCELLED
-        order.game_password = None
-        order.cancelled_at = order.cancelled_at or datetime.now(timezone.utc)
-        # 取消订单：未结算的报名名额一并终止，打手端不再显示"进行中"；
-        # 已结算（SETTLED）名额保留原状，钱已入账不受取消影响。
-        for claim in claims_needing_cleanup:
             if claim.status in (
                 ClaimLifecycleStatus.CLAIMED,
                 ClaimLifecycleStatus.DELIVERED,
             ):
                 claim.status = ClaimLifecycleStatus.CANCELLED
+                claim.approved_at = None
+                claim.approved_payout_amount = None
+                claim.approved_service_fee_amount = None
+                claim.approved_deduction = None
+                claim.approved_note = None
+                claim.settlement_mode_snapshot = None
+                claim.settle_hours_snapshot = None
+                claim.settlement_due_at = None
+                claim.settlement_paused = False
                 if claim.dispute_pending:
                     claim.dispute_pending = False
                     claim.dispute_resolution = reason[:500]
-                claim.settlement_paused = False
 
-        # 整单经管理员/旧路径取消时，关闭所有尚未处理的名额取消协商，
-        # 避免收件方后来对一条已结束订单做出过期裁决。
+        order.claim_status = ClaimStatus.CLOSED
+        order.game_password = None
+
+        if (
+            settled_exists
+            and close_as_completed_if_settled
+            and original_status != OrderStatus.CANCELLED
+        ):
+            # 管理员关闭剩余名额时，有已结算记录则收口完成：保留已结算
+            # 交付凭证，claimed_count/booster_id 只指向已结算名额。
+            order.status = OrderStatus.COMPLETED
+            order.completed_at = now
+            settled_claims = [
+                claim
+                for claim in claims
+                if claim.status == ClaimLifecycleStatus.SETTLED
+            ]
+            order.claimed_count = len(settled_claims)
+            if settled_claims:
+                order.booster_id = min(settled_claims, key=lambda c: c.id).booster_id
+        else:
+            order.delivery_attachments = None
+            order.delivery_note = None
+            # 已取消订单不得因修复清理变成已完成。
+            order.status = OrderStatus.CANCELLED
+            order.cancelled_at = order.cancelled_at or now
+            order.booster_id = None
+            order.claimed_count = 0
+
+        # 整单收口后关闭待处理协商，避免对已结束订单执行过期裁决。
         await self._db.execute(
             update(OrderCancelRequest)
             .where(
@@ -820,29 +1055,30 @@ class OrderCancellationMixin:
             )
             .values(
                 status=OrderCancelRequestStatus.CANCELLED,
-                decision_reason="订单已通过其他流程取消，申请自动关闭",
-                resolved_at=datetime.now(timezone.utc),
+                decision_reason="订单已通过其他流程关闭，申请自动关闭",
+                resolved_at=now,
             )
         )
 
-        # 取消订单：发布人当前持有的托管全额退回（已接单未结算名额的
-        # 打款在其后结算时按剩余冻结尽力扣减——老板兜底）
+        # 只释放剩余托管；已结算名额的历史入账不受影响。
         released = await self.release_all_escrow(order, reason=reason)
         if released > _ZERO:
             logger.info(
-                "Order %s cancelled, released escrow %s back to publisher %s",
-                order.id, released, order.user_id,
+                "Order %s closed as %s, released escrow %s back to publisher %s",
+                order.id,
+                order.status,
+                released,
+                order.user_id,
             )
 
         await self._db.flush()
         await self._db.refresh(order)
 
-        logger.info("Order %s cancelled", order.id)
-
         from app.services import claim_cache_service
 
-        await claim_cache_service.update_after_commit(self._db, order.id, full=False)
-
+        await claim_cache_service.update_after_commit(
+            self._db, order.id, full=False
+        )
         return order
 
     async def dispute_order(
@@ -916,15 +1152,12 @@ class OrderCancellationMixin:
 
         return order
 
-    async def cancel_dispute(self, order_id: int, admin: User) -> Order:
-        """撤销订单争议（管理员），订单回到争议前的状态。
-
-        护栏（任一不满足即 400，防止撤销后资金/结算状态对不上）：
-        - 订单不在争议中；
-        - 资金已退款（payment_status=REFUNDED）；
-        - 已有结算记录（存在 SETTLED 名额）；
-        - 资金已落账（订单维度存在结算/托管/赔偿类钱包流水）。
-
+    async def cancel_dispute(
+        self,
+        order_id: int,
+        admin: User,
+    ) -> Order:
+        """
         撤销历史整单争议时保留已有交付及审核结果，恢复争议前状态及到账计时，
         并剥掉争议期间写入 notes 首行的「争议原因: 」。
         """
@@ -945,45 +1178,82 @@ class OrderCancellationMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="资金已退款，无法撤销争议",
             )
-        settled_exists = (
-            await self._db.execute(
-                select(OrderClaim.id)
-                .where(
-                    OrderClaim.order_id == order.id,
-                    OrderClaim.status == ClaimLifecycleStatus.SETTLED,
-                )
-                .limit(1)
+
+        # 读取全部名额，已取消名额不能撑大历史多名额例外的判断口径。
+        claims_result = await self._db.execute(
+            select(OrderClaim.status, OrderClaim.booster_id)
+            .where(OrderClaim.order_id == order.id)
+            .order_by(OrderClaim.id)
+        )
+        claim_rows = claims_result.all()
+        non_cancelled_rows = [
+            row
+            for row in claim_rows
+            if row.status != ClaimLifecycleStatus.CANCELLED
+        ]
+        settled_booster_ids = {
+            row.booster_id
+            for row in claim_rows
+            if row.status == ClaimLifecycleStatus.SETTLED
+            and row.booster_id is not None
+        }
+        settled_exists = any(
+            row.status == ClaimLifecycleStatus.SETTLED for row in claim_rows
+        )
+        active_exists = any(
+            row.status in (
+                ClaimLifecycleStatus.CLAIMED,
+                ClaimLifecycleStatus.DELIVERED,
             )
-        ).scalar_one_or_none() is not None
-        legacy_multi = (await self._db.scalar(select(func.count(OrderClaim.id)).where(
-            OrderClaim.order_id == order.id))) > 1 and order.pre_dispute_status in (OrderStatus.LOCKED, OrderStatus.DELIVERED)
+            for row in non_cancelled_rows
+        )
+        all_settled = bool(non_cancelled_rows) and all(
+            row.status == ClaimLifecycleStatus.SETTLED
+            for row in non_cancelled_rows
+        )
+        # 仅历史进行中的多名额订单可保留部分已结算记录后撤销争议。
+        legacy_multi = (
+            order.pre_dispute_status
+            in (OrderStatus.LOCKED, OrderStatus.DELIVERED)
+            and len(non_cancelled_rows) > 1
+            and active_exists
+            and not all_settled
+        )
         if settled_exists and not legacy_multi:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="已有结算记录，无法撤销争议",
             )
+
         # 资金落账口径与钱包流水一一对应：打手入账、托管打款/解冻、
-        # 炸单赔偿扣除、取消赔偿扣除/入账。出现任一即说明钱已动过。
-        ledger_exists = (
-            await self._db.execute(
-                select(WalletTransaction.id)
-                .where(
-                    WalletTransaction.order_id == order.id,
-                    WalletTransaction.type.in_(
-                        (
-                            WalletTransactionType.ORDER_INCOME,
-                            WalletTransactionType.ORDER_PAYMENT,
-                            WalletTransactionType.ESCROW_RELEASE,
-                            WalletTransactionType.COMPENSATION_DEDUCT,
-                            WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
-                            WalletTransactionType.CANCEL_COMPENSATION_IN,
-                        )
-                    ),
-                )
-                .limit(1)
+        # 炸单赔偿扣除、取消赔偿扣除/入账。
+        ledger_result = await self._db.execute(
+            select(WalletTransaction.type, WalletTransaction.booster_id)
+            .where(
+                WalletTransaction.order_id == order.id,
+                WalletTransaction.type.in_(
+                    (
+                        WalletTransactionType.ORDER_INCOME,
+                        WalletTransactionType.ORDER_PAYMENT,
+                        WalletTransactionType.ESCROW_RELEASE,
+                        WalletTransactionType.COMPENSATION_DEDUCT,
+                        WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+                        WalletTransactionType.CANCEL_COMPENSATION_IN,
+                    )
+                ),
             )
-        ).scalar_one_or_none() is not None
-        if ledger_exists and not legacy_multi:
+        )
+        ledger_rows = ledger_result.all()
+        # 历史多名额例外只允许已结算打手的流水；无打手归属的解冻等流水
+        # 不能证明仅影响已结算名额，仍须拦截。
+        if ledger_rows and (
+            not legacy_multi
+            or any(
+                row.booster_id is None
+                or row.booster_id not in settled_booster_ids
+                for row in ledger_rows
+            )
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="资金已落账，无法撤销争议",
@@ -1011,5 +1281,4 @@ class OrderCancellationMixin:
             admin.id,
             order.status,
         )
-
         return order

@@ -66,9 +66,67 @@ class WithdrawalQuota:
 
 def _to_decimal(value: Decimal | int | str) -> Decimal:
     """Coerce incoming amounts to Decimal (never float)."""
-    if isinstance(value, Decimal):
-        return value
-    return Decimal(str(value))
+    try:
+        result = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise HTTPException(400, "金额格式无效") from exc
+    # 在比较、聚合后计算和 quantize 前拦截 NaN/Infinity，避免变成 500。
+    if not result.is_finite():
+        raise HTTPException(400, "金额格式无效")
+    return result
+
+
+def _clamp_withdrawal_fee_rate(value) -> Decimal:
+    """提现手续费率为百分数；坏配置按不收费处理。"""
+    try:
+        rate = value if isinstance(value, Decimal) else Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return _ZERO
+    if not rate.is_finite():
+        return _ZERO
+    # 先钳制再量化，避免异常大配置在 quantize 时溢出。
+    rate = min(max(rate, _ZERO), Decimal("100"))
+    return rate.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def _is_unique_violation(exc: IntegrityError, constraint_name: str) -> bool:
+    """识别指定唯一键，兼容 MySQL 键名和 SQLite 列签名。"""
+    orig = exc.orig
+    args = getattr(orig, "args", ())
+    message = " ".join([str(orig), *(str(arg) for arg in args)]).lower()
+    name = constraint_name.lower()
+
+    # MySQL 1062 通常包含索引名，也可能带表名前缀。
+    if name in message:
+        return True
+
+    signatures = {
+        "uq_wallet_tx_recharge_order": (
+            "wallet_transactions.recharge_order_id",
+        ),
+        "uq_wallet_tx_order_booster_type": (
+            "wallet_transactions.order_id",
+            "wallet_transactions.booster_id",
+            "wallet_transactions.type",
+        ),
+    }
+    expected = signatures.get(name)
+    marker = "unique constraint failed:"
+    if expected is None:
+        return False
+
+    # 按单条错误文本完整匹配列集合，不能把其它唯一键当成幂等。
+    for text in (str(orig), *(str(arg) for arg in args)):
+        normalized = text.lower()
+        if marker not in normalized:
+            continue
+        columns = tuple(
+            column.strip()
+            for column in normalized.split(marker, 1)[1].strip().split(",")
+        )
+        if len(columns) == len(expected) and set(columns) == set(expected):
+            return True
+    return False
 
 
 def calculate_order_income(
@@ -185,13 +243,15 @@ class WalletService:
             if next_refresh is not None:
                 available = now >= next_refresh
 
-        # 两种模式都返回后台配置值：前端在模式 A 下用它倒计时
+        # 两种模式统一返回安全费率，避免展示与实际申请快照不一致。
         return WithdrawalQuota(
             available=available,
             mode=rule.mode,
             interval_hours=rule.interval_hours,
             next_refresh_at=next_refresh,
-            withdrawal_fee_rate=_to_decimal(rule.withdrawal_fee_rate or 0),
+            withdrawal_fee_rate=_clamp_withdrawal_fee_rate(
+                rule.withdrawal_fee_rate
+            ),
         )
 
     async def _ensure_withdrawal_quota(self, user: User) -> WithdrawalQuota:
@@ -265,15 +325,24 @@ class WalletService:
         new_deposit = wallet.deposit_balance + deposit_delta
         if min(balance_after, new_frozen, new_deposit) < _ZERO:
             raise HTTPException(400, "钱包余额不足，资金操作已取消")
-        if tx_type in (WalletTransactionType.WITHDRAWAL_FREEZE, WalletTransactionType.ESCROW_HOLD,
-                       WalletTransactionType.DEPOSIT_HOLD, WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
-                       WalletTransactionType.TIP_PAYMENT):
+        # 只有可用余额与保证金合计减少时才校验保留金，纯扣冻结池不误伤。
+        if available_delta + deposit_delta < _ZERO and tx_type in (
+            WalletTransactionType.WITHDRAWAL_FREEZE,
+            WalletTransactionType.ESCROW_HOLD,
+            WalletTransactionType.DEPOSIT_HOLD,
+            WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+            WalletTransactionType.TIP_PAYMENT,
+        ):
             from app.services.after_sale_service import pending_refund_reserve
             from app.services.marketing_service import invite_reward_reserve
+
             reserve = await pending_refund_reserve(self._db, wallet.user_id)
             reserve += await invite_reward_reserve(self._db, wallet.user_id)
             if balance_after + new_deposit < reserve:
-                raise HTTPException(400, f"售后处理中或返利待追回，需保留 ¥{reserve}，请减少金额")
+                raise HTTPException(
+                    400,
+                    f"售后处理中或返利待追回，需保留 ¥{reserve}，请减少金额",
+                )
         if max(balance_after, new_frozen, new_deposit, wallet.total_income + income_delta,
                wallet.total_withdrawn + withdrawn_delta) >= Decimal("10000000000"):
             raise HTTPException(400, "金额超过钱包账本精度上限")
@@ -284,6 +353,9 @@ class WalletService:
             amount=amount,
             balance_before=balance_before,
             balance_after=balance_after,
+            # 新流水恒写入分池实际变化，0 与历史未知的 NULL 明确区分。
+            frozen_delta=frozen_delta,
+            deposit_delta=deposit_delta,
             order_id=order_id,
             booster_id=booster_id,
             withdrawal_id=withdrawal_id,
@@ -568,7 +640,8 @@ class WalletService:
         result = await self._db.execute(
             select(RechargeOrder)
             .where(RechargeOrder.trade_no == trade_no)
-            .with_for_update().execution_options(populate_existing=True)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         order = result.scalar_one_or_none()
         if order is None:
@@ -576,7 +649,6 @@ class WalletService:
             return None
 
         if order.status == RechargeStatus.SUCCESS:
-            # 上游重复回调：已入账，直接确认，不重复加钱
             return order
         if order.status != RechargeStatus.PENDING:
             logger.warning(
@@ -586,36 +658,77 @@ class WalletService:
             )
             return None
 
+        # 提前捕获标量，savepoint 回滚后不能隐式读取过期 ORM 属性。
+        order_id = order.id
+        order_user_id = order.user_id
+        order_trade_no = order.trade_no
+        order_amount = _to_decimal(order.amount).quantize(
+            _CENT, rounding=ROUND_HALF_UP
+        )
+
+        paid_at = datetime.now(timezone.utc)
         order.status = RechargeStatus.SUCCESS
-        order.paid_at = datetime.now(timezone.utc)
+        order.paid_at = paid_at
         if epay_trade_no:
             order.epay_trade_no = epay_trade_no
         if notify_payload:
             order.notify_payload = notify_payload
 
-        wallet = await self.get_or_create_wallet(order.user_id)
+        wallet = await self.get_or_create_wallet(order_user_id)
+        wallet_id = wallet.id
+
         try:
             async with self._db.begin_nested():
                 await self.credit(
                     wallet,
-                    amount=_to_decimal(order.amount),
+                    amount=order_amount,
                     tx_type=WalletTransactionType.RECHARGE,
-                    recharge_order_id=order.id,
-                    remark=f"充值订单 {order.trade_no}",
+                    recharge_order_id=order_id,
+                    remark=f"充值订单 {order_trade_no}",
                 )
-        except IntegrityError:
-            # 极端并发下唯一键已存在：说明这笔充值已入账，保持幂等返回
+        except IntegrityError as exc:
+            if not _is_unique_violation(
+                exc, "uq_wallet_tx_recharge_order"
+            ):
+                raise
+
+            result = await self._db.execute(
+                select(WalletTransaction)
+                .where(WalletTransaction.recharge_order_id == order_id)
+                .execution_options(populate_existing=True)
+            )
+            existing = result.scalar_one_or_none()
+            # 唯一键占位不代表正确入账，必须核对业务类型、钱包和金额。
+            if (
+                existing is None
+                or existing.type != WalletTransactionType.RECHARGE
+                or existing.wallet_id != wallet_id
+                or _to_decimal(existing.amount) != order_amount
+            ):
+                raise
+
+            await self._db.refresh(wallet)
+            await self._db.refresh(order)
+            # savepoint 回滚同时撤销了上面 flush 进去的状态变更，
+            # 既有流水已核实入账，这里把订单状态重新置为 SUCCESS。
+            order.status = RechargeStatus.SUCCESS
+            order.paid_at = paid_at
+            if epay_trade_no:
+                order.epay_trade_no = epay_trade_no
+            if notify_payload:
+                order.notify_payload = notify_payload
             logger.info(
-                "Recharge %s already credited (unique key hit)", order.trade_no
+                "Recharge %s already credited (verified unique key hit)",
+                order_trade_no,
             )
 
         await self._db.flush()
         await self._db.refresh(order)
         logger.info(
             "Recharge %s completed: user=%s amount=%s",
-            order.trade_no,
-            order.user_id,
-            order.amount,
+            order_trade_no,
+            order_user_id,
+            order_amount,
         )
         return order
 
@@ -643,7 +756,16 @@ class WalletService:
         Raises:
             HTTPException: 可用余额不足时 400。
         """
-        amount = _to_decimal(order.amount).quantize(_CENT, rounding=ROUND_HALF_UP)
+        # 只有成功充值允许冲正，防止绕过管理员状态机重复扣款。
+        if order.status != RechargeStatus.SUCCESS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="仅成功的充值订单允许冲正",
+            )
+
+        amount = _to_decimal(order.amount).quantize(
+            _CENT, rounding=ROUND_HALF_UP
+        )
         if amount <= _ZERO:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -727,76 +849,73 @@ class WalletService:
         if booster_id is None:
             return None
 
-        # Fast path: already settled for this booster?
-        existing = await self._db.execute(
-            select(WalletTransaction.id).where(
-                WalletTransaction.order_id == order.id,
-                WalletTransaction.booster_id == booster_id,
-                WalletTransaction.type == WalletTransactionType.ORDER_INCOME,
-            )
+        order_id = order.id
+        tx_type = WalletTransactionType.ORDER_INCOME
+        existing = await self._find_order_transaction(
+            order_id, booster_id, tx_type
         )
-        if existing.scalar_one_or_none() is not None:
+        if existing is not None:
             return None
 
         if payout_amount is not None:
             income = calculate_order_income(order, payout_amount)
-            remark = f"订单 #{order.id} 部分到账"
-            if note:
-                remark = f"{remark}：{note}"
+            remark = f"订单 #{order_id} 部分到账"
         else:
             income = calculate_order_income(order, fee_rate=fee_rate)
-            remark = f"订单 #{order.id} 结算收入"
-            if note:
-                remark = f"{remark}：{note}"
+            remark = f"订单 #{order_id} 结算收入"
+        if note:
+            remark = f"{remark}：{note}"
 
         if income < _ZERO:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="打款金额不能为负数",
             )
-        if income == _ZERO:
-            # 0 元打款：credit 拒收 0 金额，这里经 _apply 直记一条 0 元
-            # ORDER_INCOME 流水（余额/累计收入不动），只占幂等位，
-            # 保证重复审核走唯一键幂等返回，不重不漏。
-            try:
-                async with self._db.begin_nested():
-                    wallet = await self.get_or_create_wallet(booster_id)
-                    transaction = await self._apply(
-                        wallet,
-                        tx_type=WalletTransactionType.ORDER_INCOME,
-                        amount=_ZERO,
-                        available_delta=_ZERO,
-                        order_id=order.id,
-                        booster_id=booster_id,
-                        remark=remark,
-                    )
-                    return transaction
-            except IntegrityError:
-                logger.info(
-                    "Order %s income already settled for booster %s",
-                    order.id,
-                    booster_id,
-                )
-                return None
+
+        wallet = await self.get_or_create_wallet(booster_id)
+        locked = await self._lock_wallet(wallet.id)
+        # 锁后再次查重，减少并发结算触发唯一键冲突。
+        existing = await self._find_order_transaction(
+            order_id, booster_id, tx_type
+        )
+        if existing is not None:
+            return None
 
         try:
             async with self._db.begin_nested():
-                wallet = await self.get_or_create_wallet(booster_id)
-                transaction = await self.credit(
-                    wallet,
+                if income == _ZERO:
+                    # credit 拒收零金额，直接记一条零流水占用幂等键。
+                    return await self._apply(
+                        locked,
+                        tx_type=tx_type,
+                        amount=_ZERO,
+                        available_delta=_ZERO,
+                        order_id=order_id,
+                        booster_id=booster_id,
+                        remark=remark,
+                    )
+                return await self.credit(
+                    locked,
                     amount=income,
-                    tx_type=WalletTransactionType.ORDER_INCOME,
-                    order_id=order.id,
+                    tx_type=tx_type,
+                    order_id=order_id,
                     booster_id=booster_id,
                     remark=remark,
                 )
-                return transaction
-        except IntegrityError:
-            # Concurrent settlement won the race - this booster's payout for
-            # the order is already recorded.
+        except IntegrityError as exc:
+            if not _is_unique_violation(
+                exc, "uq_wallet_tx_order_booster_type"
+            ):
+                raise
+            existing = await self._find_order_transaction(
+                order_id, booster_id, tx_type
+            )
+            if existing is None:
+                raise
+            await self._db.refresh(locked)
             logger.info(
                 "Order %s income already settled for booster %s",
-                order.id,
+                order_id,
                 booster_id,
             )
             return None
@@ -839,6 +958,59 @@ class WalletService:
             frozen_delta=amount,
         )
 
+    async def _find_order_transaction(
+        self,
+        order_id: int,
+        booster_id: int,
+        tx_type: WalletTransactionType,
+    ) -> WalletTransaction | None:
+        """按订单幂等键读取已有流水。"""
+        result = await self._db.execute(
+            select(WalletTransaction)
+            .where(
+                WalletTransaction.order_id == order_id,
+                WalletTransaction.booster_id == booster_id,
+                WalletTransaction.type == tx_type,
+            )
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one_or_none()
+
+    async def _escrow_held(self, wallet_id: int, order_id: int) -> Decimal:
+        """按钱包和订单核算尚未支出的托管金额；调用方须先锁钱包。"""
+        negative_types = (
+            WalletTransactionType.ESCROW_HOLD,
+            WalletTransactionType.ESCROW_RELEASE,
+        )
+        positive_types = (
+            WalletTransactionType.ORDER_PAYMENT,
+            WalletTransactionType.SERVICE_FEE_SETTLE,
+            WalletTransactionType.COUPON_SUBSIDY,
+            WalletTransactionType.COUPON_SUBSIDY_REVERSAL,
+        )
+        # amount 带符号，公式与订单层一致，禁止挪用其它订单的冻结金。
+        signed_amount = case(
+            (
+                WalletTransaction.type.in_(negative_types),
+                -WalletTransaction.amount,
+            ),
+            (
+                WalletTransaction.type.in_(positive_types),
+                WalletTransaction.amount,
+            ),
+            else_=0,
+        )
+        result = await self._db.execute(
+            select(func.coalesce(func.sum(signed_amount), _ZERO)).where(
+                WalletTransaction.wallet_id == wallet_id,
+                WalletTransaction.order_id == order_id,
+                WalletTransaction.type.in_(negative_types + positive_types),
+            )
+        )
+        return _to_decimal(result.scalar_one()).quantize(
+            _CENT, rounding=ROUND_HALF_UP
+        )
+
     async def release_escrow(
         self,
         wallet: Wallet,
@@ -854,13 +1026,37 @@ class WalletService:
         amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
         if amount <= _ZERO:
             return None
+
         locked = await self._lock_wallet(wallet.id)
-        frozen = _to_decimal(locked.frozen_balance)
-        if frozen < amount:
+        # 锁后聚合，串行化同钱包并发释放并读取最新订单流水。
+        held = await self._escrow_held(locked.id, order_id)
+        if held <= _ZERO:
+            logger.warning(
+                "Order %s escrow release skipped: wallet=%s requested=%s held=%s",
+                order_id,
+                locked.id,
+                amount,
+                held,
+            )
+            return None
+
+        actual = min(amount, held)
+        if actual < amount:
+            logger.warning(
+                "Order %s escrow release capped: wallet=%s requested=%s held=%s actual=%s",
+                order_id,
+                locked.id,
+                amount,
+                held,
+                actual,
+            )
+
+        if _to_decimal(locked.frozen_balance) < actual:
+            # 按单账面足够而共享冻结池不足，属于账实不符，不能静默截断。
             raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
-        actual = amount
+
         return await self._apply(
-            wallet,
+            locked,
             tx_type=WalletTransactionType.ESCROW_RELEASE,
             amount=actual,
             available_delta=actual,
@@ -886,41 +1082,51 @@ class WalletService:
         if amount <= _ZERO:
             return None
 
-        existing = await self._db.execute(
-            select(WalletTransaction.id).where(
-                WalletTransaction.order_id == order.id,
-                WalletTransaction.booster_id == booster_id,
-                WalletTransaction.type == WalletTransactionType.ORDER_PAYMENT,
-            )
-        )
-        if existing.scalar_one_or_none() is not None:
-            return None
-
+        order_id = order.id
+        tx_type = WalletTransactionType.ORDER_PAYMENT
         wallet = await self.get_or_create_wallet(order.user_id)
         locked = await self._lock_wallet(wallet.id)
-        frozen = _to_decimal(locked.frozen_balance)
-        if frozen < amount:
+
+        # 锁后查重必须先于冻结校验，重复请求不能因余额已扣而误报 409。
+        existing = await self._find_order_transaction(
+            order_id, booster_id, tx_type
+        )
+        if existing is not None:
+            return None
+
+        if _to_decimal(locked.frozen_balance) < amount:
             raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
-        actual = amount
-        remark = f"订单 #{order.id} 打款给打手"
+
+        remark = f"订单 #{order_id} 打款给打手"
         if note:
             remark = f"{remark}：{note}"
+
         try:
             async with self._db.begin_nested():
                 return await self._apply(
-                    wallet,
-                    tx_type=WalletTransactionType.ORDER_PAYMENT,
-                    amount=-actual,
+                    locked,
+                    tx_type=tx_type,
+                    amount=-amount,
                     available_delta=_ZERO,
-                    order_id=order.id,
+                    order_id=order_id,
                     booster_id=booster_id,
                     remark=remark,
-                    frozen_delta=-actual,
+                    frozen_delta=-amount,
                 )
-        except IntegrityError:
+        except IntegrityError as exc:
+            if not _is_unique_violation(
+                exc, "uq_wallet_tx_order_booster_type"
+            ):
+                raise
+            existing = await self._find_order_transaction(
+                order_id, booster_id, tx_type
+            )
+            if existing is None:
+                raise
+            await self._db.refresh(locked)
             logger.info(
                 "Order %s payout already recorded for booster %s",
-                order.id,
+                order_id,
                 booster_id,
             )
             return None
@@ -950,41 +1156,51 @@ class WalletService:
         if amount <= _ZERO:
             return None
 
-        existing = await self._db.execute(
-            select(WalletTransaction.id).where(
-                WalletTransaction.order_id == order.id,
-                WalletTransaction.booster_id == booster_id,
-                WalletTransaction.type == WalletTransactionType.SERVICE_FEE_SETTLE,
-            )
-        )
-        if existing.scalar_one_or_none() is not None:
-            return None
-
+        order_id = order.id
+        tx_type = WalletTransactionType.SERVICE_FEE_SETTLE
         wallet = await self.get_or_create_wallet(order.user_id)
         locked = await self._lock_wallet(wallet.id)
-        frozen = _to_decimal(locked.frozen_balance)
-        if frozen < amount:
+
+        # 同钱包并发结算串行化后先查重，再判断剩余冻结余额。
+        existing = await self._find_order_transaction(
+            order_id, booster_id, tx_type
+        )
+        if existing is not None:
+            return None
+
+        if _to_decimal(locked.frozen_balance) < amount:
             raise HTTPException(409, "托管冻结余额不足，请核对订单流水")
-        actual = amount
-        remark = f"订单 #{order.id} 服务费结转"
+
+        remark = f"订单 #{order_id} 服务费结转"
         if note:
             remark = f"{remark}：{note}"
+
         try:
             async with self._db.begin_nested():
                 return await self._apply(
-                    wallet,
-                    tx_type=WalletTransactionType.SERVICE_FEE_SETTLE,
-                    amount=-actual,
+                    locked,
+                    tx_type=tx_type,
+                    amount=-amount,
                     available_delta=_ZERO,
-                    order_id=order.id,
+                    order_id=order_id,
                     booster_id=booster_id,
                     remark=remark,
-                    frozen_delta=-actual,
+                    frozen_delta=-amount,
                 )
-        except IntegrityError:
+        except IntegrityError as exc:
+            if not _is_unique_violation(
+                exc, "uq_wallet_tx_order_booster_type"
+            ):
+                raise
+            existing = await self._find_order_transaction(
+                order_id, booster_id, tx_type
+            )
+            if existing is None:
+                raise
+            await self._db.refresh(locked)
             logger.info(
                 "Order %s service fee already settled for booster %s",
-                order.id,
+                order_id,
                 booster_id,
             )
             return None
@@ -1035,6 +1251,103 @@ class WalletService:
             frozen_delta=amount,
         )
 
+    async def rehold_compensation(
+        self,
+        wallet: Wallet,
+        *,
+        amount: Decimal,
+        order_id: int,
+        booster_id: int,
+        note: str | None = None,
+        target_total: Decimal | None = None,
+    ) -> WalletTransaction | None:
+        """交付驳回补冻赔偿金，可用余额不足时尽力冻结。
+
+        amount 是本次请求补冻金额；target_total 是该名额目标冻结总额。
+        传入 target_total 时，钱包锁后的当前读保证重复/并发调用不会超冻。
+
+        DEPOSIT_REHOLD 的 booster_id 必须为 NULL，以绕开
+        (order_id, booster_id, type) 唯一键。作用域由 wallet_id + order_id
+        标识，booster_id 写入 remark 供审计。
+        """
+        amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
+        if amount <= _ZERO:
+            return None
+
+        if target_total is not None:
+            target_total = _to_decimal(target_total).quantize(
+                _CENT, rounding=ROUND_HALF_UP
+            )
+            if target_total <= _ZERO:
+                return None
+
+        locked = await self._lock_wallet(wallet.id)
+
+        # 免预冻档位打手接单时未冻结（无 DEPOSIT_HOLD），驳回不得误冻；
+        # 补冻上限为历史实际冻结额。
+        historical_hold = await self._db.scalar(
+            select(func.coalesce(func.sum(WalletTransaction.amount), 0)).where(
+                WalletTransaction.wallet_id == locked.id,
+                WalletTransaction.order_id == order_id,
+                WalletTransaction.booster_id == booster_id,
+                WalletTransaction.type == WalletTransactionType.DEPOSIT_HOLD,
+            )
+        )
+        historical_hold = max(-_to_decimal(historical_hold), _ZERO)
+        if historical_hold <= _ZERO:
+            return None
+        if target_total is not None:
+            target_total = min(target_total, historical_hold)
+
+        outstanding = await self._outstanding_compensation_hold(
+            locked.id,
+            order_id=order_id,
+            booster_id=booster_id,
+        )
+        requested = amount
+        if target_total is not None:
+            requested = min(
+                requested,
+                max(target_total - outstanding, _ZERO),
+            )
+        if requested <= _ZERO:
+            return None
+
+        available = max(_to_decimal(locked.available_balance), _ZERO)
+        actual = min(requested, available)
+        if actual < requested:
+            logger.warning(
+                "Order %s compensation rehold for booster %s insufficient: "
+                "requested %s, available %s, actual %s, outstanding %s, target %s",
+                order_id,
+                booster_id,
+                requested,
+                available,
+                actual,
+                outstanding,
+                target_total,
+            )
+        if actual <= _ZERO:
+            return None
+
+        remark = (
+            f"订单 #{order_id} 交付驳回重新冻结赔偿金"
+            f"（booster_id={booster_id}）"
+        )
+        if note:
+            remark = f"{remark}：{note}"
+
+        return await self._apply(
+            wallet,
+            tx_type=WalletTransactionType.DEPOSIT_REHOLD,
+            amount=-actual,
+            available_delta=-actual,
+            frozen_delta=actual,
+            order_id=order_id,
+            booster_id=None,
+            remark=remark,
+        )
+
     async def _outstanding_compensation_hold(
         self,
         wallet_id: int,
@@ -1042,44 +1355,64 @@ class WalletService:
         order_id: int,
         booster_id: int,
     ) -> Decimal:
-        """Return the compensation hold still owned by one claim.
+        """当前读一个名额仍持有的赔偿冻结。
 
-        ``Wallet.frozen_balance`` is shared by withdrawals, escrow, and all
-        compensation holds. The scoped ledger rows identify the portion that
-        belongs to this order/booster pair.
+        调用方必须先锁定钱包，统一采用 wallet -> ledger 的锁顺序。
+        DEPOSIT_REHOLD 使用 NULL booster_id；一人一钱包，因此通过
+        wallet_id + order_id 归属到该打手的订单名额。
         """
+        scoped_types = (
+            WalletTransactionType.DEPOSIT_HOLD,
+            WalletTransactionType.DEPOSIT_RELEASE,
+            WalletTransactionType.DEPOSIT_REHOLD,
+            WalletTransactionType.COMPENSATION_DEDUCT,
+            WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+        )
         result = await self._db.execute(
             select(
                 WalletTransaction.type,
-                func.coalesce(func.sum(WalletTransaction.amount), 0),
+                WalletTransaction.amount,
             )
             .where(
                 WalletTransaction.wallet_id == wallet_id,
                 WalletTransaction.order_id == order_id,
-                WalletTransaction.booster_id == booster_id,
-                WalletTransaction.type.in_(
+                (
                     (
-                        WalletTransactionType.DEPOSIT_HOLD,
-                        WalletTransactionType.DEPOSIT_RELEASE,
-                        WalletTransactionType.COMPENSATION_DEDUCT,
-                        # 取消协商的赔偿扣除同样消耗该名额的冻结赔付，
-                        # 不纳入统计会让解冻逻辑重复释放已扣掉的部分。
-                        WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+                        (WalletTransaction.booster_id == booster_id)
+                        & WalletTransaction.type.in_(scoped_types)
                     )
-                )
+                    | (
+                        WalletTransaction.booster_id.is_(None)
+                        & WalletTransaction.type.in_(
+                            (
+                                WalletTransactionType.DEPOSIT_REHOLD,
+                                # 二次解冻流水 booster_id 为 NULL（见 release_deposit）
+                                WalletTransactionType.DEPOSIT_RELEASE,
+                            )
+                        )
+                    )
+                ),
             )
-            .group_by(WalletTransaction.type)
+            .with_for_update()
         )
+
+        totals: dict[WalletTransactionType, Decimal] = {}
+        for tx_type, amount in result.all():
+            totals[tx_type] = totals.get(tx_type, _ZERO) + _to_decimal(amount)
+
         hold = _ZERO
         deductions = _ZERO
-        for tx_type, total in result.all():
-            total = _to_decimal(total)
-            if tx_type == WalletTransactionType.DEPOSIT_HOLD:
+        for tx_type, total in totals.items():
+            if tx_type in (
+                WalletTransactionType.DEPOSIT_HOLD,
+                WalletTransactionType.DEPOSIT_REHOLD,
+            ):
                 hold += max(-total, _ZERO)
             elif tx_type == WalletTransactionType.DEPOSIT_RELEASE:
                 hold -= max(total, _ZERO)
             else:
                 deductions += max(-total, _ZERO)
+
         return max(hold - deductions, _ZERO)
 
     async def outstanding_compensation_hold(
@@ -1089,9 +1422,10 @@ class WalletService:
         order_id: int,
         booster_id: int,
     ) -> Decimal:
-        """Return the remaining scoped compensation hold without mutating it."""
+        """Return the remaining scoped compensation hold using a current read."""
+        locked = await self._lock_wallet(wallet.id)
         return await self._outstanding_compensation_hold(
-            wallet.id, order_id=order_id, booster_id=booster_id
+            locked.id, order_id=order_id, booster_id=booster_id
         )
 
     async def release_deposit(
@@ -1132,14 +1466,20 @@ class WalletService:
         remark = f"订单 #{order_id} 炸单赔偿金解冻返还"
         if note:
             remark = f"{remark}：{note}"
+        # 驳回补冻后二次解冻：(order,booster,DEPOSIT_RELEASE) 唯一键已被
+        # 首次解冻消费，追加流水 booster_id 置 NULL 绕开（作用域靠
+        # wallet+order，_outstanding 已计入），否则唯一键冲突 500/锁死。
+        existing_release = await self._find_order_transaction(
+            order_id, booster_id, WalletTransactionType.DEPOSIT_RELEASE
+        )
         return await self._apply(
             wallet,
             tx_type=WalletTransactionType.DEPOSIT_RELEASE,
             amount=actual,
             available_delta=actual,
             order_id=order_id,
-            booster_id=booster_id,
-            remark=remark,
+            booster_id=None if existing_release is not None else booster_id,
+            remark=remark if existing_release is None else f"{remark}（booster_id={booster_id}）",
             frozen_delta=-actual,
         )
 
@@ -1193,15 +1533,13 @@ class WalletService:
         amount = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
         if amount <= _ZERO:
             return None
+
         locked = await self._lock_wallet(wallet.id)
-        existing = await self._db.execute(
-            select(WalletTransaction.id).where(
-                WalletTransaction.order_id == order_id,
-                WalletTransaction.booster_id == booster_id,
-                WalletTransaction.type == WalletTransactionType.COMPENSATION_DEDUCT,
-            )
+        tx_type = WalletTransactionType.COMPENSATION_DEDUCT
+        existing = await self._find_order_transaction(
+            order_id, booster_id, tx_type
         )
-        if existing.scalar_one_or_none() is not None:
+        if existing is not None:
             return None
 
         outstanding = await self._outstanding_compensation_hold(
@@ -1212,11 +1550,11 @@ class WalletService:
         from_frozen = min(amount, outstanding)
         shortfall = amount - from_frozen
         deposit = _to_decimal(locked.deposit_balance)
+        available = _to_decimal(locked.available_balance)
         from_deposit = min(shortfall, deposit)
-        from_available = min(
-            shortfall - from_deposit, _to_decimal(locked.available_balance)
-        )
+        from_available = min(shortfall - from_deposit, available)
         actual = from_frozen + from_deposit + from_available
+
         if actual <= _ZERO:
             logger.warning(
                 "Order %s compensation deduction for booster %s skipped: no scoped hold, deposit or balance",
@@ -1232,22 +1570,45 @@ class WalletService:
                 amount,
                 outstanding,
                 deposit,
-                _to_decimal(locked.available_balance),
+                available,
             )
+
         remark = f"订单 #{order_id} 炸单赔偿扣除"
         if note:
             remark = f"{remark}：{note}"
-        return await self._apply(
-            wallet,
-            tx_type=WalletTransactionType.COMPENSATION_DEDUCT,
-            amount=-actual,
-            available_delta=-from_available,
-            order_id=order_id,
-            booster_id=booster_id,
-            remark=remark,
-            frozen_delta=-from_frozen,
-            deposit_delta=-from_deposit,
-        )
+
+        try:
+            # 唯一键冲突只回滚本次扣款，不破坏外层审核事务。
+            async with self._db.begin_nested():
+                return await self._apply(
+                    locked,
+                    tx_type=tx_type,
+                    amount=-actual,
+                    available_delta=-from_available,
+                    order_id=order_id,
+                    booster_id=booster_id,
+                    remark=remark,
+                    frozen_delta=-from_frozen,
+                    deposit_delta=-from_deposit,
+                )
+        except IntegrityError as exc:
+            if not _is_unique_violation(
+                exc, "uq_wallet_tx_order_booster_type"
+            ):
+                raise
+            existing = await self._find_order_transaction(
+                order_id, booster_id, tx_type
+            )
+            if existing is None:
+                raise
+            # savepoint 回滚可能使钱包过期，返回前恢复可安全读取的状态。
+            await self._db.refresh(locked)
+            logger.info(
+                "Order %s compensation already deducted for booster %s",
+                order_id,
+                booster_id,
+            )
+            return None
 
     async def consume_cancel_compensation(
         self,
@@ -1271,9 +1632,21 @@ class WalletService:
         if amount <= _ZERO:
             return _ZERO
         locked = await self._lock_wallet(wallet.id)
+        tx_type = WalletTransactionType.CANCEL_COMPENSATION_DEDUCT
+
+        # 锁后先查幂等；重试必须返回首次实际扣款额，不能按本次余额重算。
+        existing = await self._find_order_transaction(
+            order_id, booster_id, tx_type
+        )
+        if existing is not None:
+            return (-_to_decimal(existing.amount)).quantize(
+                _CENT, rounding=ROUND_HALF_UP
+            )
 
         outstanding = await self._outstanding_compensation_hold(
-            locked.id, order_id=order_id, booster_id=booster_id
+            locked.id,
+            order_id=order_id,
+            booster_id=booster_id,
         )
         from_frozen = min(amount, outstanding)
         shortfall = amount - from_frozen
@@ -1282,7 +1655,10 @@ class WalletService:
         shortfall -= from_available
         deposit = _to_decimal(locked.deposit_balance)
         from_deposit = min(shortfall, deposit)
-        actual = (from_frozen + from_available + from_deposit).quantize(_CENT)
+        actual = (from_frozen + from_available + from_deposit).quantize(
+            _CENT, rounding=ROUND_HALF_UP
+        )
+
         if actual <= _ZERO:
             logger.warning(
                 "Order %s cancel compensation for booster %s skipped: no scoped hold, balance or deposit",
@@ -1304,17 +1680,36 @@ class WalletService:
         remark = f"订单 #{order_id} 取消名额赔偿扣除"
         if note:
             remark = f"{remark}：{note}"
-        await self._apply(
-            wallet,
-            tx_type=WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
-            amount=-actual,
-            available_delta=-from_available,
-            order_id=order_id,
-            booster_id=booster_id,
-            remark=remark,
-            frozen_delta=-from_frozen,
-            deposit_delta=-from_deposit,
-        )
+
+        try:
+            # 多池扣款与流水在同一 savepoint 内，唯一键冲突时一起撤销。
+            async with self._db.begin_nested():
+                await self._apply(
+                    locked,
+                    tx_type=tx_type,
+                    amount=-actual,
+                    available_delta=-from_available,
+                    order_id=order_id,
+                    booster_id=booster_id,
+                    remark=remark,
+                    frozen_delta=-from_frozen,
+                    deposit_delta=-from_deposit,
+                )
+        except IntegrityError as exc:
+            if not _is_unique_violation(
+                exc, "uq_wallet_tx_order_booster_type"
+            ):
+                raise
+            existing = await self._find_order_transaction(
+                order_id, booster_id, tx_type
+            )
+            if existing is None:
+                raise
+            await self._db.refresh(locked)
+            return (-_to_decimal(existing.amount)).quantize(
+                _CENT, rounding=ROUND_HALF_UP
+            )
+
         return actual
 
     # ------------------------------------------------------------------
@@ -1431,15 +1826,17 @@ class WalletService:
         qrcode_url is expected to be pre-validated by the endpoint (must
         live under the caller's own /uploads/withdrawals/{user_id}/ folder).
         """
-        if user.role == UserRole.USER:
+        # 白名单仅允许打手，未知或新增角色默认拒绝。
+        if user.role != UserRole.BOOSTER:
+            if user.role == UserRole.USER:
+                detail = "老板账号暂不支持自助提现，如需退回余额请联系平台客服"
+            elif user.role == UserRole.ADMIN:
+                detail = "管理员账号不支持自助提现"
+            else:
+                detail = "当前账号角色不支持自助提现"
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="老板账号暂不支持自助提现，如需退回余额请联系平台客服",
-            )
-        if user.role == UserRole.ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="管理员账号不支持自助提现",
+                detail=detail,
             )
 
         try:
@@ -1482,13 +1879,14 @@ class WalletService:
         # 提现手续费：申请时按后台费率快照计算，实际打款 = 申请金额 - 手续费。
         # 冻结的仍是申请金额；驳回时原路退回，平台不截留。
         rule = await get_or_create_withdrawal_rule_setting(self._db)
-        fee_rate = _to_decimal(rule.withdrawal_fee_rate or 0).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
+        # 后台坏配置不收费；有效费率限制为百分数 [0, 100]。
+        fee_rate = _clamp_withdrawal_fee_rate(rule.withdrawal_fee_rate)
         fee_amount = (amount * fee_rate / Decimal("100")).quantize(
             _CENT, rounding=ROUND_HALF_UP
         )
-        net_amount = (amount - fee_amount).quantize(_CENT, rounding=ROUND_HALF_UP)
+        net_amount = (amount - fee_amount).quantize(
+            _CENT, rounding=ROUND_HALF_UP
+        )
         if net_amount < Decimal("0.01"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1569,8 +1967,21 @@ class WalletService:
                 detail="提现记录不存在",
             )
 
-        if withdrawal.in_transit_at is not None and (receipt_batch_id is None or receipt_batch_id != withdrawal.payout_batch_id):
-            raise HTTPException(409, "提现已进入渠道代付，请在批次中核对并导入渠道回执")
+        if (
+            not approve
+            and (
+                withdrawal.payout_batch_id is not None
+                or withdrawal.in_transit_at is not None
+            )
+            and (
+                withdrawal.payout_batch_id is None
+                or receipt_batch_id != withdrawal.payout_batch_id
+            )
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="提现已加入代付批次，请在批次内处理驳回",
+            )
 
         if withdrawal.status != WithdrawalStatus.PENDING:
             raise HTTPException(
@@ -1630,8 +2041,20 @@ class WalletService:
                 detail="提现记录不存在",
             )
 
-        if withdrawal.in_transit_at is not None and (receipt_batch_id is None or receipt_batch_id != withdrawal.payout_batch_id):
-            raise HTTPException(409, "提现已进入渠道代付，请在批次中核对并导入渠道回执")
+        if (
+            (
+                withdrawal.payout_batch_id is not None
+                or withdrawal.in_transit_at is not None
+            )
+            and (
+                withdrawal.payout_batch_id is None
+                or receipt_batch_id != withdrawal.payout_batch_id
+            )
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="提现已加入代付批次，请在批次内核对并导入渠道回执",
+            )
 
         if withdrawal.status != WithdrawalStatus.APPROVED:
             raise HTTPException(

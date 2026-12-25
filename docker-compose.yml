@@ -8,6 +8,13 @@ services:
   # Database Service - MySQL 8.0
   # ===========================================================================
   db:
+    # cap_drop ALL 后 root 入口无法 chown/降权，直接以 mysql 用户运行
+    user: mysql
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${DB_MEM_LIMIT:-2g}
+    cpus: ${DB_CPUS:-2.0}
     image: ${MYSQL_IMAGE:-mysql:8.4}
     restart: unless-stopped
     environment:
@@ -25,7 +32,7 @@ services:
       - ./docker/mysql/init:/docker-entrypoint-initdb.d:ro
       - ./docker/mysql/conf.d:/etc/mysql/conf.d:ro
     networks:
-      - game-boosting-network
+      - internal
     # 小内存/CI保留256M兜底；生产推荐4C8G=3G，8C16G=6G，按同机服务实际用量调整。
     # MySQL 8.4 LTS：默认 caching_sha2_password（aiomysql 与镜像内的 mysqldump 均支持）
     command: >
@@ -47,19 +54,29 @@ services:
   # 只存带过期时间的临时数据，不做持久化；重启丢失的只是验证码和限流计数。
   # ===========================================================================
   redis:
+    user: redis
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${REDIS_MEM_LIMIT:-512m}
+    cpus: ${REDIS_CPUS:-0.5}
     image: ${REDIS_IMAGE:-redis:7.2-alpine}
     restart: unless-stopped
     # 生产4C8G建议256mb，8C16G建议512mb；Redis与MySQL共同预算内存。
-    command: >
-      redis-server
-      --save ""
-      --appendonly no
-      --maxmemory ${REDIS_MAXMEMORY:-256mb}
-      --maxmemory-policy volatile-lru
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请设置 REDIS_PASSWORD}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        exec redis-server --save "" --appendonly no \
+          --requirepass "$$REDIS_PASSWORD" \
+          --maxmemory "${REDIS_MAXMEMORY:-256mb}" \
+          --maxmemory-policy volatile-lru
     networks:
-      - game-boosting-network
+      - internal
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", 'redis-cli --no-auth-warning -a "$$REDIS_PASSWORD" ping | grep -qx PONG']
       interval: 10s
       timeout: 3s
       retries: 10
@@ -68,8 +85,14 @@ services:
   # Backend Service - FastAPI
   # ===========================================================================
   backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
-    pull_policy: always
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${BACKEND_MEM_LIMIT:-2g}
+    cpus: ${BACKEND_CPUS:-2.0}
+    tmpfs:
+      - /tmp
+    image: ${BACKEND_IMAGE:?必须设置 BACKEND_IMAGE 为不可变镜像（tag@sha256:digest）}
     restart: unless-stopped
     environment: &backend-environment
       TZ: ${TZ:-UTC}
@@ -77,7 +100,8 @@ services:
       BACKUP_COS_REGION: ${BACKUP_COS_REGION:-}
       BACKUP_COS_SECRET_ID: ${BACKUP_COS_SECRET_ID:-}
       BACKUP_COS_SECRET_KEY: ${BACKUP_COS_SECRET_KEY:-}
-      DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-game_boosting}
+      # Compose 无法 URL 编码，MYSQL_PASSWORD 必须只含 URL 安全字符
+      DB_URL: mysql+aiomysql://${MYSQL_USER:-boosting_user}:${MYSQL_PASSWORD:?请设置 URL 安全的 MYSQL_PASSWORD}@db:3306/${MYSQL_DATABASE:-game_boosting}
       # 主库预算=WEB_CONCURRENCY*(POOL+OVERFLOW)+SCHEDULER_CONCURRENCY*(scheduler池)。
       # 读库单独预算=WEB_CONCURRENCY*(max(2,POOL/2)+OVERFLOW)+scheduler读池；
       # 如果DB_READ_URL指向同一服务器，合并两个预算；每台DB留至少20%运维余量。
@@ -100,7 +124,7 @@ services:
       DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
       DB_HEALTH_TIMEOUT: ${DB_HEALTH_TIMEOUT:-3}
       # 多进程共享状态与 worker 数（WEB_CONCURRENCY>1 必须有 REDIS_URL）
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:?请设置 REDIS_PASSWORD}@redis:6379/0}
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       # 敏感字段加密密钥（逗号分隔，首个用于加密，其余仅解密，用于轮换）
       DATA_ENCRYPTION_KEYS: ${DATA_ENCRYPTION_KEYS:?先运行 ./scripts/init-env.sh 生成 .env}
@@ -119,7 +143,7 @@ services:
       DEBUG: ${BACKEND_DEBUG:-false}
       APP_NAME: "Game Boosting Platform"
       API_V1_PREFIX: "/api/v1"
-      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:3000,http://127.0.0.1:3000}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:?生产必须显式设置 BACKEND_CORS_ORIGINS 为站点域名}
       # JWT settings
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-120}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
@@ -136,7 +160,8 @@ services:
       PUBLISH_PERMISSION_REQUIRED: ${PUBLISH_PERMISSION_REQUIRED:-true}
     # 内网服务：不发布宿主机端口，API 仅经前端 nginx /api 反代访问
     networks:
-      - game-boosting-network
+      - edge
+      - internal
     depends_on:
       db:
         condition: service_healthy
@@ -153,8 +178,14 @@ services:
 
   # Background jobs use a separate, small connection pool and never serve HTTP/WS.
   scheduler:
-    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
-    pull_policy: always
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${SCHEDULER_MEM_LIMIT:-1g}
+    cpus: ${SCHEDULER_CPUS:-1.0}
+    tmpfs:
+      - /tmp
+    image: ${BACKEND_IMAGE:?必须设置 BACKEND_IMAGE 为不可变镜像（tag@sha256:digest）}
     restart: unless-stopped
     init: true
     command: ["python", "-m", "scripts.scheduler_worker"]
@@ -171,7 +202,8 @@ services:
     volumes:
       - backend_uploads:/app/uploads
     networks:
-      - game-boosting-network
+      - internal
+      - edge
     depends_on:
       backend:
         condition: service_healthy
@@ -222,8 +254,13 @@ services:
       retries: 15
 
   restore-drill:
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${RESTORE_DRILL_MEM_LIMIT:-2g}
+    cpus: ${RESTORE_DRILL_CPUS:-1.0}
     profiles: ["restore-drill"]
-    image: ${BACKEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-backend:latest}
+    image: ${BACKEND_IMAGE:?必须设置 BACKEND_IMAGE 为不可变镜像（tag@sha256:digest）}
     restart: unless-stopped
     entrypoint: ["sh", "/app/scripts/restore-entrypoint.sh"]
     command: ["python", "-m", "scripts.restore_drill_worker"]
@@ -253,21 +290,31 @@ services:
       backend:
         condition: service_healthy
     networks:
-      - game-boosting-network
+      - internal
+      - edge
 
   # ===========================================================================
   # Frontend Service - Vue.js + Nginx
   # ===========================================================================
   frontend:
-    image: ${FRONTEND_IMAGE:-ghcr.io/vow132/companion-gaming-system-frontend:latest}
-    pull_policy: always
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
+    cpus: ${FRONTEND_CPUS:-0.5}
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    image: ${FRONTEND_IMAGE:?必须设置 FRONTEND_IMAGE 为不可变镜像（tag@sha256:digest）}
     restart: unless-stopped
     ports:
       # 只绑定宿主机回环：生产必须经已备案域名的宿主 nginx 反代访问。
       # 公网 IP+端口直连会被机房按“未备案/IP 端口建站”拦截并封禁。
       - "127.0.0.1:${FRONTEND_PORT:-80}:8080"
     networks:
-      - game-boosting-network
+      - edge
     depends_on:
       backend:
         condition: service_healthy
@@ -282,6 +329,11 @@ services:
   # Monitoring (opt-in): docker compose --profile monitoring up -d prometheus
   # ===========================================================================
   prometheus:
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${PROMETHEUS_MEM_LIMIT:-512m}
+    cpus: ${PROMETHEUS_CPUS:-0.5}
     image: ${PROMETHEUS_IMAGE:-prom/prometheus:v2.55.1}
     profiles: ["monitoring"]
     restart: unless-stopped
@@ -294,14 +346,20 @@ services:
     ports:
       - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     networks:
-      - game-boosting-network
+      - internal
+      - edge
 
 # =============================================================================
 # Networks
 # =============================================================================
 networks:
-  game-boosting-network:
+  # edge: 仅 frontend 与 backend，frontend 不能直连 db/redis
+  edge:
     driver: bridge
+  # internal: 数据库/Redis/调度等内网服务，无外网出口
+  internal:
+    driver: bridge
+    internal: true
 
 # =============================================================================
 # Volumes

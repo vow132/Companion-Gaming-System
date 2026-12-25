@@ -4,6 +4,10 @@ Handles user registration, login, and token management.
 """
 
 
+import asyncio
+import logging
+import time
+
 from fastapi import APIRouter, Request, status
 from fastapi.exceptions import HTTPException
 from pydantic import BaseModel, EmailStr, Field
@@ -11,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import CurrentSessionId, CurrentUser, DatabaseSession
 from app.api.rate_limit import enforce_key_limit
+from app.core import redis_client
 from app.core.client_ip import client_ip_from_request
 from app.core.post_commit import run_after_commit
 from app.core.security import (
@@ -49,20 +54,47 @@ from app.services.site_setting_service import (
 from app.services.user_service import get_user_service
 
 router = APIRouter(prefix="/auth", tags=["认证"])
+logger = logging.getLogger(__name__)
+
+
+# 后台发信任务强引用（事件循环只持弱引用，防任务被 GC，模式同 post_commit）
+_password_reset_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _send_password_reset_code(email: str, ip: str) -> None:
+    """找回密码发信（后台独立会话）：账号不存在/停用/冷却/邮件未配置
+    一律静默，只记日志。请求路径同步发信时，耗时与 429/503 报错都能
+    枚举注册邮箱；异步化后响应特征与账号存在性无关。"""
+    try:
+        from app.db import session as session_module
+
+        async with session_module.async_session_factory() as db:
+            setting = await get_or_create_site_setting(db)
+            user = await get_user_service(db).get_user_by_email(email)
+            if user is not None and user.is_active:
+                await email_code_service.issue_and_send(
+                    db, setting, email=user.email, purpose="password_reset", ip_address=ip
+                )
+            await db.commit()
+    except Exception:
+        logger.exception("后台发送找回密码验证码失败")
 
 
 @router.post("/password-reset/code", response_model=MessageResponse, summary="获取找回密码验证码")
 async def send_password_reset_code(payload: EmailCodeRequest, db: DatabaseSession, request: Request):
     ip = client_ip_from_request(request)
+    email = email_code_service.normalize_email(str(payload.email))
     await enforce_key_limit(f"password_reset_code:ip:{ip}", 10, 3600, code="email_code_rate_limited")
+    # 邮箱维度限流对存在/不存在的邮箱一视同仁，防代理池轮换 IP 刷单账号
+    await enforce_key_limit(f"password_reset_code:email:{email}", 10, 3600, code="email_code_rate_limited")
     setting = await get_or_create_site_setting(db)
     if setting.registration_captcha_enabled and not await captcha_service.averify(
         payload.captcha_id, payload.captcha_code, "register"
     ):
         raise HTTPException(400, detail={"code": "captcha_invalid", "message": "图形验证码错误或已过期"})
-    user = await get_user_service(db).get_user_by_email(str(payload.email))
-    if user is not None and user.is_active:
-        await email_code_service.issue_and_send(db, setting, email=user.email, purpose="password_reset", ip_address=ip)
+    task = asyncio.create_task(_send_password_reset_code(email, ip))
+    _password_reset_tasks.add(task)
+    task.add_done_callback(_password_reset_tasks.discard)
     return MessageResponse(message="若邮箱对应有效账号，验证码已发送，请检查邮箱", success=True)
 
 
@@ -70,6 +102,11 @@ async def send_password_reset_code(payload: EmailCodeRequest, db: DatabaseSessio
 async def reset_password(payload: PasswordResetRequest, db: DatabaseSession, request: Request):
     ip = client_ip_from_request(request)
     await enforce_key_limit(f"password_reset:ip:{ip}", 20, 600, code="password_reset_rate_limited")
+    # 账号维度限流：仅 IP 限流时代理池可对单账号无限撞验证码
+    await enforce_key_limit(
+        f"password_reset:email:{email_code_service.normalize_email(str(payload.email))}",
+        10, 600, code="password_reset_rate_limited",
+    )
     await email_code_service.verify(db, email=str(payload.email), purpose="password_reset", code=payload.code)
     user = await get_user_service(db).get_user_by_email(str(payload.email))
     if user is None or not user.is_active:
@@ -85,9 +122,12 @@ async def reset_password(payload: PasswordResetRequest, db: DatabaseSession, req
     return MessageResponse(message="密码已重置，请重新登录", success=True)
 
 # 撞库防护（次数, 窗口秒）：按 IP 放宽到 60 次/分钟，同一网吧/工作室共用出口
-# IP 的打手集中上线不会被误伤；账号跨 IP 累计失败后需图形验证码。
+# IP 的打手集中上线不会被误伤；账号跨 IP 累计 5 次失败/15 分钟后需图形
+# 验证码（滑动窗口 retry_after 即退避，不做账号硬锁定，防恶意锁号）。
+# 邮箱+IP 硬限流单独放宽，避免与账号失败阈值共用时误伤同 IP 正常登录。
 LOGIN_IP_LIMIT = (60, 60)
-LOGIN_ACCOUNT_LIMIT = (30, 900)
+LOGIN_ACCOUNT_LIMIT = (5, 900)
+LOGIN_EMAIL_IP_LIMIT = (30, 900)
 
 
 async def _user_response(db: AsyncSession, user: User) -> UserResponse:
@@ -189,10 +229,97 @@ def _challenge_expired() -> HTTPException:
     )
 
 
+# login_challenge 生命周期：令牌本身无状态，核验成功后在 TTL 内仍可重放
+# 重发/换会话。这里跟踪 cid 的消费与重发次数（Redis 共享，故障降级内存，
+# 模式同 admin_security 的 reauth）。只记录已消费/已重发的 cid，未知 cid
+# 放行，兼容上线前签发的挑战与无 Redis 多 worker 的历史行为。
+LOGIN_CHALLENGE_MAX_RESENDS = 3
+_LOGIN_CHALLENGE_STATE_TTL = 600
+# cid -> [过期 monotonic 时间, 重发次数, 是否已消费]
+_login_challenge_state: dict[str, list] = {}
+
+
+def _challenge_memory_state(cid: str, *, create: bool = False) -> list | None:
+    now = time.monotonic()
+    state = _login_challenge_state.get(cid)
+    if state is not None and state[0] <= now:
+        del _login_challenge_state[cid]
+        state = None
+    if not create:
+        return state
+    for key in [k for k, v in _login_challenge_state.items() if v[0] <= now]:
+        del _login_challenge_state[key]
+    if state is None:
+        if len(_login_challenge_state) >= 10000:
+            oldest = min(_login_challenge_state, key=lambda k: _login_challenge_state[k][0])
+            del _login_challenge_state[oldest]
+        state = [now + _LOGIN_CHALLENGE_STATE_TTL, 0, False]
+        _login_challenge_state[cid] = state
+    return state
+
+
+async def _challenge_is_consumed(cid: str) -> bool:
+    state = _challenge_memory_state(cid)
+    consumed = bool(state[2]) if state is not None else False
+    try:
+        client = redis_client.get_redis()
+        if client is not None:
+            value = await client.get(redis_client.key("login_challenge_consumed", cid))
+            return value is not None or consumed
+    except Exception:
+        logger.exception("读取登录挑战消费状态失败，降级使用内存")
+    return consumed
+
+
+async def _consume_challenge(cid: str) -> None:
+    state = _challenge_memory_state(cid, create=True)
+    state[0] = time.monotonic() + _LOGIN_CHALLENGE_STATE_TTL
+    state[2] = True
+    try:
+        client = redis_client.get_redis()
+        if client is not None:
+            await client.set(
+                redis_client.key("login_challenge_consumed", cid), "1",
+                ex=_LOGIN_CHALLENGE_STATE_TTL,
+            )
+    except Exception:
+        logger.exception("写入登录挑战消费状态失败，降级使用内存")
+
+
+async def _challenge_resend_count(cid: str) -> int:
+    state = _challenge_memory_state(cid)
+    count = int(state[1]) if state is not None else 0
+    try:
+        client = redis_client.get_redis()
+        if client is not None:
+            value = await client.get(redis_client.key("login_challenge_resend", cid))
+            return max(int(value) if value is not None else 0, count)
+    except Exception:
+        logger.exception("读取登录挑战重发状态失败，降级使用内存")
+    return count
+
+
+async def _record_challenge_resend(cid: str) -> None:
+    state = _challenge_memory_state(cid, create=True)
+    state[1] = int(state[1]) + 1
+    try:
+        client = redis_client.get_redis()
+        if client is not None:
+            key = redis_client.key("login_challenge_resend", cid)
+            count = int(await client.incr(key))
+            if count == 1:
+                await client.expire(key, _LOGIN_CHALLENGE_STATE_TTL)
+            state[1] = max(int(state[1]), count)
+    except Exception:
+        logger.exception("写入登录挑战重发状态失败，降级使用内存")
+
+
 async def _load_challenge(db: AsyncSession, token: str) -> tuple[User, dict]:
     """解析登录挑战令牌；过期、伪造、账号状态变化（停用/改密码）一律要求重新登录。"""
     payload = verify_token(token, token_type="login_challenge")
     if payload is None or not payload.get("cid"):
+        raise _challenge_expired()
+    if await _challenge_is_consumed(str(payload["cid"])):
         raise _challenge_expired()
     try:
         user_id = int(payload.get("sub"))
@@ -392,7 +519,7 @@ async def login(
     await enforce_key_limit(f"login:ip:{ip}", *LOGIN_IP_LIMIT, code="login_rate_limited")
     await enforce_key_limit(
         f"login:email_ip:{email_code_service.normalize_email(credentials.email)}:{ip}",
-        *LOGIN_ACCOUNT_LIMIT,
+        *LOGIN_EMAIL_IP_LIMIT,
         code="login_rate_limited",
     )
     account_key = f"login:email:{email_code_service.normalize_email(credentials.email)}"
@@ -469,13 +596,19 @@ async def login_verify(
     ip = client_ip_from_request(request)
     await enforce_key_limit(f"login_verify:ip:{ip}", 30, 60, code="login_rate_limited")
     user, claims = await _load_challenge(db, payload.challenge_token)
+    cid = str(claims["cid"])
+    # 账号/cid 维度限流：仅 IP 限流时代理池可对单账号无限撞验证码
+    await enforce_key_limit(f"login_verify:user:{user.id}", 10, 600, code="login_rate_limited")
+    await enforce_key_limit(f"login_verify:cid:{cid}", 10, 600, code="login_rate_limited")
     await email_code_service.verify(
         db,
         email=user.email,
         purpose="login",
         code=payload.code,
-        challenge_id=str(claims["cid"]),
+        challenge_id=cid,
     )
+    # 核验成功即消费挑战：同一 challenge_token 不能再重发或换新会话
+    await _consume_challenge(cid)
     if not user.is_verified:
         # 收到了发往账号邮箱的验证码 = 邮箱真实可用
         user.is_verified = True
@@ -502,13 +635,23 @@ async def login_resend(
     ip = client_ip_from_request(request)
     await enforce_key_limit(f"login_resend:ip:{ip}", 10, 600, code="email_code_rate_limited")
     user, claims = await _load_challenge(db, payload.challenge_token)
+    cid = str(claims["cid"])
+    if await _challenge_resend_count(cid) >= LOGIN_CHALLENGE_MAX_RESENDS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"code": "email_code_rate_limited",
+                    "message": "验证码重发次数过多，请重新登录", "retry_after": 600},
+            headers={"Retry-After": "600"},
+        )
     setting = await get_or_create_site_setting(db)
     if not setting.login_email_code_required:
         raise _challenge_expired()
     await email_code_service.issue_and_send(
         db, setting, email=user.email, purpose="login", ip_address=ip,
-        challenge_id=str(claims["cid"]),
+        challenge_id=cid,
     )
+    # 仅成功发信消耗重发次数，冷却 429 不计数
+    await _record_challenge_resend(cid)
     return EmailCodeSentResponse(
         masked_email=mask_email(user.email),
         resend_after=email_code_service.RESEND_INTERVAL_SECONDS,
@@ -621,6 +764,16 @@ async def change_password(
     重新签发一对令牌返回，客户端替换保存即可。
     """
     user_service = get_user_service(db)
+    # 改密此前无限流：持有效令牌可无限爆破原密码并高频打 bcrypt 线程池
+    ip = client_ip_from_request(request)
+    await enforce_key_limit(
+        f"change_password:user:{current_user.id}:ip:{ip}", 10, 600,
+        code="change_password_rate_limited",
+    )
+    await enforce_key_limit(
+        f"change_password:user:{current_user.id}", 20, 3600,
+        code="change_password_rate_limited",
+    )
 
     user = await user_service.change_password(
         user=current_user,
