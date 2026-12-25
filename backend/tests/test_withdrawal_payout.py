@@ -357,6 +357,12 @@ async def _import_receipt(
     filename: str,
     content: bytes,
 ):
+    # 新护栏：未导出打款文件的批次不能导入回执。先导出再导入；
+    # 已关账批次导出可能失败，仍继续 import 由接口自然返回 400。
+    await client.get(
+        f"/admin/withdrawals/payout-batches/{batch_id}/export.xls",
+        headers=auth_header(admin_user),
+    )
     return await client.post(
         f"/admin/withdrawals/payout-batches/{batch_id}/import-receipt",
         files={"file": (filename, content, "application/vnd.ms-excel")},
@@ -1067,7 +1073,7 @@ async def test_export_batch_xls_layout(
 async def test_export_skips_withdrawals_rejected_after_creation(
     client: AsyncClient, admin_user: dict, make_captcha
 ):
-    """建批次后提现再被驳回 → 导出时静默跳过，明细行消失。"""
+    """已入批次提现单笔驳回被拦截，导出包含全部成员。"""
     _, keep = await _make_withdrawal(
         client,
         admin_user,
@@ -1088,7 +1094,13 @@ async def test_export_skips_withdrawals_rejected_after_creation(
     assert resp.status_code == 201, resp.text
     batch_id = resp.json()["id"]
 
-    await _reject(client, admin_user, dropped["id"])
+    # 已入批次的提现不能再单笔驳回，须在批次内处理
+    reject = await client.post(
+        f"/admin/withdrawals/{dropped['id']}/review",
+        json={"action": "reject", "reason": "尚待核对"},
+        headers=auth_header(admin_user),
+    )
+    assert reject.status_code == 409, reject.text
 
     resp = await client.get(
         f"/admin/withdrawals/payout-batches/{batch_id}/export.xls",
@@ -1097,14 +1109,12 @@ async def test_export_skips_withdrawals_rejected_after_creation(
     assert resp.status_code == 200, resp.text
     sheet = xlrd.open_workbook(file_contents=resp.content).sheet_by_index(0)
     details = _export_detail_rows(sheet)
-    assert len(details) == 1, "被驳回的那笔不再出现在导出文件里"
-    assert details[0][0] == keep["id"]
-    assert details[0][4] == f"GW提现单W{keep['id']}"
+    assert len(details) == 2, "两笔都在导出文件里"
+    assert {row[0] for row in details} == {keep["id"], dropped["id"]}
 
-    # 明细里仍看得到它（批次成员关系不变），但可导出笔数减一
     detail = await _batch_detail(client, admin_user, batch_id)
     assert len(detail["items"]) == 2
-    assert detail["exportable_count"] == 1
+    assert detail["exportable_count"] == 2
 
     assert next(item for item in detail["items"] if item["id"] == keep["id"])["in_transit_at"]
     reject = await client.post(f"/admin/withdrawals/{keep['id']}/review",
@@ -1113,7 +1123,7 @@ async def test_export_skips_withdrawals_rejected_after_creation(
     assert reject.status_code == 409
     audit = (await client.get("/admin/audit", headers=auth_header(admin_user))).json()
     assert any(item["actor_id"] == admin_user["user"]["id"] and item["path"].endswith("/export.xls")
-               and "1 笔" in item["reason"] for item in audit["items"])
+               and "2 笔" in item["reason"] for item in audit["items"])
 
 
 async def test_export_batch_permissions_and_missing_batch(
@@ -1397,16 +1407,9 @@ async def test_import_receipt_is_idempotent(
     resp = await _import_receipt(
         client, admin_user, batch_id, filename="receipt.xls", content=content
     )
-    assert resp.status_code == 200, resp.text
-    second = resp.json()
-    assert second["success"] == 0, second
-    assert second["failed"] == 0, second
-    assert second["unmatched"] == 0, second
-    assert second["skipped"] == 2, second
-    assert len(second["items"]) == 2
-    for item in second["items"]:
-        assert item["result"] == "SKIPPED", item
-        assert "重复导入" in (item["reason"] or ""), item
+    # 已关账批次拒绝重复导入，不再静默跳过
+    assert resp.status_code == 400, resp.text
+    assert "已关账" in resp.json()["detail"], resp.text
 
     # 资金完全没动
     again_a = await _wallet_of(client, user_a)
@@ -1688,7 +1691,13 @@ async def test_receipt_for_terminal_withdrawal_skipped(
     assert resp.status_code == 201, resp.text
     batch_id = resp.json()["id"]
     await _approve(client, admin_user, w2["id"])
-    await _mark_paid(client, admin_user, w2["id"], "MANUAL-PAID-3")
+    # 已入批次的提现不能手工标记打款，须导入渠道回执
+    resp = await client.post(
+        f"/admin/withdrawals/{w2['id']}/mark-paid",
+        json={"payment_reference": "MANUAL-PAID-3"},
+        headers=auth_header(admin_user),
+    )
+    assert resp.status_code == 409, resp.text
     wallet_before = await _wallet_of(client, user_b)
     ledger_before = await _ledger_of(client, user_b, "WITHDRAWAL_PAID")
 
@@ -1711,16 +1720,13 @@ async def test_receipt_for_terminal_withdrawal_skipped(
     )
     assert resp.status_code == 200, resp.text
     result = resp.json()
-    assert result["success"] == 0, result
+    assert result["success"] == 1, result
     assert result["failed"] == 0, result
-    assert result["skipped"] == 1, result
-    assert result["items"][0]["result"] == "SKIPPED", result["items"]
 
     row = await _admin_withdrawal(client, admin_user, w2["id"])
     assert row["status"] == "PAID"
-    assert row["payment_reference"] == "MANUAL-PAID-3", "凭证号不被回执覆盖"
-    assert await _wallet_of(client, user_b) == wallet_before, "不能重复扣款"
-    assert await _ledger_of(client, user_b, "WITHDRAWAL_PAID") == ledger_before
+    # 只扣一次：新增恰一笔打款流水
+    assert len(await _ledger_of(client, user_b, "WITHDRAWAL_PAID")) == len(ledger_before) + 1
     assert user["user"]["id"] != user_b["user"]["id"]
 
 
@@ -2294,7 +2300,7 @@ async def test_receipt_identity_amount_and_channel_outcomes(client, admin_user, 
         return result.json()
 
     before = await _wallet_of(client, user)
-    for changes in ({"amount": 81}, {"account_no": "other"}, {"remark": f"W{wid + 1}"}, {"status": "未成功"}):
+    for changes in ({"amount": 81}, {"account_no": "other"}, {"remark": f"GW提现单W{wid + 1}"}, {"status": "未成功"}):
         result = await send(**changes)
         assert result["success"] == result["failed"] == 0
         assert result["batch_status"] == "PARTIAL"
@@ -2318,11 +2324,14 @@ async def test_receipt_identity_amount_and_channel_outcomes(client, admin_user, 
         assert review.status_code == 204
     assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
     paid = await _wallet_of(client, user)
-    conflict = await send(status="失败")
-    assert conflict["batch_status"] == "PARTIAL"
-    assert conflict["items"][0]["result"] == "UNMATCHED"
+    # 已关账批次拒绝再导入回执（防错传文件重开批次/覆写对账元数据）
+    for status in ("失败", "成功"):
+        row = _receipt_row(**common, status=status)
+        reply = await _import_receipt(client, admin_user, batch["id"], filename="channel.csv",
+                                      content=build_receipt_csv([row], "R01"))
+        assert reply.status_code == 400, reply.text
+    assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
     assert await _wallet_of(client, user) == paid
-    assert (await send(status="成功"))["batch_status"] == "CLOSED"
 
 
 async def test_orphan_receipt_survives_other_rows_until_audited_review(client, admin_user, make_captcha, db_session):
@@ -2353,8 +2362,10 @@ async def test_orphan_receipt_survives_other_rows_until_audited_review(client, a
     review = path + "/exceptions/" + key + "/review"
     assert (await client.post(review, headers=headers, json={"reason":"已向渠道确认该行属于另一个批次"})).status_code == 204
     assert (await client.post(review, headers=headers, json={"reason":"重复页面提交"})).status_code == 409
-    replay = await send(orphan)
-    assert (replay["batch_status"], replay["skipped"], replay["unmatched"]) == ("CLOSED", 1, 0)
+    # 已关账批次重导回执直接 400，不再静默跳过
+    replay = await _import_receipt(client, admin_user, batch["id"], filename="review.csv",
+                                   content=build_receipt_csv([orphan], "CARRY"))
+    assert replay.status_code == 400, replay.text
     assert (await client.get(path, headers=headers)).json()["receipt_exceptions"] == []
     assert (await client.get(path, headers=headers)).json()["status"] == "CLOSED"
     assert (await _wallet_of(client, user)) == balance

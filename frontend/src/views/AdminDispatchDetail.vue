@@ -11,7 +11,7 @@ import { useChatStore } from '@/stores/chat'
 import { useOrdersStore } from '@/stores/orders'
 import { useServiceFeeStore } from '@/stores/serviceFee'
 import api from '@/utils/api'
-import { confirmDialog } from '@/utils/dialog'
+import { confirmDialog, promptDialog } from '@/utils/dialog'
 import { formatDateTime, formatFeeRate, formatMoneyFixed, formatOrderPrice, formatPayoutDelay, formatPrice, parsePayoutDelay, payoutDelayInfo, serviceFeeBreakdown } from '@/utils/display'
 import { getClaimSettlementMeta, getOrderStatusBadgeClass, getOrderStatusLabel } from '@/utils/order'
 
@@ -570,16 +570,34 @@ async function interveneOrder(action) {
   const hint = action === 'COMPLETED'
     ? '将关闭订单并向发单人退回未用托管。此操作的打手新增结算额为 0。'
     : '订单将变为 CANCELLED；如已支付，需再点「退款」退回款项。'
-  const ok = await confirmDialog({
-    title: `确认${label}`,
-    message: `确定对订单 #${order.value.id} 执行「${label}」吗？${hint}`,
-    confirmText: '确认执行',
-    tone: 'danger',
-  })
-  if (!ok) return
+  let reason = ''
+  if (action === 'CANCELLED') {
+    // 后端要求管理员取消必须填审计原因（>=3 字）
+    reason = await promptDialog({
+      title: `确认${label}`,
+      message: `确定对订单 #${order.value.id} 执行「${label}」吗？${hint}请填写取消原因（至少 3 个字，将记入审计）。`,
+      placeholder: '取消原因',
+      confirmText: '确认执行',
+      tone: 'danger',
+    })
+    if (reason === null) return
+    reason = String(reason).trim()
+    if (Array.from(reason).length < 3) {
+      message.value = { type: 'error', text: '取消原因必填，至少 3 个字' }
+      return
+    }
+  } else {
+    const ok = await confirmDialog({
+      title: `确认${label}`,
+      message: `确定对订单 #${order.value.id} 执行「${label}」吗？${hint}`,
+      confirmText: '确认执行',
+      tone: 'danger',
+    })
+    if (!ok) return
+  }
   actionKey.value = `intervene-${action}`
   try {
-    const response = await api.put(`/admin/orders/${order.value.id}/intervene`, { action })
+    const response = await api.put(`/admin/orders/${order.value.id}/intervene`, { action, reason: reason || undefined })
     order.value = response.data
     message.value = { type: 'success', text: `已${label}` }
   } catch (err) {

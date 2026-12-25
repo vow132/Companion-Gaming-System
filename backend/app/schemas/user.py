@@ -17,6 +17,33 @@ from app.schemas.serializers import serialize_datetime_utc
 # INPUT SCHEMAS (Request Bodies)
 # =============================================================================
 
+def validate_new_password_strength(
+    v: str,
+    *,
+    min_length_message: str = "密码长度至少8位",
+    uppercase_message: str = "密码须包含至少一个大写字母",
+    digit_message: str = "密码须包含至少一个数字",
+) -> str:
+    """新密码统一校验（注册/改密/重置共用，保留各处原有错误文案）。
+
+    bcrypt 只用前 72 字节，此前超长密码被静默截断（24 个以上汉字即
+    触发），用户以为长密码生效；现在明确拒绝。控制字符（含空字节）
+    同样拒绝，空字节会让 bcrypt 抛错变 500。存量密码的登录/校验不走
+    这里，截断兼容保留，老用户不受影响。
+    """
+    if len(v) < 8:
+        raise ValueError(min_length_message)
+    if not any(c.isupper() for c in v):
+        raise ValueError(uppercase_message)
+    if not any(c.isdigit() for c in v):
+        raise ValueError(digit_message)
+    if any(ord(c) < 32 or ord(c) == 127 for c in v):
+        raise ValueError("密码不能包含控制字符")
+    if len(v.encode("utf-8")) > 72:
+        raise ValueError("密码过长，最多 72 字节（约 24 个汉字）")
+    return v
+
+
 class UserRegister(BaseModel):
     """Schema for user registration."""
 
@@ -93,13 +120,7 @@ class UserRegister(BaseModel):
     @classmethod
     def validate_password(cls, v: str) -> str:
         """Validate password strength."""
-        if len(v) < 8:
-            raise ValueError("密码长度至少8位")
-        if not any(c.isupper() for c in v):
-            raise ValueError("密码须包含至少一个大写字母")
-        if not any(c.isdigit() for c in v):
-            raise ValueError("密码须包含至少一个数字")
-        return v
+        return validate_new_password_strength(v)
 
 
 class UserLogin(BaseModel):
@@ -231,13 +252,12 @@ class PasswordChange(BaseModel):
     @classmethod
     def validate_new_password(cls, v: str) -> str:
         """Validate new password strength."""
-        if len(v) < 8:
-            raise ValueError("新密码长度至少8位")
-        if not any(c.isupper() for c in v):
-            raise ValueError("新密码须包含至少一个大写字母")
-        if not any(c.isdigit() for c in v):
-            raise ValueError("新密码须包含至少一个数字")
-        return v
+        return validate_new_password_strength(
+            v,
+            min_length_message="新密码长度至少8位",
+            uppercase_message="新密码须包含至少一个大写字母",
+            digit_message="新密码须包含至少一个数字",
+        )
 
 
 class PasswordResetRequest(BaseModel):

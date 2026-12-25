@@ -288,6 +288,9 @@ async def test_unique_conflict_recovery_after_rollback_returns_winner(
     assert conversation.id == session.competitor_id
 
     # 恢复后会话仍然只有一条，参与者没有被重复插入。
+    # 结束当前 RR 快照事务，否则快照读看不到并发提交的赢家会话。
+    conversation_id = conversation.id
+    await db_session.rollback()
     conversation_count = (
         await db_session.execute(
             select(func.count(Conversation.id)).where(Conversation.order_id == order_id)
@@ -297,7 +300,7 @@ async def test_unique_conflict_recovery_after_rollback_returns_winner(
     participant_count = (
         await db_session.execute(
             select(func.count(ConversationParticipant.id)).where(
-                ConversationParticipant.conversation_id == conversation.id
+                ConversationParticipant.conversation_id == conversation_id
             )
         )
     ).scalar()

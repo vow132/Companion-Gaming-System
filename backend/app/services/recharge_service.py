@@ -10,11 +10,10 @@
 商户密钥只在此模块与管理员配置接口之间流转，绝不下发到用户侧接口。
 """
 
-import hmac
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, status
@@ -121,7 +120,17 @@ async def create_recharge_order(
             detail="支付方式不存在",
         )
 
-    amount = Decimal(str(amount)).quantize(_CENT, rounding=ROUND_HALF_UP)
+    try:
+        amount = Decimal(str(amount))
+        # 先拒绝非有限金额，避免 NaN 比较或 Infinity 量化变成 500。
+        if not amount.is_finite():
+            raise InvalidOperation("充值金额必须为有限数值")
+        amount = amount.quantize(_CENT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, ValueError) as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="充值金额无效",
+        ) from err
     min_amount = Decimal(str(setting.min_amount)).quantize(_CENT, rounding=ROUND_HALF_UP)
     if amount < min_amount:
         raise HTTPException(
@@ -132,6 +141,11 @@ async def create_recharge_order(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="充值金额必须大于 0",
+        )
+    if amount > Decimal("9999999999.99"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="充值金额超出系统上限",
         )
 
     await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
@@ -166,18 +180,30 @@ async def create_recharge_order(
             detail="支付网关配置有误，请联系管理员",
         ) from err
 
-    # 先构造支付参数：配置有问题时立刻失败，不留下无法支付的僵尸订单
-    pay_url, params = epay_service.build_purchase(
-        submit_url=submit_url,
-        partner_id=gateway.merchant_id,
-        key=gateway.secret_key,
-        pay_type=payment_method,
-        out_trade_no=trade_no,
-        name=f"账户充值 {epay_service.format_money(amount)}元",
-        money=amount,
-        notify_url=notify_url,
-        return_url=return_url,
-    )
+    # 先构造支付参数：配置有问题时立刻失败，不留下无法支付的僵尸订单。
+    try:
+        pay_url, params = epay_service.build_purchase(
+            submit_url=submit_url,
+            partner_id=gateway.merchant_id,
+            key=gateway.secret_key,
+            pay_type=payment_method,
+            out_trade_no=trade_no,
+            name=f"账户充值 {epay_service.format_money(amount)}元",
+            money=amount,
+            notify_url=notify_url,
+            return_url=return_url,
+        )
+    except epay_service.EpayError as err:
+        # 商户密钥等配置错误统一返回 400，日志不输出支付参数或密钥。
+        logger.error(
+            "Active payment gateway %s has invalid purchase configuration: %s",
+            gateway.id,
+            err,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="支付网关配置有误，请联系管理员",
+        ) from err
 
     order = RechargeOrder(
         trade_no=trade_no,
@@ -205,16 +231,20 @@ async def create_recharge_order(
 
 
 def _signed_receipt_ok(params: dict[str, str], merchant_id: str, key: str) -> bool:
-    """本平台下单使用易支付兼容协议，回执按同一商户的全字段规则验签。"""
-    signature = params.get("sign", "")
-    upstream_no = params.get("trade_no", "").strip()
-    if not (key and merchant_id and params.get("pid") == merchant_id and 0 < len(upstream_no) <= 64
-            and params.get("trade_status") == epay_service.TRADE_SUCCESS
-            and params.get("sign_type", "MD5").upper() == "MD5"
-            and signature.isascii() and len(signature) == 32):
-        return False
-    expected = epay_service.generate_sign(params, key)
-    return hmac.compare_digest(signature.lower(), expected)
+    """本平台下单使用易支付兼容协议，回执统一委托协议模块验签。"""
+    receipt = epay_service.verify_params(
+        params,
+        key,
+        merchant_id=merchant_id,
+        require_trade_success=True,
+    )
+    upstream_no = receipt["trade_no"]
+    # 上游流水号要入库，仍保留非空及列长度限制。
+    return bool(
+        merchant_id
+        and receipt["verify_status"]
+        and 0 < len(upstream_no) <= 64
+    )
 
 
 async def handle_notify(
@@ -230,7 +260,8 @@ async def handle_notify(
     Returns:
         True 表示已确认（可回 ``ok``），False 表示应回 ``fail``。
     """
-    trade_no = params.get("out_trade_no")
+    # 查单和入账统一使用规范化单号，但不得修改原始验签参数。
+    trade_no = (params.get("out_trade_no") or "").strip()
     if not trade_no:
         logger.warning("Recharge notify without order number")
         return False
@@ -249,19 +280,22 @@ async def handle_notify(
             return False
         merchant_id, key = gateway.merchant_id, gateway.secret_key
     elif existing.gateway_name:
-        # A deleted gateway cannot be replaced by another merchant's credentials.
+        # 网关已删除时不能换用其他商户的凭据验证旧订单。
         return False
     else:
         setting = await get_or_create_payment_setting(db)
         merchant_id, key = setting.epay_id, setting.epay_key
+
     if not _signed_receipt_ok(params, merchant_id, key):
         return False
     if params.get("type") != existing.payment_method:
         return False
+
     notified_money = epay_service.parse_money(params.get("money"))
     if notified_money is None:
         logger.warning(
-            "Recharge notify has invalid money: %s", params.get("money") or params.get("amount")
+            "Recharge notify has invalid money: %s",
+            params.get("money") or params.get("amount"),
         )
         return False
 
@@ -279,7 +313,8 @@ async def handle_notify(
     wallet_service = get_wallet_service(db)
     completed = await wallet_service.complete_recharge(
         trade_no,
-        epay_trade_no=params["trade_no"],
+        # 校验和入库使用同一规范化流水号，避免空白导致幂等键分叉。
+        epay_trade_no=(params.get("trade_no") or "").strip(),
         notify_payload=json.dumps(params, ensure_ascii=False),
     )
     return completed is not None
@@ -438,6 +473,8 @@ async def admin_update_status(
         select(RechargeOrder)
         .where(RechargeOrder.id == recharge_id)
         .with_for_update()
+        # 行锁取得后覆盖身份映射中的旧值，状态机必须读取最新状态。
+        .execution_options(populate_existing=True)
     )
     order = result.scalar_one_or_none()
     if order is None:
@@ -472,6 +509,8 @@ async def admin_update_status(
             # 不带 recharge_order_id：该列唯一键专供易支付回调路径做幂等
             # （见 058 迁移说明）。人工入账靠 marked_at + 流水备注区分，
             # 这样「置失败 → 再置成功」可以重复执行而不会被唯一键挡住。
+            # 人工改判与回调 complete_recharge 靠同一 RechargeOrder 行锁
+            # + 状态机串行化，不会因人工流水不带该唯一键而并发双入账。
             operator_id=operator.id,
             remark=f"人工置成功 {order.trade_no}",
         )
@@ -533,41 +572,50 @@ async def notify_recharge_updated(
     """把人工改判结果推给用户。
 
     人工动了余额就必须让用户端看得到：静默改钱最后都会变成客服工单。
-    通知发送失败不能影响改判本身（余额已经动了），因此这里吞掉异常只记日志。
+    通知写入使用独立 savepoint，失败只记日志，不影响外层资金事务。
     """
     if delta == Decimal("0.00"):
         return
+
+    # 提前捕获标量，savepoint 回滚后不再访问可能过期的 ORM 属性。
+    user_id = order.user_id
+    trade_no = order.trade_no
+    order_id = order.id
 
     try:
         if delta > 0:
             title = "充值已到账"
             content = (
-                f"充值订单 {order.trade_no} 的 ¥{delta:.2f} 已到账，"
+                f"充值订单 {trade_no} 的 ¥{delta:.2f} 已到账，"
                 "已计入可用余额。"
             )
         else:
             title = "充值已撤销"
             content = (
-                f"充值订单 {order.trade_no} 的 ¥{abs(delta):.2f} 已被撤销，"
+                f"充值订单 {trade_no} 的 ¥{abs(delta):.2f} 已被撤销，"
                 "金额已从可用余额扣回。"
             )
         if reason:
             content = f"{content}原因：{reason}"
 
         notification_service = get_notification_service(db)
-        await notification_service.create(
-            user_id=order.user_id,
-            type=NotificationType.RECHARGE_UPDATED,
-            title=title,
-            content=content,
-            link="/wallet",
-            ref_id=order.id,
-        )
+        # 先 flush 外层资金/订单变更，确保 savepoint 内只有通知写入，
+        # 通知异常回滚不连带撤销未刷盘的订单更新。
+        await db.flush()
+        async with db.begin_nested():
+            await notification_service.create(
+                user_id=user_id,
+                type=NotificationType.RECHARGE_UPDATED,
+                title=title,
+                content=content,
+                link="/wallet",
+                ref_id=order_id,
+            )
     except Exception:  # noqa: BLE001 - 通知失败不得回滚已经发生的资金变动
         logger.exception(
             "Failed to notify user %s about recharge %s change",
-            order.user_id,
-            order.trade_no,
+            user_id,
+            trade_no,
         )
 
 

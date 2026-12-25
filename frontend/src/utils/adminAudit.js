@@ -19,7 +19,7 @@ export function auditTargets(value) {
 
 export function auditChanges(entry) {
   if (!Array.isArray(entry?.changes)) return []
-  return entry.changes.filter(change => change && typeof change === 'object').map((change, index) => {
+  return entry.changes.filter(change => change && typeof change === 'object' && (change.table || change.fields || change.action)).map((change, index) => {
     const fields = change.fields || {}
     return {
       key: index,

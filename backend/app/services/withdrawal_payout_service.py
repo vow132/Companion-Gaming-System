@@ -15,6 +15,7 @@
   绝不重复动钱（幂等保证，见下方 NOREPEAT 注释）。
 """
 
+import asyncio
 import csv
 import hashlib
 import io
@@ -39,6 +40,7 @@ from app.models.withdrawal_payout_batch import (
     WithdrawalPayoutBatchStatus,
     WithdrawalPayoutCategory,
 )
+from app.services.fund_lock_service import lock_fund_users
 from app.services.withdrawal_channel_service import (
     CHANNEL_LABELS,
     get_or_create_withdrawal_channel_settings,
@@ -49,13 +51,87 @@ logger = logging.getLogger(__name__)
 
 
 def _safe_spreadsheet_text(value) -> str:
-    text = str(value or "")
-    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+    """保留原始文本，不添加前导单引号（xlwt 写字符串本就是文本单元格，
+    强拼引号会污染 +86 手机号等合法账号，导致渠道打款失败/回执对不上）。"""
+    return "" if value is None else str(value)
 
-__all__ = ["MAX_BATCH_ITEMS", "WithdrawalPayoutService"]
+
+def _validate_export_account(withdrawal: WithdrawalRequest) -> None:
+    """导出前拒绝公式前缀及控制字符，不改写合法账号和姓名。"""
+    for field_name, value in (
+        ("收款账号", withdrawal.account_no),
+        ("收款姓名", withdrawal.account_name),
+    ):
+        text = _safe_spreadsheet_text(value)
+        if (
+            text.strip().startswith("=")
+            or re.search(r"[\t\r]\s*=", text) is not None
+            or any(char in text for char in ("\r", "\n", "\x00"))
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"提现 #{withdrawal.id} 的{field_name}含不安全字符，拒绝导出",
+            )
+
+
+def _safe_batch_filename_remark(value, batch_id: int) -> str:
+    """批次备注白名单清洗后拼文件名：仅保留中文/字母/数字/-/_。
+
+    路由层 _content_disposition 再做 ASCII 兜底 + RFC 5987 filename*，
+    这里先去掉换行/引号/斜杠等会破坏响应头或下载的字符。
+    """
+    text = "" if value is None else str(value)
+    text = "".join(
+        char if char.isalpha() or char.isdecimal() or char in "-_" else "_"
+        for char in text
+    )
+    text = re.sub(r"_+", "_", text).strip("_")[:60].strip("_")
+    return text or f"打款批次{batch_id}"
+
+
+def _normalize_receipt_header(value) -> str:
+    """回执表头规范化：去空白、统一全角括号、剥离尾部括号说明（如（元））。"""
+    text = "" if value is None else str(value)
+    text = re.sub(r"\s+", "", text.strip())
+    text = text.translate(str.maketrans({"（": "(", "）": ")"}))
+    while True:
+        normalized = re.sub(r"\([^()]*\)$", "", text)
+        if normalized == text:
+            return text
+        text = normalized
+
+
+__all__ = [
+    "MAX_BATCH_ITEMS",
+    "MAX_RECEIPT_BYTES",
+    "MAX_RECEIPT_ROWS",
+    "WithdrawalPayoutService",
+]
 
 # 单个批次最多允许的笔数（与 Excel 单文件可承载明细上限一致）。
 MAX_BATCH_ITEMS = 3000
+
+# 回执文件大小 / 明细行 / 总行数 / 列数上限（防超大或恶意文件卡死 worker）。
+MAX_RECEIPT_BYTES = 5 * 1024 * 1024
+MAX_RECEIPT_ROWS = 10000
+MAX_RECEIPT_TOTAL_ROWS = 11000
+MAX_RECEIPT_COLUMNS = 64
+
+# 回执列名只允许规范化后的精确别名，避免「手续费金额」等子串误列。
+_RECEIPT_HEADER_ALIASES = {
+    "序号": frozenset({"序号", "明细序号"}),
+    "创建时间": frozenset({"创建时间", "付款时间", "交易时间"}),
+    "订单号": frozenset({"订单号", "商户订单号", "批次订单号"}),
+    "流水号": frozenset({"流水号", "交易流水号", "渠道流水号", "付款流水号"}),
+    "收款账号": frozenset(
+        {"收款账号", "收款方账号", "收款方支付宝账号", "支付宝账号", "收款账户"}
+    ),
+    "姓名": frozenset({"姓名", "收款方姓名", "收款人姓名", "收款人"}),
+    "金额": frozenset({"金额", "付款金额", "转账金额", "打款金额"}),
+    "状态": frozenset({"状态", "付款状态", "转账状态", "打款状态", "交易状态"}),
+    "备注": frozenset({"备注", "付款备注", "转账备注"}),
+    "失败原因": frozenset({"失败原因", "错误原因", "退回原因"}),
+}
 
 # 批次渠道 → 提现渠道（二者共用 ALIPAY/WECHAT 取值）。
 _CATEGORY_CHANNEL = {
@@ -83,6 +159,66 @@ _RECEIPT_STATUS_TEXT = {
 }
 
 _CENT = Decimal("0.01")
+
+
+def _build_payout_xls(
+    rows: list[tuple[int, str, str, Decimal]],
+    is_alipay: bool,
+) -> bytes:
+    """仅使用纯值构建工作簿，不访问会话或 ORM 对象。"""
+    workbook = xlwt.Workbook(encoding="utf-8")
+    sheet_name = (
+        "页一支付宝批量付款文件上传模板"
+        if is_alipay
+        else "页一微信批量付款文件上传模板"
+    )
+    sheet = workbook.add_sheet(sheet_name)
+
+    # 第 1 行标题（A1）
+    sheet.write(
+        0,
+        0,
+        "支付宝批量付款文件模板（前面两行请勿删除）"
+        if is_alipay
+        else "微信批量付款文件上传模板（前面两行请勿删除）",
+    )
+
+    # 第 H 列（index 7）起的填写说明 / 注意事项：来自客户官方模板，原样复制。
+    notes = [
+        "填写说明：",
+        "注意事项",
+        "1.请勿删除或增加列。",
+        "2.请勿删除表头，即文件头两行",
+        "3.一个文件可以包含3000笔明细，超过3000笔可分多个文件上传；每次可以上传一个文件。",
+        "4.上传文件目前支持的Excel版本为1997-2003版本，CSV文件无要求。",
+        "5.系统不支持同名文件上传，会提示重复上传，修改文件名后重新上传即可。",
+    ]
+    for row_index, note in enumerate(notes):
+        sheet.write(row_index, 7, note)
+
+    # 第 2 行表头（A-E）。微信无单独模板，沿用支付宝表头文字。
+    headers = [
+        "序号（必填）",
+        "收款方支付宝账号（必填）",
+        "收款方姓名（必填）",
+        "金额（必填，单位：元）",
+        "备注（选填）",
+    ]
+    for col_index, header in enumerate(headers):
+        sheet.write(1, col_index, header)
+
+    # 明细行（第 3 行起，1-based）。账号和姓名原样写文本单元格。
+    for offset, (withdrawal_id, account_no, account_name, amount) in enumerate(rows):
+        row_index = 2 + offset
+        sheet.write(row_index, 0, withdrawal_id)
+        sheet.write(row_index, 1, account_no)
+        sheet.write(row_index, 2, account_name)
+        sheet.write(row_index, 3, f"{amount:.2f}")
+        sheet.write(row_index, 4, f"GW提现单W{withdrawal_id}")
+
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
 
 
 def _payout_amount(withdrawal: WithdrawalRequest) -> Decimal:
@@ -540,65 +676,25 @@ class WithdrawalPayoutService:
 
         await authorize_batch_payment(self._db, batch, items, admin_id)
 
+        for item in exportable:
+            _validate_export_account(item)
+
         is_alipay = batch.category == WithdrawalPayoutCategory.ALIPAY
-        workbook = xlwt.Workbook(encoding="utf-8")
-        sheet_name = (
-            "页一支付宝批量付款文件上传模板"
-            if is_alipay
-            else "页一微信批量付款文件上传模板"
-        )
-        sheet = workbook.add_sheet(sheet_name)
-
-        # 第 1 行标题（A1）
-        sheet.write(
-            0,
-            0,
-            "支付宝批量付款文件模板（前面两行请勿删除）"
-            if is_alipay
-            else "微信批量付款文件上传模板（前面两行请勿删除）",
-        )
-
-        # 第 H 列（index 7）起的填写说明 / 注意事项：来自客户官方模板，原样复制。
-        notes = [
-            "填写说明：",
-            "注意事项",
-            "1.请勿删除或增加列。",
-            "2.请勿删除表头，即文件头两行",
-            "3.一个文件可以包含3000笔明细，超过3000笔可分多个文件上传；每次可以上传一个文件。",
-            "4.上传文件目前支持的Excel版本为1997-2003版本，CSV文件无要求。",
-            "5.系统不支持同名文件上传，会提示重复上传，修改文件名后重新上传即可。",
+        export_rows = [
+            (
+                item.id,
+                _safe_spreadsheet_text(item.account_no),
+                _safe_spreadsheet_text(item.account_name),
+                _payout_amount(item),
+            )
+            for item in exportable
         ]
-        for row_index, note in enumerate(notes):
-            sheet.write(row_index, 7, note)
-
-        # 第 2 行表头（A-E）。微信无单独模板，沿用支付宝表头文字。
-        headers = [
-            "序号（必填）",
-            "收款方支付宝账号（必填）",
-            "收款方姓名（必填）",
-            "金额（必填，单位：元）",
-            "备注（选填）",
-        ]
-        for col_index, header in enumerate(headers):
-            sheet.write(1, col_index, header)
-
-        # 明细行（第 3 行起，1-based）。金额写成两位小数字符串，避免 Excel 浮点噪声。
-        for offset, item in enumerate(exportable):
-            row_index = 2 + offset
-            sheet.write(row_index, 0, item.id)  # 序号 = 提现 id（整数）
-            # 强制文本单元格，前缀引号同时兼容渠道/CSV 转换工具的公式识别。
-            sheet.write(row_index, 1, _safe_spreadsheet_text(item.account_no))
-            sheet.write(row_index, 2, _safe_spreadsheet_text(item.account_name))
-            sheet.write(row_index, 3, f"{_payout_amount(item):.2f}")  # 实际打款金额（已扣手续费）
-            sheet.write(row_index, 4, f"GW提现单W{item.id}")  # 备注（回执据此回填提现 id）
-
-        stream = io.BytesIO()
-        workbook.save(stream)
-        payload = stream.getvalue()
+        payload = await asyncio.to_thread(_build_payout_xls, export_rows, is_alipay)
 
         date_text = datetime.now(timezone.utc).astimezone(PRODUCT_TIMEZONE).strftime("%Y%m%d")
         file_prefix = "支付宝批量付款" if is_alipay else "微信批量付款"
-        filename = f"{file_prefix}_{batch.remark}_{date_text}.xls"
+        safe_remark = _safe_batch_filename_remark(batch.remark, batch.id)
+        filename = f"{file_prefix}_{safe_remark}_{date_text}.xls"
         now = datetime.now(timezone.utc)
         if batch.exported_at is None:
             batch.exported_at = now
@@ -606,9 +702,15 @@ class WithdrawalPayoutService:
             if item.in_transit_at is None:
                 item.in_transit_at = now
         from app.models.admin_audit import AdminAuditLog
-        self._db.add(AdminAuditLog(actor_id=admin_id, method="GET",
-                                   path=f"/admin/withdrawals/payout-batches/{batch.id}/export.xls",
-                                   reason=f"导出渠道付款文件，批次 #{batch.id}，共 {len(exportable)} 笔"))
+
+        self._db.add(
+            AdminAuditLog(
+                actor_id=admin_id,
+                method="GET",
+                path=f"/admin/withdrawals/payout-batches/{batch.id}/export.xls",
+                reason=f"导出渠道付款文件，批次 #{batch.id}，共 {len(exportable)} 笔",
+            )
+        )
         await self._db.flush()
         return payload, filename
 
@@ -624,26 +726,80 @@ class WithdrawalPayoutService:
         filename: str,
     ) -> dict:
         """导入渠道回执：成功的标记已打款、失败的驳回退回，并关账批次。"""
-        batch = await self._lock_batch(batch_id)
-
+        # 批次不存在 404 先于文件校验/解析；轻量检查不拿行锁，
+        # 解析后 _lock_batch 仍做锁定复检。
+        exists = await self._db.scalar(
+            select(WithdrawalPayoutBatch.id).where(
+                WithdrawalPayoutBatch.id == batch_id
+            )
+        )
+        if exists is None:
+            raise HTTPException(404, "打款批次不存在")
         lowered = (filename or "").lower()
         if not (lowered.endswith(".xls") or lowered.endswith(".csv")):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="仅支持 .xls 或 .csv 回执文件",
             )
+        if len(file_bytes) > MAX_RECEIPT_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="回执文件不能超过 5MB",
+            )
+
+        # 解析在拿任何行锁之前、且放线程里：同步 Excel/CSV 解析不阻塞
+        # 事件循环，也不拉长批次/提现行锁的持有时间。
+        try:
+            detail_rows, reference_no, receipt_header = await asyncio.to_thread(
+                self._parse_receipt, file_bytes, lowered
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 统一转成 400，解析失败
+            logger.exception("Receipt parse failed for batch %s", batch_id)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"回执文件解析失败：{exc}",
+            ) from exc
+
+        # 统一采用 User -> Batch -> WithdrawalRequest -> Wallet 锁顺序，
+        # 提前按 user_id 升序锁定批次全部提现归属人，避免与 admin.id 交错引发 AB-BA 死锁。
+        pre_user_ids = {
+            int(uid)
+            for uid in (
+                await self._db.execute(
+                    select(WithdrawalRequest.user_id).where(
+                        WithdrawalRequest.payout_batch_id == batch_id
+                    )
+                )
+            ).scalars().all()
+        }
+        await lock_fund_users(self._db, pre_user_ids)
+        batch = await self._lock_batch(batch_id)
+        # 未导出就导回执会锁死批次编辑；已关账再导会重开批次并覆写
+        # 对账元数据（imported_by/reference_no），一律直接拒绝。
+        if batch.exported_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="该批次尚未导出打款文件，不能导入回执",
+            )
+        if batch.status == WithdrawalPayoutBatchStatus.CLOSED:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="该批次已关账，不能重复导入回执",
+            )
 
         # 匹配池包含批次内全部提现（含终态），好让重复导入时能命中并安全跳过。
         items = await self._load_batch_items(batch_id, lock=True)
+        if not {int(item.user_id) for item in items}.issubset(pre_user_ids):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="批次提现单列表已变更，请刷新后重新导入回执",
+            )
         item_by_id = {item.id: item for item in items}
 
-        # ---- 阶段一：完整解析 + 匹配（此阶段绝不动钱）----
-        # 先解析、匹配全部明细；一旦文件畸形就在这里抛 400 并回滚，
-        # 保证任何资金变动之前就失败，绝不「半应用」。顺序是刻意为之。
+        # ---- 阶段一：完整匹配（此阶段绝不动钱）----
         try:
-            detail_rows, reference_no, receipt_header = self._parse_receipt(
-                file_bytes, lowered
-            )
             plan: list[tuple[dict, WithdrawalRequest | None]] = []
             # 一行一回执：同一笔提现在一次导入里最多被消费一次。命中过就占位，
             # 后面再出现相同 账号+姓名+金额 的行因候选被排除而判为 UNMATCHED，
@@ -654,19 +810,33 @@ class WithdrawalPayoutService:
             for item in items:
                 by_recipient[(item.account_no.strip(), item.account_name.strip(), _payout_amount(item))].append(item)
             matches = [(row, self._match_row(row, item_by_id, by_recipient)) for row in detail_rows]
+            # 零命中不直接拒绝：未命中行进异常队列待人工复核，批次保持
+            # PARTIAL 不关账，错传文件靠不关账+复核兜底。
+
             outcomes = defaultdict(set)
             for row, item in matches:
                 if item is not None and row["status"] != "UNKNOWN":
                     outcomes[item.id].add(row["status"])
+
             consumed: set[int] = set()
-            for row, item in matches:
+            success_consumed: set[int] = set()
+            exception_kinds: dict[int, str] = {}
+            for index, (row, item) in enumerate(matches):
                 if item is not None and len(outcomes[item.id]) > 1:
+                    exception_kinds[index] = "CONFLICT"
                     item.receipt_issue = "同一回执中渠道状态互相矛盾，请核对后补导"
                     item = None
-                if item is not None and item.id in consumed:
+                if item is not None and row["status"] != "UNKNOWN" and item.id in consumed:
+                    if row["status"] == "SUCCESS" and (
+                        item.status == WithdrawalStatus.PAID
+                        or item.id in success_consumed
+                    ):
+                        exception_kinds[index] = "DUPLICATE_PAYMENT"
                     item = None
                 if item is not None and row["status"] != "UNKNOWN":
                     consumed.add(item.id)
+                    if row["status"] == "SUCCESS":
+                        success_consumed.add(item.id)
                 plan.append((row, item))
         except HTTPException:
             raise
@@ -681,16 +851,25 @@ class WithdrawalPayoutService:
         from app.services.fund_approval_service import authorize_batch_payment
 
         await authorize_batch_payment(self._db, batch, items, admin.id)
-        # 延迟导入，避免 service -> api 的循环依赖（同 payout_scheduler）。
-        from app.api.notification_utils import notify_user
 
-        result_items: list[dict] = []
+        # 动钱按用户、提现顺序执行，返回明细仍按回执文件原顺序回填。
+        result_items: list[dict] = [{} for _ in plan]
+        fail_notifications: list[tuple[int, int, Decimal, str]] = []
         success_count = 0
         fail_count = 0
         skipped = 0
         unmatched = 0
 
-        for row, item in plan:
+        ordered_plan = sorted(
+            enumerate(plan),
+            key=lambda entry: (
+                entry[1][1] is None,
+                entry[1][1].user_id if entry[1][1] is not None else 0,
+                entry[1][1].id if entry[1][1] is not None else 0,
+                entry[0],
+            ),
+        )
+        for index, (row, item) in ordered_plan:
             base = {
                 "seq": row["seq"],
                 "account_no": row["account_no"],
@@ -699,42 +878,40 @@ class WithdrawalPayoutService:
             }
             if item is None:
                 unmatched += 1
-                result_items.append(
-                    {
-                        **base,
-                        "withdrawal_id": None,
-                        "result": "UNMATCHED",
-                        # 回执原文状态（成功/失败/其他）照实带回，
-                        # 管理员要看得出渠道侧到底付没付这笔钱
-                        "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
-                        "reason": "编号、收款人、金额或重复行无法与批次一致核对",
-                    }
-                )
+                result_items[index] = {
+                    **base,
+                    "withdrawal_id": None,
+                    "result": "UNMATCHED",
+                    # 回执原文状态照实带回，保留渠道重复付款主张。
+                    "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
+                    "reason": "编号、收款人、金额或重复行无法与批次一致核对",
+                }
                 continue
 
-            # NOREPEAT：幂等保证。已处于终态的提现一律跳过，绝不重复动钱。
-            # 这笔守卫是「重复导入安全跳过」的核心——即使前端重复上传同一回执，
-            # 也不会给同一笔提现二次扣款/二次退款。
+            # NOREPEAT：终态提现一律跳过，绝不重复扣款或退款。
             if item.status in (WithdrawalStatus.PAID, WithdrawalStatus.REJECTED):
                 expected = "SUCCESS" if item.status == WithdrawalStatus.PAID else "FAIL"
                 if row["status"] in ("SUCCESS", "FAIL") and row["status"] != expected:
                     item.receipt_issue = "渠道结果与钱包终态相反，请向渠道核实后复核账务"
                     unmatched += 1
-                    result_items.append({**base, "withdrawal_id": item.id, "result": "UNMATCHED",
-                                         "status": _RECEIPT_STATUS_TEXT[row["status"]], "reason": item.receipt_issue})
+                    result_items[index] = {
+                        **base,
+                        "withdrawal_id": item.id,
+                        "result": "UNMATCHED",
+                        "status": _RECEIPT_STATUS_TEXT[row["status"]],
+                        "reason": item.receipt_issue,
+                    }
                     continue
                 if row["status"] == expected:
                     item.receipt_issue = None
                 skipped += 1
-                result_items.append(
-                    {
-                        **base,
-                        "withdrawal_id": item.id,
-                        "result": "SKIPPED",
-                        "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
-                        "reason": "该提现已处理过（重复导入安全跳过）",
-                    }
-                )
+                result_items[index] = {
+                    **base,
+                    "withdrawal_id": item.id,
+                    "result": "SKIPPED",
+                    "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
+                    "reason": "该提现已处理过（重复导入安全跳过）",
+                }
                 continue
 
             if row["status"] in ("SUCCESS", "FAIL"):
@@ -742,26 +919,35 @@ class WithdrawalPayoutService:
             if row["status"] == "SUCCESS":
                 # 回执即审批：PENDING 的先审核通过，再标记已打款。
                 if item.status == WithdrawalStatus.PENDING:
-                    await self._wallet.review_withdrawal(item.id, admin, approve=True, receipt_batch_id=batch_id)
+                    await self._wallet.review_withdrawal(
+                        item.id,
+                        admin,
+                        approve=True,
+                        receipt_batch_id=batch_id,
+                    )
                 reference = (
                     row["serial_no"] or row["order_no"] or f"BATCH-{batch.id}"
                 )[:128]
                 await self._wallet.mark_withdrawal_paid(
-                    item.id, admin, payment_reference=reference, receipt_batch_id=batch_id
+                    item.id,
+                    admin,
+                    payment_reference=reference,
+                    receipt_batch_id=batch_id,
                 )
                 item.receipt_issue = None
                 success_count += 1
-                result_items.append(
-                    {
-                        **base,
-                        "withdrawal_id": item.id,
-                        "result": "PAID",
-                        "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
-                        "reason": reference,
-                    }
-                )
+                result_items[index] = {
+                    **base,
+                    "withdrawal_id": item.id,
+                    "result": "PAID",
+                    "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
+                    "reason": reference,
+                }
             elif row["status"] == "FAIL":
-                fail_reason = (row["fail_reason"] or "").strip() or "支付宝未说明原因"
+                fail_reason = (
+                    (row.get("fail_reason") or "").strip()
+                    or f"{CHANNEL_LABELS[batch.category.value]}未说明原因"
+                )
                 reject_reason = f"批量打款失败：{fail_reason}"[:255]
                 if item.reviewed_by is None:
                     item.reviewed_by = admin.id
@@ -776,58 +962,75 @@ class WithdrawalPayoutService:
                     remark=f"批量打款驳回 #{item.id}",
                 )
                 fail_count += 1
-                await notify_user(
-                    self._db,
-                    user_id=item.user_id,
-                    type=NotificationType.APPLICATION_REJECTED,
-                    title="提现申请未通过",
-                    content=(
-                        f"您的提现申请 #{item.id}（¥{_to_decimal(item.amount):.2f}）"
-                        f"因批量打款失败已驳回，金额已退回可用余额。原因：{fail_reason}"
-                    ),
-                    link="/wallet",
-                    ref_id=item.id,
+                # 只保留纯值，通知在资金事务提交后使用新会话发送。
+                fail_notifications.append(
+                    (
+                        item.user_id,
+                        item.id,
+                        _to_decimal(item.amount),
+                        fail_reason,
+                    )
                 )
-                result_items.append(
-                    {
-                        **base,
-                        "withdrawal_id": item.id,
-                        "result": "REJECTED",
-                        "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
-                        "reason": reject_reason,
-                    }
-                )
+                result_items[index] = {
+                    **base,
+                    "withdrawal_id": item.id,
+                    "result": "REJECTED",
+                    "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
+                    "reason": reject_reason,
+                }
             else:  # UNKNOWN
                 skipped += 1
-                result_items.append(
-                    {
-                        **base,
-                        "withdrawal_id": item.id,
-                        "result": "SKIPPED",
-                        "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
-                        "reason": "回执状态非成功/失败，未处理",
-                    }
-                )
+                result_items[index] = {
+                    **base,
+                    "withdrawal_id": item.id,
+                    "result": "SKIPPED",
+                    "status": _RECEIPT_STATUS_TEXT.get(row["status"], "其他"),
+                    "reason": "回执状态非成功/失败，未处理",
+                }
 
         # 关账：成功/失败计数是「本批实际处理」的 PAID/REJECTED 笔数，不是回执自报汇总。
         outstanding = [item for item in items if item.status in _OPEN_STATUSES]
         for item in outstanding:
             if item.in_transit_at is None:
                 item.in_transit_at = datetime.now(timezone.utc)
-        verified_ids = {line["withdrawal_id"] for line in result_items
-                        if line["withdrawal_id"] and line["result"] != "UNMATCHED" and line["status"] != "其他"}
-        # Only an identity-checked match may clear an earlier issue automatically.
-        # A receipt can claim a valid sequence and still describe payment to someone else.
-        exceptions = {key: entry for key, entry in _stored_exceptions(batch).items()
-                      if entry.get("withdrawal_id") not in verified_ids}
+        verified_ids = {
+            line["withdrawal_id"]
+            for line in result_items
+            if line["withdrawal_id"]
+            and line["result"] != "UNMATCHED"
+            and line["status"] != "其他"
+        }
+        # 只有身份核验通过的行才能自动清除旧异常；重复付款主张必须人工复核。
+        exceptions = {
+            key: entry
+            for key, entry in _stored_exceptions(batch).items()
+            if entry.get("reviewed")
+            or entry.get("kind") == "DUPLICATE_PAYMENT"
+            or (
+                not entry.get("kind")
+                and entry.get("status") == "成功"
+                and bool(entry.get("withdrawal_id"))
+            )
+            or entry.get("withdrawal_id") not in verified_ids
+        }
         occurrences = defaultdict(int)
-        for number, ((row, matched), line) in enumerate(zip(matches, result_items, strict=True), 1):
-            if not (line["result"] == "UNMATCHED" or (line["status"] == "其他" and not outcomes.get(line["withdrawal_id"]))):
+        for number, ((row, matched), line) in enumerate(
+            zip(matches, result_items, strict=True), 1
+        ):
+            if not (
+                line["result"] == "UNMATCHED"
+                or (
+                    line["status"] == "其他"
+                    and not outcomes.get(line["withdrawal_id"])
+                )
+            ):
                 continue
-            # Channel references and recipient data distinguish rows but are never persisted here.
+            # 渠道流水及收款信息只参与指纹计算，不写入异常明细。
             fingerprint = _exception_key({"reference": reference_no, "row": row})
             occurrences[fingerprint] += 1
-            key = _exception_key({"row": fingerprint, "occurrence": occurrences[fingerprint]})
+            key = _exception_key(
+                {"row": fingerprint, "occurrence": occurrences[fingerprint]}
+            )
             if exceptions.get(key, {}).get("reviewed"):
                 if line["result"] == "UNMATCHED":
                     unmatched -= 1
@@ -835,10 +1038,32 @@ class WithdrawalPayoutService:
                     line["result"] = "SKIPPED"
                 line["reason"] = "管理员已复核此回执行，重复导入已跳过"
                 continue
+
+            if line["result"] == "UNMATCHED":
+                if matched is not None and len(outcomes[matched.id]) > 1:
+                    kind = "CONFLICT"
+                elif (
+                    matched is not None
+                    and row["status"] == "SUCCESS"
+                    and (
+                        matched.status in (WithdrawalStatus.PAID, WithdrawalStatus.REJECTED)
+                        or exception_kinds.get(number - 1) == "DUPLICATE_PAYMENT"
+                    )
+                ):
+                    kind = "DUPLICATE_PAYMENT"
+                else:
+                    kind = "UNMATCHED"
+            else:
+                kind = "UNKNOWN_STATUS"
+
             exceptions[key] = {
-                "seq": line["seq"], "withdrawal_id": matched.id if matched is not None else None,
-                "status": line["status"], "reason": line["reason"], "row_number": number,
+                "seq": line["seq"],
+                "withdrawal_id": matched.id if matched is not None else None,
+                "status": line["status"],
+                "reason": line["reason"],
+                "row_number": number,
                 "reference_no": (reference_no or "")[:64],
+                "kind": kind,
             }
         _update_reconciliation_status(batch, items, exceptions)
         batch.imported_by = admin.id
@@ -852,6 +1077,51 @@ class WithdrawalPayoutService:
         batch.fail_count = len(rejected)
         batch.fail_amount = sum((_payout_amount(item) for item in rejected), Decimal("0.00"))
         await self._db.flush()
+
+        if fail_notifications:
+            from app.core.post_commit import run_after_commit
+
+            notification_rows = tuple(fail_notifications)
+
+            async def _send_fail_notifications() -> None:
+                try:
+                    from app.api.notification_utils import notify_user
+                    from app.core.post_commit import (
+                        drain_registry,
+                        start_registry,
+                        stop_registry,
+                    )
+                    from app.db.session import async_session_factory
+
+                    # 新登记表承接 notify_user 的 WS 推送，避免写入已排空的外层表。
+                    token = start_registry()
+                    try:
+                        async with async_session_factory() as notification_db:
+                            for user_id, withdrawal_id, amount, fail_reason in notification_rows:
+                                await notify_user(
+                                    notification_db,
+                                    user_id=user_id,
+                                    type=NotificationType.APPLICATION_REJECTED,
+                                    title="提现申请未通过",
+                                    content=(
+                                        f"您的提现申请 #{withdrawal_id}（¥{amount:.2f}）"
+                                        f"因批量打款失败已驳回，金额已退回可用余额。原因：{fail_reason}"
+                                    ),
+                                    link="/wallet",
+                                    ref_id=withdrawal_id,
+                                )
+                            await notification_db.commit()
+
+                        await drain_registry()
+                    finally:
+                        stop_registry(token)
+                except Exception:
+                    logger.exception(
+                        "Payout batch %s receipt failure notifications failed",
+                        batch_id,
+                    )
+
+            await run_after_commit(_send_fail_notifications)
 
         logger.info(
             "Payout batch %s receipt imported by admin %s: total=%s success=%s "
@@ -886,6 +1156,17 @@ class WithdrawalPayoutService:
         self, file_bytes: bytes, lowered: str
     ) -> tuple[list[dict], str | None, dict | None]:
         """解析回执文件，返回 (明细行列表, 批次号, 回执抬头)。"""
+        if not lowered.endswith((".xls", ".csv")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="回执文件仅支持 .xls / .csv",
+            )
+        if len(file_bytes) > MAX_RECEIPT_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="回执文件大小不能超过 5MB",
+            )
+
         rows = (
             self._parse_csv(file_bytes)
             if lowered.endswith(".csv")
@@ -897,12 +1178,14 @@ class WithdrawalPayoutService:
                 detail="回执文件格式不正确：内容为空",
             )
 
-        # 明细表头 = 第一行同时含「序号」和「收款账号」的行。
-        # （真实支付宝回执的表头区也含一次「订单号」，用「明细表头之前」规则绕开。）
+        # 明细表头必须精确包含序号与收款账号的白名单别名。
         detail_header_index: int | None = None
         for index, row in enumerate(rows):
-            joined = "".join(str(cell).strip() for cell in row)
-            if "序号" in joined and "收款账号" in joined:
+            normalized = {_normalize_receipt_header(cell) for cell in row}
+            if (
+                normalized.intersection(_RECEIPT_HEADER_ALIASES["序号"])
+                and normalized.intersection(_RECEIPT_HEADER_ALIASES["收款账号"])
+            ):
                 detail_header_index = index
                 break
         if detail_header_index is None:
@@ -914,12 +1197,18 @@ class WithdrawalPayoutService:
         header_cells = [str(cell).strip() for cell in rows[detail_header_index]]
         col_map = self._map_header_columns(header_cells)
 
+        if len(rows) - detail_header_index - 1 > MAX_RECEIPT_ROWS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"回执明细行数不能超过 {MAX_RECEIPT_ROWS} 行",
+            )
+
         reference_no, receipt_header = self._parse_batch_header(
             rows[:detail_header_index]
         )
 
-        account_idx = col_map.get("收款账号")
-        amount_idx = col_map.get("金额")
+        account_idx = col_map["收款账号"]
+        amount_idx = col_map["金额"]
         detail_rows: list[dict] = []
         for row in rows[detail_header_index + 1 :]:
             account_val = self._cell(row, account_idx)
@@ -933,12 +1222,42 @@ class WithdrawalPayoutService:
         return detail_rows, reference_no, receipt_header
 
     def _parse_xls(self, file_bytes: bytes) -> list[list[str]]:
-        book = xlrd.open_workbook(file_contents=file_bytes)
-        sheet = book.sheet_by_index(0)
-        return [
-            [self._normalize_xls_cell(sheet, r, c) for c in range(sheet.ncols)]
-            for r in range(sheet.nrows)
-        ]
+        book = None
+        try:
+            book = xlrd.open_workbook(
+                file_contents=file_bytes,
+                on_demand=True,
+            )
+            if book.nsheets == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="回执文件格式不正确：没有工作表",
+                )
+            sheet = book.sheet_by_index(0)
+            if sheet.nrows > MAX_RECEIPT_TOTAL_ROWS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"回执总行数不能超过 {MAX_RECEIPT_TOTAL_ROWS} 行",
+                )
+            if sheet.ncols > MAX_RECEIPT_COLUMNS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"回执列数不能超过 {MAX_RECEIPT_COLUMNS} 列",
+                )
+            return [
+                [self._normalize_xls_cell(sheet, r, c) for c in range(sheet.ncols)]
+                for r in range(sheet.nrows)
+            ]
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="回执文件解析失败：无效的 XLS 文件",
+            ) from exc
+        finally:
+            if book is not None:
+                book.release_resources()
 
     @staticmethod
     def _normalize_xls_cell(sheet, r: int, c: int) -> str:
@@ -971,33 +1290,61 @@ class WithdrawalPayoutService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="回执文件解析失败：无法识别的编码",
             )
-        return [[str(cell) for cell in record] for record in csv.reader(io.StringIO(text))]
+
+        rows: list[list[str]] = []
+        try:
+            reader = csv.reader(io.StringIO(text, newline=""))
+            for row_number, record in enumerate(reader, start=1):
+                if row_number > MAX_RECEIPT_TOTAL_ROWS:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"回执总行数不能超过 {MAX_RECEIPT_TOTAL_ROWS} 行",
+                    )
+                if len(record) > MAX_RECEIPT_COLUMNS:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"回执第 {row_number} 行列数超过 {MAX_RECEIPT_COLUMNS} 列",
+                    )
+                rows.append(record)
+        except csv.Error as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="回执文件解析失败：无效的 CSV 文件",
+            ) from exc
+        return rows
 
     @staticmethod
     def _map_header_columns(header_cells: list[str]) -> dict[str, int]:
-        """按包含关系把目标列名映射到列下标（容忍「金额（元）」这类变体）。"""
-        targets = [
-            "序号",
-            "创建时间",
-            "订单号",
-            "流水号",
-            "收款账号",
-            "姓名",
-            "金额",
-            "状态",
-            "备注",
-            "失败原因",
-        ]
+        """按规范化后的白名单别名精确匹配，关键列缺失或歧义时拒绝。"""
+        alias_to_target = {
+            alias: target
+            for target, aliases in _RECEIPT_HEADER_ALIASES.items()
+            for alias in aliases
+        }
         col_map: dict[str, int] = {}
-        for target in targets:
-            for index, cell in enumerate(header_cells):
-                if target in cell:
-                    col_map[target] = index
-                    break
-        if "状态" not in col_map:
+        for index, cell in enumerate(header_cells):
+            target = alias_to_target.get(_normalize_receipt_header(cell))
+            if target is None:
+                continue
+            if target in col_map:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"回执文件格式不正确：{target}列存在歧义"
+                        f"（第 {col_map[target] + 1} 列和第 {index + 1} 列）"
+                    ),
+                )
+            col_map[target] = index
+
+        missing = [
+            target
+            for target in ("收款账号", "姓名", "金额", "状态")
+            if target not in col_map
+        ]
+        if missing:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="回执文件格式不正确：缺少状态列",
+                detail=f"回执文件格式不正确：缺少{'、'.join(missing)}列",
             )
         return col_map
 
@@ -1053,18 +1400,49 @@ class WithdrawalPayoutService:
         seq_raw = get("序号")
         try:
             number = Decimal(seq_raw)
-            seq = int(number) if number.is_finite() and 0 < number <= 2147483647 and number == number.to_integral_value() else None
+            seq = (
+                int(number)
+                if (
+                    number.is_finite()
+                    and 0 < number <= 2147483647
+                    and number == number.to_integral_value()
+                )
+                else None
+            )
         except (ArithmeticError, ValueError, TypeError):
             seq = None
+
+        # 仅剥掉旧导出遗留的一层引号，不改写其他账号内容。
+        account_no = get("收款账号")
+        if re.match(r"^'(?=[+A-Za-z0-9])", account_no):
+            account_no = account_no[1:]
 
         amount_raw = get("金额")
         amount: Decimal | None = None
         if amount_raw:
-            try:
-                parsed = Decimal(amount_raw)
-                amount = parsed if parsed.is_finite() and 0 < parsed <= Decimal("9999999999.99") else None
-            except Exception:  # noqa: BLE001 - 金额无法解析时保持 None
-                amount = None
+            cleaned = re.sub(r"\s+", "", amount_raw)
+            cleaned = cleaned.replace("¥", "").replace("￥", "")
+            if cleaned.endswith("元"):
+                cleaned = cleaned[:-1]
+
+            # 带千分位时必须合法分组，禁止直接删除非法逗号。
+            valid_grouping = (
+                "," not in cleaned
+                or re.fullmatch(
+                    r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?",
+                    cleaned,
+                ) is not None
+            )
+            if valid_grouping:
+                try:
+                    parsed = Decimal(cleaned.replace(",", ""))
+                    amount = (
+                        parsed
+                        if parsed.is_finite() and 0 < parsed <= Decimal("9999999999.99")
+                        else None
+                    )
+                except (ArithmeticError, ValueError, TypeError):
+                    amount = None
 
         status_raw = get("状态")
         if status_raw in {"成功", "付款成功", "转账成功", "打款成功", "支付成功"}:
@@ -1078,7 +1456,7 @@ class WithdrawalPayoutService:
             "seq": seq,
             "order_no": get("订单号"),
             "serial_no": get("流水号"),
-            "account_no": get("收款账号"),
+            "account_no": account_no,
             "account_name": get("姓名"),
             "amount": amount,
             "status_raw": status_raw,
@@ -1098,7 +1476,10 @@ class WithdrawalPayoutService:
         if amount is None or not row["account_no"] or not row["account_name"]:
             return None
         identity = (row["account_no"], row["account_name"], amount)
-        remark = re.search(r"W(\d{1,10})\b", row["remark"] or "")
+        remark = re.search(
+            r"(?<![A-Za-z0-9])GW提现单W([0-9]{1,10})(?![A-Za-z0-9])",
+            row["remark"] or "",
+        )
         identifiers = {value for value in (row["seq"], int(remark[1]) if remark else None)
                        if value is not None}
         if len(identifiers) > 1:

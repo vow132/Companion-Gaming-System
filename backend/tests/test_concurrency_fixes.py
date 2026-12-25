@@ -61,6 +61,7 @@ async def test_manager_keeps_multiple_connections_per_user(monkeypatch):
     await connection_manager.connect(9001, ws_b)
     try:
         await connection_manager.send_to_user(9001, {"event": "ping"})
+        await connection_manager.flush_deliveries()
         assert len(ws_a.sent) == 1
         assert len(ws_b.sent) == 1
         assert not ws_a.closed and not ws_b.closed
@@ -81,6 +82,7 @@ async def test_manager_prunes_slow_socket_without_blocking_others(monkeypatch):
     try:
         started = time.monotonic()
         await connection_manager.send_to_user(9002, {"event": "ping"})
+        await connection_manager.flush_deliveries()
         elapsed = time.monotonic() - started
         # 等待的是超时（0.05s）而不是慢客户端的 10s
         assert elapsed < 5, f"send blocked {elapsed:.2f}s on slow socket"
@@ -115,6 +117,7 @@ async def test_manager_broadcasts_to_all_users_and_prunes_broken_socket(monkeypa
     }
     try:
         await connection_manager.broadcast(payload)
+        await connection_manager.flush_deliveries()
         assert healthy_a.sent == [payload]
         assert healthy_b.sent == [payload]
         assert broken.closed

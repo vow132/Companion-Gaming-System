@@ -108,6 +108,12 @@ class AdminResetPasswordRequest(BaseModel):
             raise ValueError("密码须包含至少一个大写字母")
         if not any(char.isdigit() for char in value):
             raise ValueError("密码须包含至少一个数字")
+        # 与 schemas.user.validate_new_password_strength 同规则：控制字符
+        # 让 bcrypt 抛错，超 72 字节被静默截断，都明确拒绝
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("密码不能包含控制字符")
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("密码过长，最多 72 字节（约 24 个汉字）")
         return value
 
 

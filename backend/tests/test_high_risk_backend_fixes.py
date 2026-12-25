@@ -529,7 +529,11 @@ async def test_cancelled_claim_old_hold_is_repaired_once(
     claim.status = ClaimLifecycleStatus.CANCELLED
     await db_session.commit()
     for _ in range(2):
-        response = await client.put(f"/admin/orders/{order['id']}/intervene", json={"action": "CANCELLED"}, headers=auth_header(admin_user))
+        response = await client.put(
+            f"/admin/orders/{order['id']}/intervene",
+            json={"action": "CANCELLED", "reason": "修复历史取消冻结"},
+            headers=auth_header(admin_user),
+        )
         assert response.status_code == 200
     txs = (await db_session.execute(select(WalletTransaction).where(WalletTransaction.order_id == order["id"], WalletTransaction.booster_id == booster_user["user"]["id"], WalletTransaction.type == WalletTransactionType.DEPOSIT_RELEASE))).scalars().all()
     assert len(txs) == 1

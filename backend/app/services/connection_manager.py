@@ -44,6 +44,8 @@ _AUTH_VALIDATION_BATCH_SIZE = 500
 _AUTH_VALIDATION_TIMEOUT_SECONDS = 5.0
 _BUS_RECOVERY_GRACE_SECONDS = 8.0
 _BUS_CLOSE_BATCH_SIZE = 50
+_PRESENCE_REMOVE_TIMEOUT_SECONDS = 1.0
+_PRESENCE_BATCH_SIZE = 500
 
 
 @dataclass(frozen=True)
@@ -171,6 +173,16 @@ class ConnectionManager:
                 await self._bus_failure_task
             self._bus_failure_task = None
         self._bus_unavailable_since = None
+        # 在宣布订阅就绪前先注册 worker 路由键，避免首批连接落入未注册盲窗。
+        client = redis_client.get_redis()
+        if client is not None:
+            with contextlib.suppress(Exception):
+                now = time.time()
+                async with client.pipeline(transaction=True) as pipe:
+                    pipe.zadd(self._workers_key(), {self._worker_id: now})
+                    pipe.zadd(self._routed_workers_key(), {self._worker_id: now})
+                    pipe.expire(self._routed_workers_key(), _PRESENCE_TTL_SECONDS)
+                    await pipe.execute()
         self._subscription_ready.set()
 
     # ── 跨进程（Redis）支持 ───────────────────────────────────────────
@@ -222,8 +234,21 @@ class ConnectionManager:
 
     async def _fail_closed_validation(self) -> None:
         self._auth_generation += 1
-        users = list(self.connections)
-        await asyncio.gather(*(self._local_close_user(uid, 1013, "session validation unavailable") for uid in users))
+        async with self._lock:
+            users = list(self.connections)
+        for offset in range(0, len(users), _BUS_CLOSE_BATCH_SIZE):
+            batch = users[offset:offset + _BUS_CLOSE_BATCH_SIZE]
+            await asyncio.gather(
+                *(
+                    self._local_close_user(
+                        uid, 1013, "session validation unavailable"
+                    )
+                    for uid in batch
+                )
+            )
+            # 批间抖动，避免全部客户端同时重连。
+            if offset + _BUS_CLOSE_BATCH_SIZE < len(users):
+                await asyncio.sleep(random.uniform(0.02, 0.08))
 
     async def _invalid_socket_auth(self, snapshot, *, periodic: bool = False) -> list[tuple[WebSocket, SocketAuthSnapshot]]:
         # One bounded query per distinct-SID batch for the worker, never one
@@ -291,13 +316,28 @@ class ConnectionManager:
         return len(detached)
 
     async def _local_invalidate_auth(
-        self, user_id: int, code: int, reason: str, sid: str | None = None, *, fence: bool = True,
+        self, user_id: int, code: int, reason: str, sid: str | None = None, *,
+        fence: bool = True,
     ) -> int:
         try:
-            return await self._validate_socket_auth(user_id=user_id, sid=sid, code=code, reason=reason, fence=fence)
+            return await self._validate_socket_auth(
+                user_id=user_id,
+                sid=sid,
+                code=code,
+                reason=reason,
+                fence=fence,
+            )
         except Exception:
-            logger.warning("WebSocket revocation validation failed", exc_info=True)
-            await self._fail_closed_validation()
+            logger.warning(
+                "WebSocket revocation validation failed", exc_info=True
+            )
+            # 单目标校验失败仅关闭该目标，不扩大为全 worker 断连。
+            with contextlib.suppress(Exception):
+                if sid is not None:
+                    return await self._local_close_session(
+                        user_id, sid, code, reason
+                    )
+                return await self._local_close_user(user_id, code, reason)
             return 0
 
     async def wait_revocation_bus(self) -> bool:
@@ -370,24 +410,45 @@ class ConnectionManager:
             pipe.zrangebyscore(self._workers_key(), cutoff, "+inf")
             pipe.zrangebyscore(self._routed_workers_key(), cutoff, "+inf")
             results = await pipe.execute()
-        routes, active_workers, routed_workers = results[:-2], set(results[-2]), set(results[-1])
+        routes, active_workers, routed_workers = (
+            results[:-2], set(results[-2]), set(results[-1])
+        )
         if active_workers - routed_workers:
             # During a rolling upgrade old peers only understand ws:events.
             # Use that channel once until every live peer supports routing.
-            await client.publish(self._channel(), json.dumps({**message, "origin": self._worker_id},
-                                                            ensure_ascii=False, default=str))
+            await client.publish(
+                self._channel(),
+                json.dumps(
+                    {**message, "origin": self._worker_id},
+                    ensure_ascii=False,
+                    default=str,
+                ),
+            )
             return
         targets: dict[str, list[int]] = {}
         for uid, workers in zip(users, routes):
-            workers = set(workers) & active_workers
-            # A stale or not-yet-registered route uses the global fallback.
-            channels = [self._worker_channel(worker) for worker in workers] if workers else [self._channel()]
-            for channel in channels:
-                targets.setdefault(channel, []).append(uid)
+            workers = (set(workers) & active_workers) - {self._worker_id}
+            # 离线或仅本 worker 在线时，不回落全局广播。
+            if not workers:
+                continue
+            for worker in workers:
+                targets.setdefault(self._worker_channel(worker), []).append(uid)
+        if not targets:
+            return
         async with client.pipeline(transaction=False) as pipe:
             for channel, user_ids in targets.items():
-                pipe.publish(channel, json.dumps({**message, "user_ids": user_ids, "origin": self._worker_id},
-                                                 ensure_ascii=False, default=str))
+                pipe.publish(
+                    channel,
+                    json.dumps(
+                        {
+                            **message,
+                            "user_ids": user_ids,
+                            "origin": self._worker_id,
+                        },
+                        ensure_ascii=False,
+                        default=str,
+                    ),
+                )
             await pipe.execute()
 
     async def _subscribe_loop(self) -> None:
@@ -460,23 +521,34 @@ class ConnectionManager:
         op = payload.get("op")
         try:
             if op in {"users", "broadcast"}:
-                users = self.connections if op == "broadcast" else {int(uid) for uid in payload["user_ids"]}
+                users = (
+                    self.connections
+                    if op == "broadcast"
+                    else {int(uid) for uid in payload["user_ids"]}
+                )
                 for uid in users:
                     for _sid, ws in self.connections.get(uid, ()):
-                        self._enqueue_remote(uid, ws, payload["data"])
+                        self._enqueue_delivery(uid, ws, payload["data"])
             elif op == "close_user":
                 await self._local_close_user(
-                    int(payload["user_id"]), int(payload["code"]), str(payload["reason"]), background=True
+                    int(payload["user_id"]),
+                    int(payload["code"]),
+                    str(payload["reason"]),
+                    background=True,
                 )
             elif op in {"invalidate_user", "invalidate_session"}:
                 uid = int(payload["user_id"])
-                # Fence admission immediately, but keep the subscription reader
-                # free to process PONG/revocations while SQL is in flight.
+                # 立即阻止旧授权入场，SQL 校验不阻塞订阅读取。
                 self._invalidate_auth(uid)
-                task = asyncio.create_task(self._local_invalidate_auth(
-                    uid, int(payload["code"]), str(payload["reason"]),
-                    str(payload["sid"]) if op == "invalidate_session" else None, fence=False,
-                ))
+                task = asyncio.create_task(
+                    self._local_invalidate_auth(
+                        uid,
+                        int(payload["code"]),
+                        str(payload["reason"]),
+                        str(payload["sid"]) if op == "invalidate_session" else None,
+                        fence=False,
+                    )
+                )
                 self._close_tasks.add(task)
                 task.add_done_callback(self._close_tasks.discard)
             elif op == "invalidate":
@@ -486,26 +558,32 @@ class ConnectionManager:
                     int(payload["user_id"]),
                     str(payload["sid"]),
                     int(payload["code"]),
-                    str(payload["reason"]), background=True,
+                    str(payload["reason"]),
+                    background=True,
                 )
         except Exception:
-            logger.warning("Failed to apply remote WebSocket op %s", op, exc_info=True)
+            logger.warning(
+                "Failed to apply remote WebSocket op %s", op, exc_info=True
+            )
 
-    def _enqueue_remote(self, uid: int, ws: WebSocket, data: dict) -> None:
-        # Subscription delivery never waits for network I/O. One bounded FIFO
-        # per socket preserves publish order and caps memory for slow readers.
+    def _enqueue_delivery(self, uid: int, ws: WebSocket, data: dict) -> None:
+        # 所有投递共用每 socket 的有界 FIFO，保持单写且隔离慢客户端。
         if ws in self._dropping:
             return
         pending = self._outboxes.setdefault(ws, deque())
         if len(pending) >= _REMOTE_QUEUE_LIMIT:
             self._dropping.add(ws)
-            task = asyncio.create_task(self._drop_socket(uid, ws, 1013, "receiver too slow"))
+            task = asyncio.create_task(
+                self._drop_socket(uid, ws, 1013, "receiver too slow")
+            )
             self._close_tasks.add(task)
             task.add_done_callback(self._close_tasks.discard)
             return
         pending.append(data)
         if ws not in self._writers:
-            self._writers[ws] = asyncio.create_task(self._drain_remote(uid, ws, pending))
+            self._writers[ws] = asyncio.create_task(
+                self._drain_remote(uid, ws, pending)
+            )
 
     async def _drain_remote(self, uid: int, ws: WebSocket, pending: deque[dict]) -> None:
         try:
@@ -515,6 +593,12 @@ class ConnectionManager:
         finally:
             self._writers.pop(ws, None)
             self._outboxes.pop(ws, None)
+
+    async def flush_deliveries(self) -> None:
+        """等待当前所有异步投递队列排空（供测试确定性断言使用）。"""
+        while self._writers:
+            tasks = list(self._writers.values())
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _drop_socket(self, uid: int, ws: WebSocket, code: int, reason: str) -> None:
         try:
@@ -559,11 +643,22 @@ class ConnectionManager:
             leases = list(self._leases.items())
         deadline = time.monotonic() + _PRESENCE_TTL_SECONDS
         if leases:
-            async with client.pipeline(transaction=False) as renewals:
-                for _ws, (uid, member, _) in leases:
-                    renewals.eval(_SOCKET_LEASE, 1, redis_client.key("ws", "slots", uid),
-                                  member, settings.WS_MAX_CONNECTIONS_PER_USER, _PRESENCE_TTL_SECONDS, "renew")
-                renewed = await renewals.execute()
+            renewed = []
+            for offset in range(0, len(leases), _PRESENCE_BATCH_SIZE):
+                batch = leases[offset:offset + _PRESENCE_BATCH_SIZE]
+                async with client.pipeline(transaction=False) as renewals:
+                    for _ws, (uid, member, _) in batch:
+                        renewals.eval(
+                            _SOCKET_LEASE,
+                            1,
+                            redis_client.key("ws", "slots", uid),
+                            member,
+                            settings.WS_MAX_CONNECTIONS_PER_USER,
+                            _PRESENCE_TTL_SECONDS,
+                            "renew",
+                        )
+                    # 按批追加，结果顺序与 leases 一一对应。
+                    renewed.extend(await renewals.execute())
             for (ws, lease), ok in zip(leases, renewed):
                 if self._leases.get(ws) != lease:
                     continue
@@ -572,22 +667,66 @@ class ConnectionManager:
                     self._leases[ws] = (uid, member, deadline)
                 else:
                     await self._drop_socket(uid, ws, 1013, "lease expired")
-            user_ids = [str(uid) for uid in self.connections]
+            async with self._lock:
+                user_ids = [str(uid) for uid in self.connections]
+
+        snapshot_uids = set(user_ids)
         key = self._presence_key()
+        temporary_key = key + ":tmp"
+        # 先清残留临时集；正式集直到 rename 才被原子替换。
+        await client.delete(temporary_key)
+        if user_ids:
+            for offset in range(0, len(user_ids), _PRESENCE_BATCH_SIZE):
+                batch = user_ids[offset:offset + _PRESENCE_BATCH_SIZE]
+                async with client.pipeline(transaction=False) as pipe:
+                    pipe.sadd(temporary_key, *batch)
+                    pipe.expire(temporary_key, _PRESENCE_TTL_SECONDS)
+                    await pipe.execute()
+            await client.rename(temporary_key, key)
+        else:
+            # Redis 无空集合 key，不能对空集执行 rename。
+            await client.delete(key)
+
+        for offset in range(0, len(user_ids), _PRESENCE_BATCH_SIZE):
+            batch = user_ids[offset:offset + _PRESENCE_BATCH_SIZE]
+            async with client.pipeline(transaction=False) as pipe:
+                for uid in batch:
+                    pipe.sadd(self._user_route_key(uid), self._worker_id)
+                    pipe.expire(
+                        self._user_route_key(uid), _PRESENCE_TTL_SECONDS
+                    )
+                await pipe.execute()
+
+        # 补偿 rename/delete 窗口内发生的并发连接与断开，避免丢失或复活。
+        async with self._lock:
+            current_uids = {str(uid) for uid in self.connections}
+        added_uids = sorted(current_uids - snapshot_uids)
+        removed_uids = sorted(snapshot_uids - current_uids)
+        if added_uids or removed_uids:
+            async with client.pipeline(transaction=False) as pipe:
+                if added_uids:
+                    pipe.sadd(key, *added_uids)
+                    pipe.expire(key, _PRESENCE_TTL_SECONDS)
+                    for uid in added_uids:
+                        pipe.sadd(self._user_route_key(uid), self._worker_id)
+                        pipe.expire(self._user_route_key(uid), _PRESENCE_TTL_SECONDS)
+                if removed_uids:
+                    pipe.srem(key, *removed_uids)
+                    for uid in removed_uids:
+                        pipe.srem(self._user_route_key(uid), self._worker_id)
+                await pipe.execute()
+
         async with client.pipeline(transaction=True) as pipe:
-            pipe.delete(key)
-            if user_ids:
-                pipe.sadd(key, *user_ids)
-            pipe.expire(key, _PRESENCE_TTL_SECONDS)
             now = time.time()
-            pipe.zremrangebyscore(self._workers_key(), "-inf", now - _PRESENCE_TTL_SECONDS)
+            pipe.zremrangebyscore(
+                self._workers_key(), "-inf", now - _PRESENCE_TTL_SECONDS
+            )
             pipe.zadd(self._workers_key(), {self._worker_id: now})
-            pipe.zremrangebyscore(self._routed_workers_key(), "-inf", now - _PRESENCE_TTL_SECONDS)
+            pipe.zremrangebyscore(
+                self._routed_workers_key(), "-inf", now - _PRESENCE_TTL_SECONDS
+            )
             pipe.zadd(self._routed_workers_key(), {self._worker_id: now})
             pipe.expire(self._routed_workers_key(), _PRESENCE_TTL_SECONDS)
-            for uid in user_ids:
-                pipe.sadd(self._user_route_key(uid), self._worker_id)
-                pipe.expire(self._user_route_key(uid), _PRESENCE_TTL_SECONDS)
             await pipe.execute()
 
     async def _presence_add(self, user_id: int) -> None:
@@ -609,9 +748,18 @@ class ConnectionManager:
         async with self._lock:
             if user_id in self.connections:
                 return
-            with contextlib.suppress(Exception):
-                await client.srem(self._presence_key(), str(user_id))
-                await client.srem(self._user_route_key(user_id), self._worker_id)
+        # 不持全局锁做 Redis I/O；若期间发生重连，立即补回在线与路由键。
+        with contextlib.suppress(Exception):
+            async with client.pipeline(transaction=False) as pipe:
+                pipe.srem(self._presence_key(), str(user_id))
+                pipe.srem(self._user_route_key(user_id), self._worker_id)
+                await asyncio.wait_for(
+                    pipe.execute(), _PRESENCE_REMOVE_TIMEOUT_SECONDS
+                )
+        async with self._lock:
+            reconnected = user_id in self.connections
+        if reconnected:
+            await self._presence_add(user_id)
 
     async def connect(
         self, user_id: int, websocket: WebSocket, sid: str = "", *, auth_epoch: tuple[int, int] | None = None,
@@ -922,11 +1070,9 @@ class ConnectionManager:
                 for uid in user_ids
                 for _sid, ws in list(self.connections.get(uid, ()))
             ]
-        if not socket_pairs:
-            return
-        await asyncio.gather(
-            *(self._send_and_prune(uid, ws, data) for uid, ws in socket_pairs)
-        )
+        # 本地与远程投递共用单写队列，不等待客户端网络 I/O。
+        for uid, ws in socket_pairs:
+            self._enqueue_delivery(uid, ws, data)
 
     async def online_user_ids(self) -> set[int]:
         """当前在线用户 ID 快照（配置 Redis 时为全部 worker 的并集）。
@@ -963,15 +1109,8 @@ class ConnectionManager:
                 for user_id, sockets in self.connections.items()
                 for _sid, websocket in list(sockets)
             ]
-        if not socket_pairs:
-            return
-        await asyncio.gather(
-            *(
-                self._send_and_prune(user_id, websocket, data)
-                for user_id, websocket in socket_pairs
-            ),
-            return_exceptions=True,
-        )
+        for user_id, websocket in socket_pairs:
+            self._enqueue_delivery(user_id, websocket, data)
 
     async def send_to_conversation(
         self,

@@ -32,6 +32,7 @@ async def test_short_outage_preserves_sockets_and_revalidates_before_resume(monk
         validate.assert_awaited_once()
         assert manager._subscription_ready.is_set()
         await manager.send_to_user(7, {"event": "resumed"})
+        await manager.flush_deliveries()
         socket.send_json.assert_awaited_once_with({"event": "resumed"})
         socket.close.assert_not_awaited()
     finally:

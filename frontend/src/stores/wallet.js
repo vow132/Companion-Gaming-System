@@ -33,6 +33,7 @@ export const TRANSACTION_TYPE_META = {
   ESCROW_RELEASE: { label: '托管退回', direction: 'in' },
   ORDER_PAYMENT: { label: '订单打款', direction: 'out' },
   DEPOSIT_HOLD: { label: '赔偿金冻结', direction: 'out' },
+  DEPOSIT_REHOLD: { label: '赔偿金重新冻结', direction: 'out' },
   DEPOSIT_RELEASE: { label: '赔偿金解冻', direction: 'in' },
   COMPENSATION_DEDUCT: { label: '炸单赔偿', direction: 'out' },
   ADMIN_DEPOSIT_IN: { label: '管理员增加保证金', direction: 'in' },

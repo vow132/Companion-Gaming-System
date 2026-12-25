@@ -4,7 +4,7 @@ defineProps({ entry: { type: Object, required: true } })
 </script>
 <template>
   <div>
-              <dl class="grid gap-3 text-xs sm:grid-cols-3"><div><dt class="font-medium text-ink-2">客户端 IP</dt><dd class="mt-1 break-all text-ink-1">{{ entry.ip_address || '未记录' }}</dd></div><div><dt class="font-medium text-ink-2">设备会话（脱敏）</dt><dd class="mt-1 break-all font-mono text-ink-1">{{ maskAuditSession(entry.session_id) }}</dd></div><div><dt class="font-medium text-ink-2">目标 ID</dt><dd class="mt-1"><pre class="whitespace-pre-wrap break-all">{{ auditValue(entry.target_ids) }}</pre></dd></div></dl>
+              <dl class="grid gap-3 text-xs sm:grid-cols-4"><div><dt class="font-medium text-ink-2">客户端 IP</dt><dd class="mt-1 break-all text-ink-1">{{ entry.ip_address || '未记录' }}</dd></div><div><dt class="font-medium text-ink-2">设备会话（脱敏）</dt><dd class="mt-1 break-all font-mono text-ink-1">{{ maskAuditSession(entry.session_id) }}</dd></div><div><dt class="font-medium text-ink-2">响应状态</dt><dd class="mt-1 font-mono text-ink-1">{{ entry.status_code ?? '未记录' }}</dd></div><div><dt class="font-medium text-ink-2">目标 ID</dt><dd class="mt-1"><pre class="whitespace-pre-wrap break-all">{{ auditValue(entry.target_ids) }}</pre></dd></div></dl>
               <div v-if="auditChanges(entry).length" class="mt-4 max-h-96 overflow-auto" tabindex="0" aria-label="字段变更明细">
                 <section v-for="change in auditChanges(entry)" :key="change.key" class="mb-4">
                   <h3 class="text-sm font-medium">{{ change.action }} · {{ change.table }} · #{{ change.ids }}</h3>

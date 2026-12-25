@@ -122,6 +122,8 @@ services:
 EOF
     mv "$scratch/release" "$release"
 fi
+export BACKEND_IMAGE="$backend"
+export FRONTEND_IMAGE="$frontend"
 compose=(docker compose --project-name "$project" --env-file "$base/.env"
     -f "$release/docker-compose.yml" -f "$release/docker-compose.override.yml")
 "${compose[@]}" config --quiet

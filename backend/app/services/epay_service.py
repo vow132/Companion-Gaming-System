@@ -113,20 +113,45 @@ def build_purchase(
     return submit_url, generate_params(params, key)
 
 
-def verify_params(params: dict[str, str], key: str) -> dict:
+def verify_params(
+    params: dict[str, str],
+    key: str,
+    *,
+    merchant_id: str | None = None,
+    require_trade_success: bool = False,
+) -> dict:
     """校验回调签名并解析关键字段。
 
-    返回字典始终包含 ``verify_status``（签名是否正确），
-    以及 ``trade_no`` / ``out_trade_no`` / ``type`` / ``name`` /
-    ``money`` / ``trade_status``。签名不匹配时 ``verify_status`` 为 False。
+    返回字典键保持不变；商户号和成功状态按调用方要求校验。
+    旧的双参数调用仍可验证合法 MD5 签名。
     """
     provided = params.get("sign") or ""
-    expected = generate_sign(params, key)
-    # 常量时间比较，避免签名校验被计时侧信道利用
+    sign_type = params.get("sign_type", SIGN_TYPE)
+
+    # 先检查 ASCII 和长度，避免 compare_digest 遇到非 ASCII 字符报错。
+    verify_status = bool(
+        key
+        and isinstance(provided, str)
+        and provided.isascii()
+        and len(provided) == 32
+        and isinstance(sign_type, str)
+        and sign_type.upper() == SIGN_TYPE
+    )
+
+    if merchant_id is not None and params.get("pid") != merchant_id:
+        verify_status = False
+    if require_trade_success and params.get("trade_status") != TRADE_SUCCESS:
+        verify_status = False
+
+    if verify_status:
+        # 验签必须使用原始参数；仅签名大小写归一化，不修改业务字段。
+        expected = generate_sign(params, key)
+        verify_status = hmac.compare_digest(provided.lower(), expected.lower())
+
     return {
-        "verify_status": hmac.compare_digest(provided, expected),
-        "trade_no": params.get("trade_no") or "",
-        "out_trade_no": params.get("out_trade_no") or "",
+        "verify_status": verify_status,
+        "trade_no": (params.get("trade_no") or "").strip(),
+        "out_trade_no": (params.get("out_trade_no") or "").strip(),
         "type": params.get("type") or "",
         "name": params.get("name") or "",
         "money": params.get("money") or "",
@@ -135,7 +160,7 @@ def verify_params(params: dict[str, str], key: str) -> dict:
 
 
 def parse_money(value: str | Decimal | None) -> Decimal | None:
-    """把金额解析为 Decimal（两位小数，四舍五入）；无法解析时返回 None。
+    """把金额解析为 Decimal（两位小数，四舍五入）；无效金额返回 None。
 
     与 wallet_service 保持一致使用 ROUND_HALF_UP，避免银行家舍入造成
     与订单金额比对时出现意外差异。
@@ -143,7 +168,11 @@ def parse_money(value: str | Decimal | None) -> Decimal | None:
     if value is None or value == "":
         return None
     try:
-        return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        amount = Decimal(str(value))
+        # NaN / Infinity 不是资金金额，必须在量化前拒绝。
+        if not amount.is_finite():
+            return None
+        return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError):
         return None
 

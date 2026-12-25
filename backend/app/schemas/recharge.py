@@ -39,7 +39,13 @@ class RechargeConfigResponse(BaseModel):
 class RechargeCreateRequest(BaseModel):
     """用户发起充值的请求体。"""
 
-    amount: Decimal = Field(..., gt=0, description="充值金额（元）", examples=[100.00])
+    amount: Decimal = Field(
+        ...,
+        gt=0,
+        le=Decimal("9999999999.99"),
+        description="充值金额（元）",
+        examples=[100.00],
+    )
     payment_method: str = Field(..., min_length=1, max_length=32, description="支付方式")
 
     model_config = ConfigDict(extra="forbid")

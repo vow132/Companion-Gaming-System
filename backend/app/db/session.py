@@ -34,6 +34,10 @@ async def commit_and_run_hooks(session: AsyncSession) -> None:
     await session.commit()
     # Clear synchronously after a confirmed commit, before any hook can fail.
     session.info.pop(_ROLLBACK_ASSETS, None)
+    if session.info.get("admin_audit_id") is not None:
+        from app.api.deps import finalize_admin_audit
+
+        await finalize_admin_audit(session, session.info.pop("admin_audit_pending_status", 200))
     await drain_registry()
 
 
@@ -55,11 +59,20 @@ async def wait_for_asset_io(operation: Coroutine[Any, Any, Any]) -> Any:
         raise
 
 
-async def _rollback_and_cleanup(session: AsyncSession) -> None:
+async def _rollback_and_cleanup(session: AsyncSession, exc: BaseException | None = None) -> None:
     try:
         await session.rollback()
     except Exception:
         logger.warning("request rollback failed before asset cleanup", exc_info=True)
+    if session.info.get("admin_audit_id") is not None:
+        if isinstance(exc, asyncio.CancelledError):
+            session.info.pop("admin_audit_id", None)
+            session.info.pop("admin_audit_pending_status", None)
+        else:
+            from app.api.deps import _status_code_for_exception, finalize_admin_audit
+
+            code = _status_code_for_exception(exc) if exc is not None else 500
+            await finalize_admin_audit(session, code)
     callbacks = session.info.pop(_ROLLBACK_ASSETS, [])
     for factory in callbacks:
         try:
@@ -68,8 +81,8 @@ async def _rollback_and_cleanup(session: AsyncSession) -> None:
             logger.warning("rollback asset cleanup failed", exc_info=True)
 
 
-async def rollback_and_cleanup(session: AsyncSession) -> None:
-    await wait_for_asset_io(_rollback_and_cleanup(session))
+async def rollback_and_cleanup(session: AsyncSession, exc: BaseException | None = None) -> None:
+    await wait_for_asset_io(_rollback_and_cleanup(session, exc))
 
 # Create async engine with connection pooling optimized for MySQL
 engine: AsyncEngine = create_async_engine(
@@ -142,8 +155,8 @@ async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
             # 事务已提交：此刻执行登记在案的推送/广播，行锁与连接已释放，
             # 慢客户端再也拖不住业务事务。钩子异常在 drain 内部吞掉记日志。
             await commit_and_run_hooks(session)
-        except BaseException:
-            await rollback_and_cleanup(session)
+        except BaseException as exc:
+            await rollback_and_cleanup(session, exc)
             raise
         finally:
             stop_registry(token)

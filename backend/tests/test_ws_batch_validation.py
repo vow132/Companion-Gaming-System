@@ -226,9 +226,10 @@ async def test_business_event_database_failure_still_fails_closed(monkeypatch, f
     await manager.connect(8, other, "other", token_version=1, role="USER")
     manager._subscription_ready.set()
     await manager.invalidate_user_connections(7)
-    assert calls and not manager.connections and manager._subscription_ready.is_set()
-    for socket in (target, other):
-        socket.close.assert_awaited_once_with(code=1013, reason="session validation unavailable")
+    assert calls and 7 not in manager.connections and 8 in manager.connections
+    assert manager._subscription_ready.is_set()
+    target.close.assert_awaited_once_with(code=4001, reason="session invalidated")
+    other.close.assert_not_awaited()
     await manager.stop()
 
 

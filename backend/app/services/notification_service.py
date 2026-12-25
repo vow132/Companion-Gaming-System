@@ -16,6 +16,12 @@ if TYPE_CHECKING:  # pragma: no cover
     from app.models.user import User
 
 
+def utc_now() -> datetime:
+    """返回与数据库时间约定一致的 naive UTC。"""
+    # 去掉时区信息但保留 UTC 时刻，避免数据库及 Python 混用 aware/naive。
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class NotificationService:
     """Business logic for notifications and user preferences."""
 
@@ -44,9 +50,9 @@ class NotificationService:
             content=content,
             link=link,
             ref_id=ref_id,
-            # 显式写入而非依赖 SQL 端 now()：flush 后属性不过期，
-            # 序列化/实时推送不会触发懒加载 IO（MissingGreenlet）。
-            created_at=datetime.now(timezone.utc),
+            # 显式写入 naive UTC，不依赖 SQL now() 或数据库会话时区；
+            # flush 后属性不过期，序列化/实时推送避免懒加载 IO。
+            created_at=utc_now(),
         )
         self.db.add(notification)
         await self.db.flush()
@@ -242,7 +248,8 @@ class NotificationService:
         notification = result.scalar_one_or_none()
         if notification and not notification.is_read:
             notification.is_read = True
-            notification.read_at = datetime.utcnow()
+            # 与 created_at 使用同一 naive UTC 约定。
+            notification.read_at = utc_now()
             await self.db.flush()
         return notification
 
@@ -254,7 +261,9 @@ class NotificationService:
             from app.services import order_broadcast_service
 
             broadcast_count = await order_broadcast_service.mark_all_read(self.db, ctx)
-        now = datetime.utcnow()
+
+        # 同批通知共用一个 naive UTC 时间，避免 aware/naive 混用。
+        now = utc_now()
         result = await self.db.execute(
             update(Notification)
             .where(

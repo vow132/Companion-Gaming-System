@@ -39,6 +39,8 @@ def render(*, restore=False, development=False, override=None):
         **os.environ,
         "MYSQL_ROOT_PASSWORD": "compose-validation-only",
         "MYSQL_PASSWORD": "compose-validation-only",
+        "REDIS_PASSWORD": "compose-validation-only",
+        "BACKEND_CORS_ORIGINS": "https://compose.example.com",
         "SECRET_KEY": "compose-validation-only-secret-key",
         "DATA_ENCRYPTION_KEYS": "compose-validation-only-key",
         "DB_READ_URL": "",

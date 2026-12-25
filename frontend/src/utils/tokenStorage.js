@@ -1,5 +1,7 @@
 /**
- * 登录令牌的存放位置取决于「N 天内免登录」：
+ * access token 只存本标签页内存，不落 Web Storage（减小 XSS 持久化暴露面；
+ * refresh 迁 HttpOnly Cookie 前仍按「N 天内免登录」存放）。
+ * refresh token 存放位置取决于「N 天内免登录」：
  *
  * - 勾选：localStorage，关掉浏览器再打开仍然登录（服务端会话 = 后台「登录保持天数」）；
  * - 未勾选：sessionStorage，关掉浏览器即退出（服务端会话最多 24 小时）。
@@ -16,6 +18,8 @@ const REFRESH_KEY = 'refresh_token'
 const SESSION_HINT_KEY = 'auth_session_tabs'
 const CHANNEL_NAME = 'gbp-auth'
 const SHARE_TIMEOUT_MS = 300
+// 本标签页内存中的令牌对（access 必须与对应 refresh 配对）
+let memoryTokens = { access: null, refresh: null, remember: false }
 
 function storage(name) {
   try {
@@ -41,32 +45,42 @@ function safeSet(store, key, value) {
   } catch { /* 隐私模式/配额已满：本标签页内存里仍有令牌 */ }
 }
 
-/** 读当前令牌：localStorage（免登录）优先，其次本标签页的 sessionStorage。 */
+/** refresh：localStorage 优先，其次 sessionStorage；access 只返回内存配对值，并清理旧版遗留。 */
 export function readStoredTokens() {
   const local = storage('localStorage')
-  const access = safeGet(local, ACCESS_KEY)
-  const refresh = safeGet(local, REFRESH_KEY)
-  if (access || refresh) return { access, refresh, remember: true }
   const session = storage('sessionStorage')
+  safeSet(local, ACCESS_KEY, null)
+  safeSet(session, ACCESS_KEY, null)
+  const refresh = safeGet(local, REFRESH_KEY)
+  if (refresh) {
+    return {
+      access: memoryTokens.refresh === refresh ? memoryTokens.access : null,
+      refresh,
+      remember: true,
+    }
+  }
+  const sessionRefresh = safeGet(session, REFRESH_KEY)
   return {
-    access: safeGet(session, ACCESS_KEY),
-    refresh: safeGet(session, REFRESH_KEY),
+    access: sessionRefresh && memoryTokens.refresh === sessionRefresh ? memoryTokens.access : null,
+    refresh: sessionRefresh,
     remember: false,
   }
 }
 
 export function writeStoredTokens(access, refresh, remember) {
+  memoryTokens = { access: access || null, refresh: refresh || null, remember: !!remember }
   const local = storage('localStorage')
   const session = storage('sessionStorage')
   const [target, other] = remember ? [local, session] : [session, local]
-  safeSet(target, ACCESS_KEY, access)
+  safeSet(local, ACCESS_KEY, null)
+  safeSet(session, ACCESS_KEY, null)
   safeSet(target, REFRESH_KEY, refresh)
-  safeSet(other, ACCESS_KEY, null)
   safeSet(other, REFRESH_KEY, null)
-  if (!remember) safeSet(local, SESSION_HINT_KEY, '1')
+  safeSet(local, SESSION_HINT_KEY, !remember && refresh ? '1' : null)
 }
 
 export function clearStoredTokens() {
+  memoryTokens = { access: null, refresh: null, remember: false }
   for (const store of [storage('localStorage'), storage('sessionStorage')]) {
     safeSet(store, ACCESS_KEY, null)
     safeSet(store, REFRESH_KEY, null)
@@ -115,10 +129,13 @@ export function announceRefresh(access, refresh) {
 export async function findRefreshedTokens(original, waitMs = SHARE_TIMEOUT_MS, waitForRemembered = false) {
   const stored = readStoredTokens()
   if (stored.access && isNewerRefresh(original, stored.refresh)) return stored
+  // access 仅存内存时，记住登录的另一个标签页可能已把新 refresh 写入 localStorage 后关闭。
+  let fallbackRefresh = stored.remember && isNewerRefresh(original, stored.refresh) ? stored.refresh : null
   const claims = refreshClaims(original)
-  if (!claims || (stored.remember && !waitForRemembered)) return null
+  if (!claims) return fallbackRefresh ? { access: null, refresh: fallbackRefresh, remember: true } : null
+  if (stored.remember && !waitForRemembered && !fallbackRefresh) return null
   const bus = getChannel()
-  if (!bus) return null
+  if (!bus) return fallbackRefresh ? { access: null, refresh: fallbackRefresh, remember: true } : null
   return new Promise((resolve) => {
     const finish = (tokens) => {
       clearTimeout(timer)
@@ -132,8 +149,11 @@ export async function findRefreshedTokens(original, waitMs = SHARE_TIMEOUT_MS, w
     function onStorage() {
       const next = readStoredTokens()
       if (next.access && isNewerRefresh(original, next.refresh)) finish(next)
+      else if (next.remember && isNewerRefresh(original, next.refresh)) fallbackRefresh = next.refresh
     }
-    const timer = setTimeout(() => finish(null), waitMs)
+    const timer = setTimeout(() => {
+      finish(fallbackRefresh ? { access: null, refresh: fallbackRefresh, remember: true } : null)
+    }, waitMs)
     globalThis.addEventListener?.('storage', onStorage)
     bus.addEventListener('message', receive)
     bus.postMessage({ type: 'rotation-request', sid: claims.sid, gen: claims.gen || 0 })
@@ -146,7 +166,7 @@ export function startTokenSharing(onRotation = () => {}) {
   const onMessage = (event) => {
     const data = event?.data
     if (!data) return
-    const tokens = readStoredTokens()
+    const tokens = memoryTokens
     if (data.type === 'rotation') {
       if (data.access && data.refresh) onRotation(data)
       return
@@ -203,6 +223,7 @@ export async function borrowSessionTokens(timeoutMs = SHARE_TIMEOUT_MS) {
 
 // 测试用：重置模块内的频道单例
 export function __resetTokenSharingForTests() {
+  memoryTokens = { access: null, refresh: null, remember: false }
   try {
     channel?.close?.()
   } catch { /* ignore */ }

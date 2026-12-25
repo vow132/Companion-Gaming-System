@@ -252,14 +252,21 @@ async def test_admin_intervention_cancellation_cleans_active_claims_and_escrow(
     assert Decimal(str(booster_two_wallet_before.json()["frozen_balance"])) == Decimal("75.00")
 
     payload = {"action": "CANCELLED", "reason": "管理员取消测试"}
-    for _ in range(2):
-        response = await client.put(
-            f"/admin/orders/{order_id}/intervene",
-            json=payload,
-            headers=auth_header(admin_user),
-        )
-        assert response.status_code == 200
-        assert response.json()["status"] == "CANCELLED"
+    response = await client.put(
+        f"/admin/orders/{order_id}/intervene",
+        json=payload,
+        headers=auth_header(admin_user),
+    )
+    assert response.status_code == 200
+    # 含已结算名额：管理员取消收口为 COMPLETED，保留已结算资金
+    assert response.json()["status"] == "COMPLETED"
+    # 终态订单再次干预被拒，资金清理不重复执行（下方钱包断言验证）
+    response = await client.put(
+        f"/admin/orders/{order_id}/intervene",
+        json=payload,
+        headers=auth_header(admin_user),
+    )
+    assert response.status_code == 409
 
     claims_result = await db_session.execute(
         select(OrderClaim).where(OrderClaim.order_id == order_id)

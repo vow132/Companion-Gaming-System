@@ -10,6 +10,7 @@ cleanup never holds a long-running lock.
 
 import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,16 +27,24 @@ async def cleanup_expired_notifications(
     retention_days: int,
     batch_size: int = 2000,
 ) -> int:
-    """Delete notifications older than ``retention_days`` in bounded batches.
+    """分批删除超过保留期的新单广播通知，返回总删除行数。
 
-    Returns the total number of deleted rows. Each batch commits on its own so
-    the lock is released between batches; the loop stops as soon as a batch
-    deletes fewer rows than requested (i.e. nothing left to remove).
+    每批独立提交释放锁；某批删除不足 batch_size 行时结束该表清理。
+    其他通知类型和真正的系统公告不在此清理。
     """
     if retention_days <= 0:
         return 0
 
     batch_size = max(1, min(int(batch_size), 50_000))
+    # 固定 naive UTC 截止时间，不依赖数据库会话时区。
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        days=int(retention_days)
+    )
+    parameters = {
+        "cutoff": cutoff,
+        "batch_size": batch_size,
+    }
+
     # 为什么小批次 + 批间让路：生产一次清理曾删 8.9 万~120 万行，单条大 DELETE
     # 长时间持锁并占满 IO，期间的发单插入从 1 秒退化到 6~15 秒。改成每批最多
     # batch_size 行、提交后 sleep 0.15 秒，把锁和 IO 切成短片段，让发单插入在
@@ -47,18 +56,18 @@ async def cleanup_expired_notifications(
     #
     # 索引：type 等值 + created_at 范围可走 ix_notifications_type_created；
     # link LIKE 只作为回表后的行过滤，created_at 不套函数，避免退化为全表扫描。
-    # retention_days/batch_size 是服务端控制的整数，绝不来自用户输入。
+    # 即使参数由服务端控制，也统一绑定，避免 SQL 拼接及数据库方言时间函数。
     statement = text(
-        f"DELETE FROM notifications "
-        f"WHERE type='SYSTEM_ANNOUNCEMENT' "
-        f"AND created_at < DATE_SUB(NOW(), INTERVAL {int(retention_days)} DAY) "
-        f"AND link LIKE '/orders/%' "
-        f"LIMIT {batch_size}"
+        "DELETE FROM notifications "
+        "WHERE type='SYSTEM_ANNOUNCEMENT' "
+        "AND created_at < :cutoff "
+        "AND link LIKE '/orders/%' "
+        "LIMIT :batch_size"
     )
 
     deleted_total = 0
     while True:
-        result = await session.execute(statement)
+        result = await session.execute(statement, parameters)
         await session.commit()
         deleted = result.rowcount or 0
         deleted_total += deleted
@@ -69,11 +78,11 @@ async def cleanup_expired_notifications(
     # 公开新单广播（一单一行）同样按保留期清理；已读记录随外键级联删除。
     broadcast_statement = text(
         "DELETE FROM order_broadcasts "
-        f"WHERE created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL {int(retention_days)} DAY) "
-        f"LIMIT {batch_size}"
+        "WHERE created_at < :cutoff "
+        "LIMIT :batch_size"
     )
     while True:
-        result = await session.execute(broadcast_statement)
+        result = await session.execute(broadcast_statement, parameters)
         await session.commit()
         deleted = result.rowcount or 0
         deleted_total += deleted
@@ -103,24 +112,34 @@ async def cleanup_stale_user_sessions(
     """
     if retention_days <= 0:
         return 0
+
     batch_size = max(1, min(int(batch_size), 50_000))
+    # 两个条件共用同一 naive UTC 截止时间，避免批次间时间边界漂移。
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        days=int(retention_days)
+    )
+    parameters = {
+        "cutoff": cutoff,
+        "batch_size": batch_size,
+    }
     statement = text(
         "DELETE FROM user_sessions "
-        "WHERE (revoked_at IS NOT NULL AND revoked_at < DATE_SUB(UTC_TIMESTAMP(), "
-        f"INTERVAL {int(retention_days)} DAY)) "
-        "OR expires_at < DATE_SUB(UTC_TIMESTAMP(), "
-        f"INTERVAL {int(retention_days)} DAY) "
-        f"LIMIT {batch_size}"
+        "WHERE (revoked_at IS NOT NULL AND revoked_at < :cutoff) "
+        "OR expires_at < :cutoff "
+        "LIMIT :batch_size"
     )
+
     deleted_total = 0
     while True:
-        result = await session.execute(statement)
+        result = await session.execute(statement, parameters)
+        # 每批释放锁；满批后主动让路，避免长事务占用锁和 IO。
         await session.commit()
         deleted = result.rowcount or 0
         deleted_total += deleted
         if deleted < batch_size:
             break
         await asyncio.sleep(_BATCH_YIELD_SECONDS)
+
     if deleted_total:
         logger.info(
             "Session cleanup removed %s stale rows older than %s days",
@@ -144,31 +163,58 @@ async def cleanup_old_notifications(
     用户量和时间线性增长，拖慢未读数和列表查询。聊天消息不在这里清理：它们
     是售后与纠纷的证据，单独长期保存。
     """
-    total = 0
-    statements = []
-    if read_retention_days > 0:
-        statements.append(
-            "DELETE FROM notifications WHERE is_read = 1 AND created_at < "
-            f"DATE_SUB(UTC_TIMESTAMP(), INTERVAL {int(read_retention_days)} DAY) "
-            "LIMIT {batch}"
-        )
-    if max_retention_days > 0:
-        statements.append(
-            "DELETE FROM notifications WHERE created_at < "
-            f"DATE_SUB(UTC_TIMESTAMP(), INTERVAL {int(max_retention_days)} DAY) "
-            "LIMIT {batch}"
-        )
+    if read_retention_days <= 0 and max_retention_days <= 0:
+        return 0
+
     batch_size = max(1, min(int(batch_size), 50_000))
-    for template in statements:
-        statement = text(template.format(batch=batch_size))
+    # 两个策略基于同一 naive UTC 当前时间；截止时间和批大小均绑定。
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    statements = []
+
+    if read_retention_days > 0:
+        cutoff = now - timedelta(days=int(read_retention_days))
+        statements.append(
+            (
+                text(
+                    "DELETE FROM notifications "
+                    "WHERE is_read = 1 AND created_at < :cutoff "
+                    "LIMIT :batch_size"
+                ),
+                {
+                    "cutoff": cutoff,
+                    "batch_size": batch_size,
+                },
+            )
+        )
+
+    if max_retention_days > 0:
+        cutoff = now - timedelta(days=int(max_retention_days))
+        statements.append(
+            (
+                text(
+                    "DELETE FROM notifications "
+                    "WHERE created_at < :cutoff "
+                    "LIMIT :batch_size"
+                ),
+                {
+                    "cutoff": cutoff,
+                    "batch_size": batch_size,
+                },
+            )
+        )
+
+    total = 0
+    for statement, parameters in statements:
         while True:
-            result = await session.execute(statement)
+            result = await session.execute(statement, parameters)
+            # 分批提交释放锁，满批后让路，避免普通通知清理拖慢业务写入。
             await session.commit()
             deleted = result.rowcount or 0
             total += deleted
             if deleted < batch_size:
                 break
             await asyncio.sleep(_BATCH_YIELD_SECONDS)
+
     if total:
         logger.info("Notification retention removed %s rows", total)
     return total

@@ -40,12 +40,20 @@ class Conversation(TimestampMixin, Base):
     # 同一订单允许发布人分别与不同打手建立独立私聊：唯一性从「每单一条」
     # 收敛为「每单 + 对方唯一」。counterpart_user_id 记录 ORDER 会话中
     # 非发布人一方的实际参与者；PRIVATE 会话该列为 NULL。
-    # （MySQL 中 NULL 不参与唯一冲突，PRIVATE 仍靠用户行锁串行化。）
+    # PRIVATE 另以 private_user_low/high_id（排序后的双方）唯一兜底，
+    # 与建联时的用户行锁串行化双保险。
     __table_args__ = (
         UniqueConstraint(
             "order_id",
             "counterpart_user_id",
             name="uq_conversations_order_counterpart",
+        ),
+        # PRIVATE 会话按排序后的双方用户唯一兜底并发建联；ORDER 行两列
+        # 为 NULL，MySQL 中 NULL 不参与唯一冲突。
+        UniqueConstraint(
+            "private_user_low_id",
+            "private_user_high_id",
+            name="uq_conversations_private_pair",
         ),
     )
 
@@ -77,6 +85,18 @@ class Conversation(TimestampMixin, Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+
+    # PRIVATE 会话双方（low < high）；ORDER 会话为 NULL。管理员被邀请
+    # 加入后仍保留原始双方，不随参与者增减变化。
+    private_user_low_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    private_user_high_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
     )
 
     last_message_at: Mapped[datetime | None] = mapped_column(

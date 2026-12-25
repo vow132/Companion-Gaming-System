@@ -72,6 +72,8 @@ class WalletTransactionType(str, PyEnum):
     ADMIN_DEPOSIT_OUT = "ADMIN_DEPOSIT_OUT"
     TIP_PAYMENT = "TIP_PAYMENT"
     TIP_INCOME = "TIP_INCOME"
+    # 交付驳回补冻；同一订单可多次发生，不复用 DEPOSIT_HOLD 唯一键
+    DEPOSIT_REHOLD = "DEPOSIT_REHOLD"
 
 
 class Wallet(Base):
@@ -243,6 +245,17 @@ class WalletTransaction(Base):
     amount: Mapped[Decimal] = mapped_column(
         Numeric(precision=12, scale=2),
         nullable=False,
+    )
+
+    # 历史 NULL 表示分池变化未知；新流水由 _apply 恒写实际值，包含 0。
+    frozen_delta: Mapped[Decimal | None] = mapped_column(
+        Numeric(precision=12, scale=2),
+        nullable=True,
+    )
+
+    deposit_delta: Mapped[Decimal | None] = mapped_column(
+        Numeric(precision=12, scale=2),
+        nullable=True,
     )
 
     balance_before: Mapped[Decimal] = mapped_column(

@@ -144,13 +144,17 @@ class BoosterServiceOrderCreate(BaseModel):
         "current_rank",
         "target_rank",
         "game_account",
-        "game_password",
         "notes",
         "server",
     )
     @classmethod
     def validate_optional_text_fields(cls, value: str | None) -> str | None:
         return _normalize_optional_text(value)
+
+    @field_validator("game_password")
+    @classmethod
+    def _preserve_game_password(cls, value: str | None) -> str | None:
+        return None if value == "" else value
 
     @field_validator("price", "estimated_hours", mode="before")
     @classmethod

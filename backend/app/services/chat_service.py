@@ -8,10 +8,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException, UploadFile, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, joinedload, selectinload
+from sqlalchemy.orm import aliased, joinedload, noload, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.security import escape_like
 from app.core.title_rules import apply_title_replacements
@@ -39,22 +40,32 @@ _NEW_ORDER_CONVERSATION_RATE = (20, 600)
 _NEW_ORDER_CONVERSATION_SCOPE = "chat_order_conversation_create"
 
 
-def _is_order_conversation_unique_conflict(exc: IntegrityError) -> bool:
-    """是否命中了订单会话唯一键（旧「每单一条」或新「每单+对方」）。
-
-    MySQL/InnoDB 的重复键错误码固定为 1062，消息里带约束名。这里只接受
-    目标约束，避免把外键失败、参与者唯一键等其他数据库错误误当成并发
-    建联而吞掉。
-    """
+def _is_unique_conflict(exc: IntegrityError, constraint_name: str) -> bool:
+    """仅识别指定唯一键的 MySQL 重复键错误。"""
     orig = exc.orig
     args = getattr(orig, "args", ()) if orig is not None else ()
-    if not args or args[0] != 1062:
-        return False
-    message = str(orig)
-    return (
-        "uq_conversations_order_id" in message
-        or "uq_conversations_order_counterpart" in message
+    return bool(
+        args
+        and args[0] == 1062
+        and constraint_name in str(orig)
     )
+
+
+def _is_conversation_unique_conflict(exc: IntegrityError) -> bool:
+    """识别订单会话及私人会话的唯一键冲突。"""
+    return any(
+        _is_unique_conflict(exc, constraint_name)
+        for constraint_name in (
+            "uq_conversations_order_id",
+            "uq_conversations_order_counterpart",
+            "uq_conversations_private_pair",
+        )
+    )
+
+
+def _is_order_conversation_unique_conflict(exc: IntegrityError) -> bool:
+    """保留旧调用名，统一使用会话唯一键冲突判断。"""
+    return _is_conversation_unique_conflict(exc)
 
 
 class ChatService:
@@ -70,8 +81,8 @@ class ChatService:
         order_id: int | None = None,
     ) -> Conversation:
         """创建或获取会话。"""
-        # 先取成普通整数：唯一键冲突分支可能要回滚事务，回滚会让 ORM 对象
-        # 过期，之后再读 current_user.id 会触发异步隐式加载（MissingGreenlet）。
+        # 先取成普通整数：冲突恢复等分支不应依赖可能过期的 ORM 对象属性，
+        # 否则异步隐式加载会触发 MissingGreenlet。
         current_user_id = current_user.id
         if current_user_id == target_user_id:
             raise HTTPException(
@@ -214,10 +225,19 @@ class ChatService:
         # 状态；不先 flush，这些写入会落在保存点之外，语义不可控。
         await self._db.flush()
 
+        private_user_low_id = None
+        private_user_high_id = None
+        if conversation_type == ConversationType.PRIVATE:
+            private_user_low_id, private_user_high_id = sorted(
+                (current_user_id, target_user_id)
+            )
+
         conversation = Conversation(
             type=conversation_type,
             order_id=order_id,
             counterpart_user_id=counterpart_user_id,
+            private_user_low_id=private_user_low_id,
+            private_user_high_id=private_user_high_id,
         )
         try:
             # 只把会话插入包在保存点里：唯一键冲突只撤销这一条 INSERT，
@@ -317,54 +337,60 @@ class ChatService:
         order_id: int | None,
         counterpart_user_id: int | None,
     ) -> Conversation | None:
-        """订单会话唯一键冲突后的恢复。
-
-        返回 None 表示异常不是订单会话唯一键冲突，调用方应原样抛出。
-        命中目标约束时优先返回「同一订单 + 同一对方」的会话；不同对方
-        的正常创建不会命中新唯一键，会直接插入成功，不再返回 409。
-        只有同对方冲突后仍查不到会话（真正的异常时序）才返回可操作的 409，
-        绝不把用户加入别人的会话，也不泄露会话或对方信息。
-
-        保存点回滚后当前事务仍可能停留在旧的一致性读快照里：并发赢家的
-        会话若在本事务首个快照之后才提交，普通 SELECT 看不到。此时整事务
-        回滚一次以开启新快照再查；该路径只在并发建联的极端时序出现，
-        聊天建联端点在此之前没有其他业务写入。
-        """
-        if order_id is None or conversation_type != ConversationType.ORDER:
-            return None
-        if not _is_order_conversation_unique_conflict(exc):
+        """会话唯一键冲突后，通过锁定当前读恢复赢家会话。"""
+        if not _is_conversation_unique_conflict(exc):
             return None
 
-        existing = await self._find_existing_conversation(
-            user_id=current_user_id,
-            target_user_id=target_user_id,
-            conversation_type=conversation_type,
-            order_id=order_id,
-            counterpart_user_id=counterpart_user_id,
-        )
+        if conversation_type == ConversationType.ORDER:
+            if order_id is None:
+                return None
+            query = select(Conversation.id).where(
+                Conversation.type == ConversationType.ORDER,
+                Conversation.order_id == order_id,
+                Conversation.counterpart_user_id == counterpart_user_id,
+            )
+        elif conversation_type == ConversationType.PRIVATE:
+            low_id, high_id = sorted((current_user_id, target_user_id))
+            query = select(Conversation.id).where(
+                Conversation.type == ConversationType.PRIVATE,
+                Conversation.private_user_low_id == low_id,
+                Conversation.private_user_high_id == high_id,
+            )
+        else:
+            return None
 
-        if existing is not None:
-            return await self._attach_unread_count(existing, current_user_id)
+        # 保存点已撤销失败插入；不得回滚调用方同事务中的订单等写入。
+        result = await self._db.execute(query.limit(1).with_for_update())
+        conversation_id = result.scalars().first()
 
-        await self._db.rollback()
-        existing = await self._find_existing_conversation(
-            user_id=current_user_id,
-            target_user_id=target_user_id,
-            conversation_type=conversation_type,
-            order_id=order_id,
-            counterpart_user_id=counterpart_user_id,
-        )
-        if existing is None:
-            # 同订单同对方已发生唯一键冲突，却读不到对应会话：属于异常
-            # 时序（例如快照尚未追上并发提交）。给出可操作提示，不泄露
-            # 对方身份或任何会话内容。
+        participant_id = None
+        if conversation_id is not None:
+            # 锁定读确认参与关系，再加载内容，避免误入或泄露他人会话。
+            participant_id = await self._db.scalar(
+                select(ConversationParticipant.id)
+                .where(
+                    ConversationParticipant.conversation_id == conversation_id,
+                    ConversationParticipant.user_id == current_user_id,
+                )
+                .with_for_update()
+            )
+
+        if conversation_id is None or participant_id is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     "该订单已有其他对话，请到消息中心查看你参与的会话，"
                     "或联系客服协助处理"
+                    if conversation_type == ConversationType.ORDER
+                    else "会话创建冲突，请到消息中心查看你参与的会话，或稍后重试"
                 ),
             )
+
+        existing = await self._get_conversation_or_404(
+            conversation_id,
+            populate_existing=True,
+            for_update=True,
+        )
         return await self._attach_unread_count(existing, current_user_id)
 
     async def _attach_unread_count(
@@ -535,6 +561,7 @@ class ChatService:
         await self._get_participant_or_403(
             conversation_id=conversation_id,
             user_id=current_user.id,
+            write=True,
         )
 
         clean_content = content.strip()
@@ -562,6 +589,7 @@ class ChatService:
         await self._db.flush()
 
         from app.services.chat_risk_service import record_message_risk
+
         await record_message_risk(self._db, message)
 
         await self._update_conversation_last_message(
@@ -585,11 +613,17 @@ class ChatService:
         await self._get_participant_or_403(
             conversation_id=conversation_id,
             user_id=current_user.id,
+            write=True,
         )
 
         from app.services.file_service import save_image_upload
 
-        image_url = await save_image_upload(file, "chat", db=self._db, allow_gif=True)
+        image_url = await save_image_upload(
+            file,
+            "chat",
+            db=self._db,
+            allow_gif=True,
+        )
 
         now = datetime.now(timezone.utc)
         message = Message(
@@ -705,8 +739,18 @@ class ChatService:
             message_id=message.id,
             user_id=current_user.id,
         )
-        self._db.add(deletion)
-        await self._db.flush()
+        try:
+            # 仅撤销本次插入，重复删除不影响调用方事务。
+            async with self._db.begin_nested():
+                self._db.add(deletion)
+                await self._db.flush()
+        except IntegrityError as exc:
+            if _is_unique_conflict(
+                exc,
+                "uq_message_deletions_message_id_user_id",
+            ):
+                return
+            raise
 
     async def mark_read(
         self,
@@ -750,27 +794,42 @@ class ChatService:
         ):
             resolved_message_id = participant.last_read_message_id
 
-        participant.last_read_message_id = resolved_message_id
-        participant.last_read_at = datetime.now(timezone.utc)
-        await self._db.flush()
+        values = {"last_read_at": datetime.now(timezone.utc)}
+        if resolved_message_id is not None:
+            # 在数据库行锁下取最大值，避免较旧请求覆盖并发的更高已读位置。
+            values["last_read_message_id"] = func.greatest(
+                func.coalesce(ConversationParticipant.last_read_message_id, 0),
+                resolved_message_id,
+            )
 
-        return resolved_message_id
+        await self._db.execute(
+            update(ConversationParticipant)
+            .where(
+                ConversationParticipant.conversation_id == conversation_id,
+                ConversationParticipant.user_id == current_user.id,
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+
+        # 回读数据库实际值，并同步 ORM，避免返回或后续使用旧位置。
+        await self._db.refresh(
+            participant,
+            attribute_names=["last_read_message_id", "last_read_at"],
+        )
+        return participant.last_read_message_id
 
     async def get_unread_summary(self, current_user: User) -> dict[str, int]:
         """获取未读汇总。"""
-        participant_result = await self._db.execute(
-            select(ConversationParticipant.conversation_id).where(
-                ConversationParticipant.user_id == current_user.id
-            )
-        )
-        conversation_ids = list(participant_result.scalars().all())
         unread_map = await self._get_unread_count_map(
             current_user=current_user,
-            conversation_ids=conversation_ids,
+            conversation_ids=None,
         )
 
         total_unread = sum(unread_map.values())
-        conversations_with_unread = sum(1 for count in unread_map.values() if count > 0)
+        conversations_with_unread = sum(
+            1 for count in unread_map.values() if count > 0
+        )
         return {
             "total_unread": total_unread,
             "conversations_with_unread": conversations_with_unread,
@@ -782,10 +841,26 @@ class ChatService:
         current_user: User,
     ) -> User:
         """邀请管理员加入会话。"""
+        # PRIVATE 会话被拉黑者不得拉管理员绕过黑名单；ORDER 会话允许
+        # 求助客服（管理员在场后发送豁免仅限 ORDER，见 _get_participant_or_403）
         await self._get_participant_or_403(
             conversation_id=conversation_id,
             user_id=current_user.id,
+            write=True,
+            allow_blacklisted_order_invite=True,
         )
+
+        # 先锁会话行，再检查管理员，串行化同一会话的并发邀请。
+        locked_conversation_id = await self._db.scalar(
+            select(Conversation.id)
+            .where(Conversation.id == conversation_id)
+            .with_for_update()
+        )
+        if locked_conversation_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="会话不存在",
+            )
 
         if current_user.role == UserRole.ADMIN:
             raise HTTPException(
@@ -793,13 +868,21 @@ class ChatService:
                 detail="管理员无需再次邀请管理员介入",
             )
 
-        conversation = await self._get_conversation_or_404(conversation_id)
-        admin_exists = any(
-            participant.role_snapshot == UserRole.ADMIN.value
-            or participant.user.role == UserRole.ADMIN
-            for participant in conversation.participants
+        # 只查询管理员是否存在，避免使用身份映射中已过期的参与者集合。
+        admin_exists = await self._db.scalar(
+            select(ConversationParticipant.id)
+            .join(User, User.id == ConversationParticipant.user_id)
+            .where(
+                ConversationParticipant.conversation_id == conversation_id,
+                or_(
+                    ConversationParticipant.role_snapshot == UserRole.ADMIN.value,
+                    User.role == UserRole.ADMIN,
+                ),
+            )
+            .limit(1)
+            .with_for_update()
         )
-        if admin_exists:
+        if admin_exists is not None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="该会话已有管理员介入",
@@ -819,12 +902,22 @@ class ChatService:
             )
 
         participant = ConversationParticipant(
-            conversation_id=conversation.id,
+            conversation_id=conversation_id,
             user_id=admin.id,
             role_snapshot=admin.role.value,
         )
-        self._db.add(participant)
-        await self._db.flush()
+        try:
+            async with self._db.begin_nested():
+                self._db.add(participant)
+                await self._db.flush()
+        except IntegrityError as exc:
+            # 兼容其他邀请入口的并发插入，仅目标唯一键冲突视为成功。
+            if _is_unique_conflict(
+                exc,
+                "uq_conversation_participants_conversation_id_user_id",
+            ):
+                return admin
+            raise
 
         return admin
 
@@ -1136,6 +1229,35 @@ class ChatService:
         else:
             query = query.where(Conversation.order_id == order_id)
 
+        if conversation_type == ConversationType.PRIVATE:
+            low_id, high_id = sorted((user_id, target_user_id))
+            pair_id = await self._db.scalar(
+                select(Conversation.id)
+                .where(
+                    Conversation.type == ConversationType.PRIVATE,
+                    Conversation.order_id.is_(None),
+                    Conversation.private_user_low_id == low_id,
+                    Conversation.private_user_high_id == high_id,
+                )
+                .order_by(Conversation.id.desc())
+                .limit(1)
+            )
+            if pair_id is not None:
+                return await self._get_conversation_or_404(pair_id)
+            # 仅回退到尚未回填 pair 键、且不含第三方的历史两人私聊，
+            # 防止把已拉入管理员/第三方的三人会话当成双人私聊劫持。
+            other_participant = aliased(ConversationParticipant)
+            query = query.where(
+                Conversation.private_user_low_id.is_(None),
+                Conversation.private_user_high_id.is_(None),
+                ~exists(
+                    select(1).where(
+                        other_participant.conversation_id == Conversation.id,
+                        other_participant.user_id.not_in((user_id, target_user_id)),
+                    )
+                ),
+            )
+
         if (
             conversation_type == ConversationType.ORDER
             and order_id is not None
@@ -1161,15 +1283,74 @@ class ChatService:
             return None
         return await self._get_conversation_or_404(conversation_id)
 
-    async def _get_conversation_or_404(self, conversation_id: int) -> Conversation:
-        result = await self._db.execute(
+    async def _get_conversation_or_404(
+        self,
+        conversation_id: int,
+        populate_existing: bool = False,
+        *,
+        for_update: bool = False,
+    ) -> Conversation:
+        if for_update:
+            # 拆分锁定读取，避免 7 表 LEFT OUTER JOIN ... FOR UPDATE
+            # 意外锁住 orders/games/booster_services/users 引发行锁竞争与死锁。
+            conversation = (
+                await self._db.execute(
+                    select(Conversation)
+                    .options(noload(Conversation.order), noload(Conversation.participants))
+                    .where(Conversation.id == conversation_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if conversation is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="会话不存在",
+                )
+            participants = list(
+                (
+                    await self._db.execute(
+                        select(ConversationParticipant)
+                        .options(selectinload(ConversationParticipant.user))
+                        .where(ConversationParticipant.conversation_id == conversation_id)
+                        .order_by(ConversationParticipant.id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            set_committed_value(conversation, "participants", participants)
+            order_obj = (
+                (
+                    await self._db.execute(
+                        select(Order)
+                        .where(Order.id == conversation.order_id)
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalar_one_or_none()
+                if conversation.order_id is not None
+                else None
+            )
+            set_committed_value(conversation, "order", order_obj)
+            return conversation
+
+        query = (
             select(Conversation)
             .options(
                 joinedload(Conversation.order),
-                selectinload(Conversation.participants).joinedload(ConversationParticipant.user),
+                selectinload(Conversation.participants).joinedload(
+                    ConversationParticipant.user
+                ),
             )
             .where(Conversation.id == conversation_id)
+            # 始终 populate_existing：其它路径 noload 写入 identity map
+            # 的 None/[] 不能污染本次加载。
+            .execution_options(populate_existing=True)
         )
+
+        result = await self._db.execute(query)
         conversation = result.scalars().unique().one_or_none()
         if conversation is None:
             raise HTTPException(
@@ -1182,35 +1363,111 @@ class ChatService:
         self,
         conversation_id: int,
         user_id: int,
+        *,
+        write: bool = False,
+        allow_blacklisted_order_invite: bool = False,
     ) -> ConversationParticipant:
         result = await self._db.execute(
-            select(ConversationParticipant)
+            select(
+                ConversationParticipant,
+                Conversation.type,
+                Conversation.order_id,
+            )
+            .options(
+                noload(ConversationParticipant.conversation),
+                noload(ConversationParticipant.user),
+            )
+            .join(
+                Conversation,
+                Conversation.id == ConversationParticipant.conversation_id,
+            )
             .where(
                 ConversationParticipant.conversation_id == conversation_id,
                 ConversationParticipant.user_id == user_id,
             )
         )
-        participant = result.scalar_one_or_none()
-        if participant is None:
+        row = result.one_or_none()
+        if row is None:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="无权访问该会话",
             )
-        conversation = await self._get_conversation_or_404(conversation_id)
-        user = await self._db.get(User, user_id)
-        if user is None:
+
+        participant, conversation_type, order_id = row
+        user_role = await self._db.scalar(
+            select(User.role).where(User.id == user_id)
+        )
+        if user_role is None:
             raise HTTPException(403, "无权访问该会话")
-        if conversation.order_id is not None and user.role != UserRole.ADMIN:
-            if await self._cancelled_claim_without_case(conversation.order_id, user_id):
+
+        if (
+            conversation_type == ConversationType.ORDER
+            and order_id is not None
+            and user_role != UserRole.ADMIN
+        ):
+            if await self._cancelled_claim_without_case(order_id, user_id):
                 raise HTTPException(403, "当前账号无权访问该订单会话")
-        if conversation.type == ConversationType.PRIVATE:
-            peers = (await self._db.scalars(select(ConversationParticipant.user_id).where(
+
+        # 历史读取、已读及个人操作不受黑名单限制；历史订单资格仅在建联时校验。
+        if not write or user_role == UserRole.ADMIN:
+            return participant
+
+        peer_result = await self._db.execute(
+            select(ConversationParticipant.user_id, User.role)
+            .join(User, User.id == ConversationParticipant.user_id)
+            .where(
                 ConversationParticipant.conversation_id == conversation_id,
                 ConversationParticipant.user_id != user_id,
-            ))).all()
-            for peer_id in peers:
-                await self._assert_pair_contact_allowed(user, peer_id, private=True)
+            )
+        )
+        peers = peer_result.all()
+
+        # 客服介入期间允许发送（仅 ORDER 会话）；PRIVATE 会话有管理员
+        # 在场也不豁免黑名单，防 invite_admin 单步绕过。
+        if conversation_type == ConversationType.ORDER and (
+            allow_blacklisted_order_invite
+            or any(role == UserRole.ADMIN for _, role in peers)
+        ):
+            return participant
+
+        await self._assert_not_blacklisted(
+            user_id,
+            [
+                peer_id
+                for peer_id, role in peers
+                if role != UserRole.ADMIN
+            ],
+        )
         return participant
+
+    async def _assert_not_blacklisted(
+        self,
+        user_id: int,
+        peer_ids: list[int],
+    ) -> None:
+        """用单条 IN 查询校验双方任一方向的黑名单。"""
+        peer_ids = list(set(peer_ids))
+        if not peer_ids:
+            return
+
+        blocked = await self._db.scalar(
+            select(PublisherBlacklist.id)
+            .where(
+                or_(
+                    and_(
+                        PublisherBlacklist.publisher_id == user_id,
+                        PublisherBlacklist.blocked_user_id.in_(peer_ids),
+                    ),
+                    and_(
+                        PublisherBlacklist.publisher_id.in_(peer_ids),
+                        PublisherBlacklist.blocked_user_id == user_id,
+                    ),
+                )
+            )
+            .limit(1)
+        )
+        if blocked is not None:
+            raise HTTPException(403, "当前无法联系该用户")
 
     async def _cancelled_claim_without_case(self, order_id: int, user_id: int) -> bool:
         cancelled = await self._db.scalar(select(OrderClaim.id).where(
@@ -1280,13 +1537,41 @@ class ChatService:
         conversation_id: int,
         message: Message,
     ) -> None:
-        conversation = await self._get_conversation_or_404(conversation_id)
+        result = await self._db.execute(
+            select(Conversation)
+            .options(
+                noload(Conversation.order),
+                noload(Conversation.participants),
+            )
+            .where(Conversation.id == conversation_id)
+        )
+        conversation = result.scalars().unique().one_or_none()
+        if conversation is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="会话不存在",
+            )
+
         conversation.last_message_at = message.created_at
         conversation.last_message_preview = self._build_message_preview(message)
         await self._db.flush()
 
     async def _sync_conversation_last_message(self, conversation_id: int) -> None:
-        conversation = await self._get_conversation_or_404(conversation_id)
+        conversation_result = await self._db.execute(
+            select(Conversation)
+            .options(
+                noload(Conversation.order),
+                noload(Conversation.participants),
+            )
+            .where(Conversation.id == conversation_id)
+        )
+        conversation = conversation_result.scalars().unique().one_or_none()
+        if conversation is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="会话不存在",
+            )
+
         result = await self._db.execute(
             select(Message)
             .where(Message.conversation_id == conversation_id)
@@ -1300,7 +1585,9 @@ class ChatService:
             conversation.last_message_preview = None
         else:
             conversation.last_message_at = latest_message.created_at
-            conversation.last_message_preview = self._build_message_preview(latest_message)
+            conversation.last_message_preview = self._build_message_preview(
+                latest_message
+            )
 
         await self._db.flush()
 
@@ -1314,10 +1601,24 @@ class ChatService:
     async def _get_unread_count_map(
         self,
         current_user: User,
-        conversation_ids: list[int],
+        conversation_ids: list[int] | None = None,
     ) -> dict[int, int]:
-        if not conversation_ids:
-            return {}
+        if conversation_ids is not None:
+            if not conversation_ids:
+                return {}
+
+            # 去重后分批，避免大 IN；每个会话只统计一次。
+            conversation_ids = list(dict.fromkeys(conversation_ids))
+            if len(conversation_ids) > 1000:
+                unread_map: dict[int, int] = {}
+                for offset in range(0, len(conversation_ids), 1000):
+                    unread_map.update(
+                        await self._get_unread_count_map(
+                            current_user=current_user,
+                            conversation_ids=conversation_ids[offset:offset + 1000],
+                        )
+                    )
+                return unread_map
 
         query = (
             select(
@@ -1331,7 +1632,6 @@ class ChatService:
                     ConversationParticipant.user_id == current_user.id,
                 ),
             )
-            .where(Message.conversation_id.in_(conversation_ids))
             .join(Conversation, Conversation.id == Message.conversation_id)
             .where(conversation_claim_access(current_user.id))
             # 订单卡片/取消协商等系统消息只作为聊天记录展示，不计未读、
@@ -1347,6 +1647,10 @@ class ChatService:
                 )
             )
         )
+
+        # None 时由参与者 join 限定范围，不预先加载全部会话 ID。
+        if conversation_ids is not None:
+            query = query.where(Message.conversation_id.in_(conversation_ids))
 
         if current_user.role != UserRole.ADMIN:
             query = (
@@ -1389,6 +1693,9 @@ async def sign_chat_message_payloads(db, responses: list[Any]) -> list[Any]:
     """Sign only stored IMAGE content after the caller's conversation membership check."""
     images = {}
     for index, response in enumerate(responses):
+        # 已撤回图片不签名，也不改写原 content。
+        if getattr(response, "recalled_at", None) is not None:
+            continue
         if response.message_type == MessageType.IMAGE:
             key = key_from_url(response.content)
             if key and key.startswith("chat/") and is_private_key(key):
@@ -1398,5 +1705,7 @@ async def sign_chat_message_payloads(db, responses: list[Any]) -> list[Any]:
     signed = await _sign_keys(db, list(images.values()))
     result = list(responses)
     for index, key in images.items():
-        result[index] = responses[index].model_copy(update={"content": signed.get(key) or local_media_url(key)})
+        result[index] = responses[index].model_copy(
+            update={"content": signed.get(key) or local_media_url(key)}
+        )
     return result

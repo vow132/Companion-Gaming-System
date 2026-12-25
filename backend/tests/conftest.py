@@ -338,8 +338,8 @@ def override_db_session() -> AsyncGenerator[None, None]:
             try:
                 yield session
                 await db_session_module.commit_and_run_hooks(session)
-            except BaseException:
-                await db_session_module.rollback_and_cleanup(session)
+            except BaseException as exc:
+                await db_session_module.rollback_and_cleanup(session, exc)
                 raise
             finally:
                 stop_registry(token)

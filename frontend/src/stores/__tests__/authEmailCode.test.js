@@ -86,8 +86,13 @@ describe('登录邮箱验证码', () => {
       code: '123456',
       device_id: store.deviceId,
     })
-    expect(localStorage.getItem('access_token')).toBe('acc')
+    expect(store.accessToken).toBe('acc')
+    expect(store.refreshToken).toBe('ref')
+    // access 只存内存，不落 Web Storage；refresh 按免登录选择存 localStorage
+    expect(localStorage.getItem('access_token')).toBeNull()
     expect(sessionStorage.getItem('access_token')).toBeNull()
+    expect(localStorage.getItem('refresh_token')).toBe('ref')
+    expect(sessionStorage.getItem('refresh_token')).toBeNull()
     expect(store.rememberDevice).toBe(true)
     expect(store.user.id).toBe(7)
   })
@@ -96,14 +101,20 @@ describe('登录邮箱验证码', () => {
     const store = useAuthStore()
     apiPost.mockResolvedValueOnce(tokenResponse)
     await store.login('u@example.com', 'Pass1234')
-    expect(sessionStorage.getItem('access_token')).toBe('acc')
+    expect(store.accessToken).toBe('acc')
+    expect(sessionStorage.getItem('access_token')).toBeNull()
     expect(localStorage.getItem('access_token')).toBeNull()
+    expect(sessionStorage.getItem('refresh_token')).toBe('ref')
+    expect(localStorage.getItem('refresh_token')).toBeNull()
     expect(localStorage.getItem('auth_session_tabs')).toBe('1')
     // 刷新令牌沿用原位置
     store.setTokens('acc2', 'ref2')
-    expect(sessionStorage.getItem('access_token')).toBe('acc2')
+    expect(store.accessToken).toBe('acc2')
+    expect(sessionStorage.getItem('access_token')).toBeNull()
+    expect(sessionStorage.getItem('refresh_token')).toBe('ref2')
     store.logout()
     expect(sessionStorage.getItem('access_token')).toBeNull()
+    expect(sessionStorage.getItem('refresh_token')).toBeNull()
   })
 
   it('错误结果带上结构化 code 与 retry_after', async () => {
@@ -144,6 +155,7 @@ describe('注册邮箱验证码', () => {
     const payload = apiPost.mock.calls[0][1]
     expect(payload).toMatchObject({ email_code: '654321', remember_device: true })
     expect(payload).not.toHaveProperty('captcha_id')
-    expect(localStorage.getItem('access_token')).toBe('acc')
+    expect(localStorage.getItem('access_token')).toBeNull()
+    expect(localStorage.getItem('refresh_token')).toBe('ref')
   })
 })
