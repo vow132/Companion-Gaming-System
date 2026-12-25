@@ -162,6 +162,8 @@ services:
     networks:
       - edge
       - internal
+      # 兼容 CI e2e 的 mailpit override（ci.yml 仍引用旧网络名，待其更新后移除）
+      - game-boosting-network
     depends_on:
       db:
         condition: service_healthy
@@ -204,6 +206,8 @@ services:
     networks:
       - internal
       - edge
+      # 兼容 CI e2e 的 mailpit override（ci.yml 仍引用旧网络名，待其更新后移除）
+      - game-boosting-network
     depends_on:
       backend:
         condition: service_healthy
@@ -360,6 +364,11 @@ networks:
   internal:
     driver: bridge
     internal: true
+  # 旧单网络名的兼容别名：CI e2e 生成的 mailpit override 仍挂此网络，
+  # backend/scheduler 同挂以便 SMTP relay 可达；ci.yml 改挂 edge 后可删除本网络
+  # 及两处服务引用。frontend/db/redis 不在此网络，隔离不受影响。
+  game-boosting-network:
+    driver: bridge
 
 # =============================================================================
 # Volumes
