@@ -322,17 +322,17 @@ async def update_gateway(
         or append_submit_php != gateway.append_submit_php
         or merchant_id != gateway.merchant_id
     )
-    if endpoint_changed and not (secret_key and secret_key.strip()):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="修改支付地址、查询地址或商户号时，必须重新填写商户密钥",
-        )
     if endpoint_changed or (secret_key and secret_key.strip() != gateway.secret_key):
         pending = await db.scalar(select(func.count(RechargeOrder.id)).where(
             RechargeOrder.gateway_id == gateway.id, RechargeOrder.status == RechargeStatus.PENDING
         ).with_for_update())
         if pending:
             raise HTTPException(409, f"网关有 {pending} 笔在途充值，请新建并切换网关，保留原网关用于核销")
+    if endpoint_changed and not (secret_key and secret_key.strip()):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="修改支付地址、查询地址或商户号时，必须重新填写商户密钥",
+        )
     if audit := db.info.get("admin_audit"):
         proposed = {"name": name, "submit_url": submit_url, "append_submit_php": append_submit_php,
                     "merchant_id": merchant_id, "query_url": query_url, "alipay_enabled": alipay_enabled,

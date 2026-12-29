@@ -328,7 +328,8 @@ async def intervene_order(
             order.notes = f"[ADMIN] {escape(payload.reason)}" + (f"\n{order.notes}" if order.notes else "")
 
     if payload.action == OrderStatus.COMPLETED and previous_status != OrderStatus.COMPLETED:
-        from app.models.order import ClaimStatus, OrderCancelRequest, OrderCancelRequestStatus
+        from app.models.order import ClaimStatus
+        from app.models.order_cancel_request import OrderCancelRequest, OrderCancelRequestStatus
         from app.services import claim_cache_service, marketing_service
 
         now = datetime.now(timezone.utc)
