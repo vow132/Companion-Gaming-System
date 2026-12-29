@@ -212,14 +212,26 @@ async function loadSettings() {
   return result
 }
 
+function gatewayEndpointChanged(gateway, draft) {
+  const curQuery = (gateway.query_url || '').trim()
+  const nextQuery = (draft.query_url || '').trim()
+  return (
+    (draft.submit_url || '').trim() !== (gateway.submit_url || '').trim()
+    || nextQuery !== curQuery
+    || Boolean(draft.append_submit_php) !== (gateway.append_submit_php !== false)
+    || (draft.merchant_id || '').trim() !== (gateway.merchant_id || '').trim()
+  )
+}
+
 async function saveGateway(gateway) {
   const draft = drafts[gateway.id]
   if (!draft) return
 
   notice.value = { type: '', text: '' }
-  const error = validateGateway(draft, { requireSecret: false })
+  const endpointChanged = gatewayEndpointChanged(gateway, draft)
+  const error = validateGateway(draft, { requireSecret: endpointChanged })
   if (error) {
-    notice.value = { type: 'error', text: `网关「${gateway.name}」：${error}` }
+    notice.value = { type: 'error', text: `网关「${gateway.name}」：${endpointChanged && !(draft.secret_key || '').trim() ? '修改支付地址、查询地址或商户号时，必须重新填写商户密钥' : error}` }
     return
   }
 
@@ -451,7 +463,7 @@ onMounted(loadSettings)
                   type="password"
                   autocomplete="new-password"
                   class="input min-h-[44px]"
-                  :placeholder="gateway.has_key ? '已配置，留空不修改' : '请输入商户密钥'"
+                  :placeholder="gateway.has_key ? '已配置，仅改名称/开关可留空；改地址或商户号须重填' : '请输入商户密钥'"
                 />
               </div>
               <div>

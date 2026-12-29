@@ -55,8 +55,15 @@ async def my_analytics(db, user_id: int, period: Literal["7d", "30d", "month"], 
     tips = amounts.get(Tx.TIP_INCOME, Decimal(0))
     deductions = sum((amounts.get(kind, Decimal(0)) for kind in
         (Tx.AFTERSALE_DEDUCTION, Tx.AFTERSALE_DEPOSIT_DEDUCTION, Tx.CANCEL_COMPENSATION_DEDUCT, Tx.COMPENSATION_DEDUCT)), Decimal(0))
+    from app.services.platform_income_service import SOURCE_AFTERSALE_FEE_REFUND, SOURCE_SERVICE_FEE
+
     fee_rows = (await db.execute(select(PlatformIncome.source, func.count(PlatformIncome.id), func.sum(PlatformIncome.amount))
-        .where(PlatformIncome.booster_id == user_id, PlatformIncome.created_at >= start, PlatformIncome.created_at <= end)
+        .where(
+            PlatformIncome.booster_id == user_id,
+            PlatformIncome.source.in_((SOURCE_SERVICE_FEE, SOURCE_AFTERSALE_FEE_REFUND)),
+            PlatformIncome.created_at >= start,
+            PlatformIncome.created_at <= end,
+        )
         .group_by(PlatformIncome.source))).all()
     fees = sum((Decimal(amount or 0) for _, _, amount in fee_rows), Decimal(0))
     rate = lambda total: round(total * 100 / count, 2) if count else 0.0

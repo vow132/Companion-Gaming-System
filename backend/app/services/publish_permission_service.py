@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core.security import escape_like
 from app.models.publish_permission_request import (
     PublishPermissionRequest,
     PublishPermissionStatus,
@@ -291,7 +292,7 @@ async def list_admin(
         filters.append(PublishPermissionRequest.status == status_filter)
     if q and q.strip():
         keyword = q.strip()
-        term = f"%{keyword}%"
+        term = f"%{escape_like(keyword)}%"
         keyword_filter = (
             User.username.ilike(term)
             | User.email.ilike(term)

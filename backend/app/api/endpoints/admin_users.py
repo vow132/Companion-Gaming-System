@@ -419,6 +419,14 @@ async def set_admin_user_restrictions(
     user = await _load_user(user_id, db, lock=True)
     if user_id == current_admin.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能给自己设置管控限制")
+    if user.role == UserRole.ADMIN:
+        from app.services.admin_security import admin_role
+
+        if admin_role(current_admin) != "SUPER_ADMIN":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="仅超级管理员可以修改管理员账号的权限限制",
+            )
     data = payload.model_dump(exclude_unset=True)
     updates = {
         k: v

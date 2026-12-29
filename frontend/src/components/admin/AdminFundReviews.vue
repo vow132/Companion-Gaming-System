@@ -17,7 +17,7 @@ const config = ref(null)
 const batchId = ref(''), batchReason = ref('')
 const batchRequestKey = ref(createFundRequestKey())
 const isSuper = computed(() => auth.user?.admin_role === 'SUPER_ADMIN')
-const actionLabel = { BALANCE: '调整可用余额', DEPOSIT: '调整保证金', WITHDRAWAL: '提现打款', PAYOUT_BATCH: '授权打款批次' }
+const actionLabel = { BALANCE: '调整可用余额', DEPOSIT: '调整保证金', WITHDRAWAL: '提现打款', PAYOUT_BATCH: '授权打款批次', RECHARGE: '充值人工改判' }
 async function submitBatch() {
   try { await api.post('/admin/governance/approvals', { action: 'PAYOUT_BATCH', target_id: Number(batchId.value), amount: '0', reason: batchReason.value }, { headers: { 'Idempotency-Key': batchRequestKey.value } }); message.value = '打款批次已提交复核，通过后可导出渠道付款文件'; batchId.value = ''; batchReason.value = ''; batchRequestKey.value = createFundRequestKey(); await load() }
   catch (e) { error.value = e.message || '提交批次复核失败' }

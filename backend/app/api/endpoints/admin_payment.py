@@ -7,12 +7,13 @@
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import DatabaseSession, get_current_admin
 from app.models.payment_gateway import PaymentGateway
 from app.models.payment_setting import PaymentSetting
-from app.models.recharge import RechargeOrder
+from app.models.recharge import RechargeOrder, RechargeStatus
 from app.models.user import User
 from app.schemas.recharge import (
     AdminRechargeListResponse,
@@ -376,7 +377,32 @@ async def update_recharge_status(
     payload: AdminRechargeStatusUpdate,
     db: DatabaseSession,
     current_admin: Annotated[User, Depends(get_current_admin)],
+    request_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=64),
 ) -> AdminRechargeResponse:
+    target = (payload.status or "").strip().upper()
+    existing = await db.get(RechargeOrder, recharge_id)
+    if existing is not None:
+        moves_funds = (
+            (target == "SUCCESS" and existing.status in (RechargeStatus.PENDING, RechargeStatus.FAILED))
+            or (target == "FAILED" and existing.status == RechargeStatus.SUCCESS)
+        )
+        if moves_funds:
+            from app.services.fund_approval_service import queue_large_change
+
+            amount = Decimal(str(existing.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            note = (payload.reason or "").strip() or f"人工改判充值单 {existing.trade_no} 为 {target}"
+            pending = await queue_large_change(
+                db,
+                current_admin,
+                "RECHARGE",
+                existing.id,
+                amount,
+                {"status": target, "reason": note},
+                request_key,
+            )
+            if pending:
+                return JSONResponse(pending, status_code=202)
+
     order, delta = await recharge_service.admin_update_status(
         db,
         recharge_id=recharge_id,

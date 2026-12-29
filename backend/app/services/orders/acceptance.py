@@ -428,8 +428,16 @@ class OrderAcceptanceMixin:
                     # 命中时在每日/保证金闸门之前快速失败。
                     exists(
                         select(PublisherBlacklist.id).where(
-                            PublisherBlacklist.publisher_id == Order.user_id,
-                            PublisherBlacklist.blocked_user_id == booster.id,
+                            or_(
+                                and_(
+                                    PublisherBlacklist.publisher_id == Order.user_id,
+                                    PublisherBlacklist.blocked_user_id == booster.id,
+                                ),
+                                and_(
+                                    PublisherBlacklist.publisher_id == booster.id,
+                                    PublisherBlacklist.blocked_user_id == Order.user_id,
+                                ),
+                            )
                         )
                     ).label("is_blacklisted"),
                 ).where(Order.id == order_id)
@@ -557,8 +565,9 @@ class OrderAcceptanceMixin:
         order.claimed_count += 1
         if order.booster_id is None:
             order.booster_id = booster.id
+        if order.status == OrderStatus.PENDING:
             order.status = OrderStatus.LOCKED
-            order.locked_at = now
+            order.locked_at = order.locked_at or now
         if order.claimed_count >= order.max_claims:
             order.claim_status = ClaimStatus.FULL
 

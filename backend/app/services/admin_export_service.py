@@ -158,9 +158,51 @@ async def private_upload(path: Path, key: str, config) -> None:
                             ACL="private", CacheControl="no-store")
 
 
+async def cleanup_expired_exports(limit: int = 50) -> int:
+    """Delete expired COS export objects and clear object_key pointers."""
+    from app.services import storage_service
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    cleaned = 0
+    async with session_module.async_session_factory() as db:
+        config = await storage_service.get_cos_config(db)
+        if config is None:
+            return 0
+        rows = (
+            await db.scalars(
+                select(AdminExportJob)
+                .where(
+                    AdminExportJob.status == "SUCCESS",
+                    AdminExportJob.object_key.is_not(None),
+                    AdminExportJob.expires_at < now,
+                )
+                .order_by(AdminExportJob.id)
+                .limit(limit)
+            )
+        ).all()
+        for job in rows:
+            key = job.object_key
+            if not key:
+                continue
+            try:
+                await storage_service.delete_for_config(key, config)
+            except Exception:
+                logger.warning("Failed to delete expired admin export object key=%s job=%s", key, job.id, exc_info=True)
+                continue
+            job.object_key = None
+            cleaned += 1
+        if cleaned:
+            await db.commit()
+    return cleaned
+
+
 async def process_export_jobs(limit: int = 2) -> None:
     """Singleton scheduler calls this; no HTTP request waits for a large export."""
     from app.services import storage_service
+    try:
+        await cleanup_expired_exports()
+    except Exception:
+        logger.exception("Failed to clean up expired admin export objects")
     now = datetime.now(UTC).replace(tzinfo=None)
     async with session_module.async_session_factory() as db:
         await db.execute(update(AdminExportJob).where(AdminExportJob.status == "RUNNING",

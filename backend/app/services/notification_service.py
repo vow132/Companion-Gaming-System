@@ -117,6 +117,9 @@ class NotificationService:
         oldest = await order_broadcast_service.oldest_visible_created_at(
             self.db, ctx, unread_only=unread_only
         )
+        if oldest is None:
+            items = await self._personal_slice(user_id, start, page_size, unread_only)
+            return items, personal_total, personal_unread
         newer_filters = [Notification.user_id == user_id, Notification.created_at >= oldest]
         if unread_only:
             newer_filters.append(Notification.is_read.is_(False))

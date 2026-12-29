@@ -120,7 +120,7 @@ async def reject_designation(order_id: int, payload: RejectDesignationRequest,
                       link=f"/orders/{order.id}", ref_id=order.id)
     await broadcast_order_state_changed(order_id=order.id, status=order.status,
                                          claim_status=order.claim_status, claimed_count=order.claimed_count)
-    return await sign_urls_in_payload(db, OrderResponse.model_validate(order), current_user)
+    return await sign_urls_in_payload(db, _serialize_order(order, current_user), current_user)
 
 # 反自动化限流参数（2026-11-11）：脚本抢单器会以 0.25-0.8 秒一轮拉大厅、
 # 并发预取多张验证码，再在放行瞬间连发接单。正常前端是「WS 为主 + 摘要
@@ -1116,7 +1116,11 @@ async def delete_deliver_attachment(
     claim.delivery_attachments = [entry.model_dump() for entry in items]
     await db.flush()
     await run_after_commit(lambda: _cleanup_rejected_delivery_files([item.url]))
-    return OrderDeliveryAttachmentsResponse(delivery_attachments=items)
+    return await sign_urls_in_payload(
+        db,
+        OrderDeliveryAttachmentsResponse(delivery_attachments=items),
+        current_user,
+    )
 
 
 @router.get(
@@ -1644,31 +1648,56 @@ async def cancel_order(
     """
     order_service = get_order_service(db)
 
+    pre_order = await db.get(Order, order_id)
+    prior_booster_ids: set[int] = set()
+    if pre_order is not None:
+        active_claim_boosters = (
+            await db.scalars(
+                select(OrderClaim.booster_id).where(
+                    OrderClaim.order_id == order_id,
+                    OrderClaim.status.in_(
+                        (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
+                    ),
+                )
+            )
+        ).all()
+        prior_booster_ids.update(int(uid) for uid in active_claim_boosters if uid is not None)
+        if not prior_booster_ids:
+            if pre_order.booster_id is not None:
+                prior_booster_ids.add(int(pre_order.booster_id))
+            elif pre_order.designated_booster_id is not None:
+                prior_booster_ids.add(int(pre_order.designated_booster_id))
+
     order = await order_service.cancel_order(order_id, current_user)
+    is_completed = order.status == OrderStatus.COMPLETED
+    event_name = "order_completed" if is_completed else "order_cancelled"
+    title_text = "订单已完成" if is_completed else "订单已取消"
+    content_text = (
+        f"订单「{order.game_name}」剩余名额已关闭并完结"
+        if is_completed
+        else f"订单「{order.game_name}」已被取消"
+    )
     await send_order_system_message(
         db=db,
         order_id=order.id,
-        content="订单已取消",
+        content=title_text,
         meta_json={
-            "event": "order_cancelled",
+            "event": event_name,
             "order_id": order.id,
             "operator_id": current_user.id,
         },
     )
-    # Notify the other party：发布人取消时优先通知实际接单人，指定单尚未
-    # 被接时通知指定人（否则取消通知会落空）。
-    target_id = (
-        (order.booster_id or order.designated_booster_id)
-        if current_user.id == order.user_id
-        else order.user_id
-    )
-    if target_id:
+    recipient_ids: set[int] = set(prior_booster_ids)
+    if current_user.id != order.user_id:
+        recipient_ids.add(int(order.user_id))
+    recipient_ids.discard(int(current_user.id))
+    for target_id in sorted(recipient_ids):
         await notify_user(
             db,
             user_id=target_id,
-            type=NotificationType.ORDER_CANCELLED,
-            title="订单已取消",
-            content=f"订单「{order.game_name}」已被取消",
+            type=NotificationType.ORDER_CONFIRMED if is_completed else NotificationType.ORDER_CANCELLED,
+            title=title_text,
+            content=content_text,
             link=f"/orders/{order.id}",
             ref_id=order.id,
         )

@@ -286,27 +286,76 @@ async def intervene_order(
                     detail="订单仍有未清理的赔偿金冻结，不能强制完结订单",
                 )
         await get_order_service(db).release_all_escrow(order, reason="管理员完结，退回未使用的托管")
+    order_service = get_order_service(db)
     if payload.action == OrderStatus.CANCELLED:
-        order = await get_order_service(db).cancel_order_by_admin(
+        order = await order_service.cancel_order_by_admin(
             order_id,
             reason=payload.reason,
         )
+    elif payload.action == OrderStatus.DISPUTED:
+        if previous_status != OrderStatus.DISPUTED:
+            order.pre_dispute_status = previous_status
+        order.status = OrderStatus.DISPUTED
+        if payload.reason:
+            order.notes = f"[ADMIN] {escape(payload.reason)}" + (f"\n{order.notes}" if order.notes else "")
+        await order_service.pause_order_settlement(order)
+    elif payload.action == OrderStatus.DELIVERED:
+        active_claim_exists = await db.scalar(
+            select(OrderClaim.id)
+            .where(
+                OrderClaim.order_id == order.id,
+                OrderClaim.status.in_(
+                    (ClaimLifecycleStatus.CLAIMED, ClaimLifecycleStatus.DELIVERED)
+                ),
+            )
+            .limit(1)
+        )
+        if active_claim_exists is None and order.booster_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="订单尚未被接单，不能置为待验收",
+            )
+        order.status = OrderStatus.DELIVERED
+        if payload.reason:
+            order.notes = f"[ADMIN] {escape(payload.reason)}" + (f"\n{order.notes}" if order.notes else "")
+        order.delivered_at = order.delivered_at or datetime.now(timezone.utc)
+        if previous_status == OrderStatus.DISPUTED:
+            order.pre_dispute_status = None
+            await order_service.resume_order_settlement(order)
     else:
         order.status = payload.action
         if payload.reason:
             order.notes = f"[ADMIN] {escape(payload.reason)}" + (f"\n{order.notes}" if order.notes else "")
 
-    if payload.action == OrderStatus.DELIVERED and previous_status != OrderStatus.DELIVERED:
-        order.delivered_at = datetime.now(timezone.utc)
-
     if payload.action == OrderStatus.COMPLETED and previous_status != OrderStatus.COMPLETED:
-        order.completed_at = datetime.now(timezone.utc)
+        from app.models.order import ClaimStatus, OrderCancelRequest, OrderCancelRequestStatus
+        from app.services import claim_cache_service, marketing_service
+
+        now = datetime.now(timezone.utc)
+        order.completed_at = now
+        order.claim_status = ClaimStatus.CLOSED
+        order.pre_dispute_status = None
+        order.game_password = None
+        await db.execute(
+            update(OrderCancelRequest)
+            .where(
+                OrderCancelRequest.order_id == order.id,
+                OrderCancelRequest.status == OrderCancelRequestStatus.PENDING,
+            )
+            .values(
+                status=OrderCancelRequestStatus.CANCELLED,
+                decision_reason="订单已通过其他流程关闭，申请自动关闭",
+                resolved_at=now,
+            )
+        )
+        await marketing_service.on_order_completed(db, order)
         if order.service_id is not None:
             await db.execute(
                 update(BoosterService)
                 .where(BoosterService.id == order.service_id)
                 .values(order_count=BoosterService.order_count + 1)
             )
+        await claim_cache_service.update_after_commit(db, order.id, full=False)
 
     await db.flush()
 

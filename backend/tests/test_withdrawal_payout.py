@@ -359,7 +359,7 @@ async def _import_receipt(
 ):
     # 新护栏：未导出打款文件的批次不能导入回执。先导出再导入；
     # 已关账批次导出可能失败，仍继续 import 由接口自然返回 400。
-    await client.get(
+    await client.post(
         f"/admin/withdrawals/payout-batches/{batch_id}/export.xls",
         headers=auth_header(admin_user),
     )
@@ -1022,7 +1022,7 @@ async def test_export_batch_xls_layout(
     assert resp.status_code == 201, resp.text
     batch_id = resp.json()["id"]
 
-    resp = await client.get(
+    resp = await client.post(
         f"/admin/withdrawals/payout-batches/{batch_id}/export.xls",
         headers=auth_header(admin_user),
     )
@@ -1102,7 +1102,7 @@ async def test_export_skips_withdrawals_rejected_after_creation(
     )
     assert reject.status_code == 409, reject.text
 
-    resp = await client.get(
+    resp = await client.post(
         f"/admin/withdrawals/payout-batches/{batch_id}/export.xls",
         headers=auth_header(admin_user),
     )
@@ -1141,13 +1141,13 @@ async def test_export_batch_permissions_and_missing_batch(
     resp = await _create_batch(client, admin_user, ids=[a1["id"]])
     batch_id = resp.json()["id"]
 
-    resp = await client.get(
+    resp = await client.post(
         f"/admin/withdrawals/payout-batches/{batch_id}/export.xls",
         headers=auth_header(registered_user),
     )
     assert resp.status_code == 403, resp.text
 
-    resp = await client.get(
+    resp = await client.post(
         "/admin/withdrawals/payout-batches/999999/export.xls",
         headers=auth_header(admin_user),
     )

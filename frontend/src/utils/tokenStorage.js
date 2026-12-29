@@ -117,7 +117,11 @@ export function refreshClaims(token) {
 export function isNewerRefresh(original, candidate) {
   const a = refreshClaims(original)
   const b = refreshClaims(candidate)
-  return Boolean(a && b && a.sid === b.sid && a.sub === b.sub && a.ver === b.ver && Number(b.gen) > Number(a.gen || 0))
+  if (!a || !b || a.sid !== b.sid || a.sub !== b.sub) return false
+  const aVer = Number(a.ver || 0)
+  const bVer = Number(b.ver || 0)
+  if (bVer !== aVer) return bVer > aVer
+  return Number(b.gen || 0) > Number(a.gen || 0)
 }
 
 export function announceRefresh(access, refresh) {
@@ -156,7 +160,13 @@ export async function findRefreshedTokens(original, waitMs = SHARE_TIMEOUT_MS, w
     }, waitMs)
     globalThis.addEventListener?.('storage', onStorage)
     bus.addEventListener('message', receive)
-    bus.postMessage({ type: 'rotation-request', sid: claims.sid, gen: claims.gen || 0 })
+    bus.postMessage({
+      type: 'rotation-request',
+      sub: claims.sub,
+      sid: claims.sid,
+      ver: Number(claims.ver || 0),
+      gen: Number(claims.gen || 0),
+    })
   })
 }
 
@@ -173,7 +183,13 @@ export function startTokenSharing(onRotation = () => {}) {
     }
     if (data.type === 'rotation-request') {
       const claims = refreshClaims(tokens.refresh)
-      if (tokens.access && claims?.sid === data.sid && Number(claims.gen) > Number(data.gen)) {
+      if (!tokens.access || !claims || claims.sid !== data.sid) return
+      if (data.sub != null && String(claims.sub) !== String(data.sub)) return
+      const curVer = Number(claims.ver || 0)
+      const reqVer = Number(data.ver || 0)
+      const curGen = Number(claims.gen || 0)
+      const reqGen = Number(data.gen || 0)
+      if (curVer > reqVer || (curVer === reqVer && curGen > reqGen)) {
         bus.postMessage({ type: 'rotation', access: tokens.access, refresh: tokens.refresh })
       }
       return

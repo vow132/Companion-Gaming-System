@@ -32,7 +32,7 @@ from app.models.notification import NotificationType
 from app.models.order import ClaimLifecycleStatus, ClaimStatus, Order, OrderClaim, OrderStatus
 from app.models.wallet import Wallet
 from app.services.deposit_service import order_payout_delay_hours
-from app.services.fund_lock_service import lock_fund_order, lock_fund_orders_users
+from app.services.fund_lock_service import lock_fund_order
 from app.services.order_service import get_order_service
 
 logger = logging.getLogger(__name__)
@@ -267,10 +267,7 @@ async def _scan_due_payouts_page(
             for user_id, balance in balance_result.all()
         }
 
-    # Keep one page's user acquisition globally sorted before any nested
-    # settlement locks. Later membership changes produce a retryable conflict.
-    await lock_fund_orders_users(db, {order.id for _, order in rows})
-    settled_claim_ids: list[int] = []
+    due_pairs: list[tuple[int, int]] = []
     for claim, order in rows:
         candidate_tier = (
             deposit_service.resolve_tier(
@@ -320,112 +317,112 @@ async def _scan_due_payouts_page(
             continue
         if candidate_due > now:
             continue
+        due_pairs.append((claim.id, order.id))
 
+    # 关闭只读扫描事务，避免快照或锁跨页滞留。
+    await db.commit()
+
+    settled_claim_ids: list[int] = []
+    for claim_id, order_id in due_pairs:
         try:
-            async with db.begin_nested():
-                # Candidate rows can become delivered/settled or have their
-                # due time changed after the initial scan. Lock both rows,
-                # then recompute legacy mode/tier and due time from current
-                # database state before settling.
-                locked_order = await lock_fund_order(db, order.id)
-                locked_claim = (
-                    await db.execute(
-                        select(OrderClaim)
-                        .where(OrderClaim.id == claim.id)
-                        .with_for_update().execution_options(populate_existing=True)
-                    )
-                ).scalar_one_or_none()
-                if locked_order is None or locked_claim is None:
-                    continue
-                if locked_claim.status != ClaimLifecycleStatus.DELIVERED:
-                    continue
-                # 扫描后、锁行前可能刚好发起取消协商/争议：倒计时被暂停，
-                # 本期限额不结算，等处理完恢复后再走正常到期流程。
-                if locked_claim.settlement_paused:
-                    continue
+            # Candidate rows can become delivered/settled or have their
+            # due time changed after the initial scan. Lock both rows in a
+            # short transaction, then recompute mode/tier and due time from
+            # current database state before settling.
+            locked_order = await lock_fund_order(db, order_id)
+            locked_claim = (
+                await db.execute(
+                    select(OrderClaim)
+                    .where(OrderClaim.id == claim_id)
+                    .with_for_update().execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if locked_order is None or locked_claim is None:
+                await db.rollback()
+                continue
+            if locked_claim.status != ClaimLifecycleStatus.DELIVERED:
+                await db.rollback()
+                continue
+            # 扫描后、锁行前可能刚好发起取消协商/争议：倒计时被暂停，
+            # 本期限额不结算，等处理完恢复后再走正常到期流程。
+            if locked_claim.settlement_paused:
+                await db.rollback()
+                continue
 
-                locked_deposit_on = await deposit_service.is_deposit_enabled(db)
-                locked_mode = SETTLEMENT_MODE_AFTER_DELIVERY
-                locked_tier = None
-                if locked_deposit_on:
-                    locked_setting = await deposit_service.get_or_create_deposit_setting(db)
-                    locked_mode = locked_setting.settlement_mode
-                    locked_tier, _ = await deposit_service.get_user_tier(
-                        db, locked_claim.booster_id
-                    )
-                    await deposit_service.refresh_unsettled_claim_settlements(
-                        db,
-                        locked_claim.booster_id,
-                        claims=[locked_claim],
-                    )
-                if locked_deposit_on:
-                    locked_due = deposit_service.resolve_unsettled_settlement_due(
-                        locked_claim,
-                        locked_tier,
-                        locked_setting,
-                        order=locked_order,
-                    )
-                    if locked_due is None and locked_tier is None:
-                        locked_due = (
-                            _marker_due(locked_claim, locked_order)
-                            if locked_claim.settlement_mode_snapshot is not None
-                            else _order_delay_due(locked_claim, locked_order)
-                        )
-                else:
+            locked_deposit_on = await deposit_service.is_deposit_enabled(db)
+            locked_mode = SETTLEMENT_MODE_AFTER_DELIVERY
+            locked_tier = None
+            if locked_deposit_on:
+                locked_setting = await deposit_service.get_or_create_deposit_setting(db)
+                locked_mode = locked_setting.settlement_mode
+                locked_tier, _ = await deposit_service.get_user_tier(
+                    db, locked_claim.booster_id
+                )
+                await deposit_service.refresh_unsettled_claim_settlements(
+                    db,
+                    locked_claim.booster_id,
+                    claims=[locked_claim],
+                )
+            if locked_deposit_on:
+                locked_due = deposit_service.resolve_unsettled_settlement_due(
+                    locked_claim,
+                    locked_tier,
+                    locked_setting,
+                    order=locked_order,
+                )
+                if locked_due is None and locked_tier is None:
                     locked_due = (
                         _marker_due(locked_claim, locked_order)
                         if locked_claim.settlement_mode_snapshot is not None
-                        else _legacy_due(
-                            locked_claim,
-                            locked_order,
-                            deposit_enabled=False,
-                            tier=None,
-                            settlement_mode=locked_mode,
-                        )
+                        else _order_delay_due(locked_claim, locked_order)
                     )
-                if locked_due is None or locked_due > now:
-                    continue
-
-                order_service = get_order_service(db)
-                # 到期即结算（结算金额与条款由快照/审核值决定）。此前这里还要传
-                # delay_from_tier 去规避「订单没填时效就不许结算」的旧拦截；老板
-                # 2026-10-18 定下「不填 = 默认 3 天」后该拦截已删除，参数一并去掉。
-                done = await order_service.auto_settle_due_claim(
-                    locked_order,
-                    locked_claim,
-                    now=now,
+            else:
+                locked_due = (
+                    _marker_due(locked_claim, locked_order)
+                    if locked_claim.settlement_mode_snapshot is not None
+                    else _legacy_due(
+                        locked_claim,
+                        locked_order,
+                        deposit_enabled=False,
+                        tier=None,
+                        settlement_mode=locked_mode,
+                    )
                 )
-            if not done:
-                continue
-            # 每个名额结算完立刻提交：行锁只持有到本名额结束，不再跨名额
-            # 累积到整轮扫描结束——此前审核/取消/接单会撞上调度器持锁窗口。
-            try:
-                await db.commit()
-            except Exception as exc:
-                logger.warning(
-                    "Payout scan commit failed for claim %s (order %s): %s",
-                    claim.id,
-                    order.id,
-                    exc,
-                )
+            if locked_due is None or locked_due > now:
                 await db.rollback()
                 continue
-            settled_claim_ids.append(claim.id)
+
+            order_service = get_order_service(db)
+            # 到期即结算（结算金额与条款由快照/审核值决定）。此前这里还要传
+            # delay_from_tier 去规避「订单没填时效就不许结算」的旧拦截；老板
+            # 2026-10-18 定下「不填 = 默认 3 天」后该拦截已删除，参数一并去掉。
+            done = await order_service.auto_settle_due_claim(
+                locked_order,
+                locked_claim,
+                now=now,
+            )
+            if not done:
+                await db.rollback()
+                continue
+            # 每个名额结算完立刻提交：行锁只持有到本名额结束。
+            await db.commit()
+            settled_claim_ids.append(claim_id)
         except Exception as exc:
+            await db.rollback()
             logger.warning(
                 "Payout delay auto-settle failed for claim %s (order %s): %s",
-                claim.id,
-                order.id,
+                claim_id,
+                order_id,
                 exc,
             )
             continue
 
         # 到账通知（尽力而为，失败不影响结算结果；此时行锁已随提交释放）
         try:
-            await _notify_auto_settled(db, order, claim)
+            await _notify_auto_settled(db, locked_order, locked_claim)
         except Exception as exc:
             logger.warning(
-                "Payout settle notification failed for claim %s: %s", claim.id, exc
+                "Payout settle notification failed for claim %s: %s", claim_id, exc
             )
 
     return settled_claim_ids, next_cursor

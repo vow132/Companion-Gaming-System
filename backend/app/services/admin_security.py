@@ -16,8 +16,8 @@ _OPERATOR_PREFIXES = (
     "/publish-permission", "/dashboard", "/order-analytics", "/marketing", "/after-sales", "/operational-alerts",
 )
 _FINANCE_PREFIXES = (
-    "/withdrawals", "/withdrawal", "/wallets", "/finance", "/service-fee",
-    "/platform-income", "/deposit", "/recharge", "/dashboard", "/order-analytics", "/orders", "/after-sales",
+    "/withdrawals", "/withdrawal", "/withdrawal-payout", "/wallets", "/finance", "/service-fee",
+    "/platform-income", "/deposit", "/recharge", "/payment/recharges", "/dashboard", "/order-analytics", "/orders", "/after-sales",
 )
 
 
@@ -81,7 +81,13 @@ def permitted(user, path: str, method: str = "GET") -> bool:
     # Compatibility business URL uses the same job isolation as admin routes.
     if re.fullmatch(re.escape(settings.API_V1_PREFIX) + r"/users/[0-9]+/recalculate-credit", path):
         return method == "POST" and admin_role(user) == "OPERATOR"
-    suffix = path.split("/admin", 1)[-1]
+    if "/admin" in path:
+        suffix = path.split("/admin", 1)[-1]
+    else:
+        rel = path.removeprefix(settings.API_V1_PREFIX)
+        if rel == "/games" or rel.startswith("/games/"):
+            return admin_role(user) == "OPERATOR"
+        return False
     if suffix.startswith("/security/reauth") or suffix == "/todos":
         return True
     if suffix.startswith("/support/"):
@@ -116,11 +122,12 @@ def is_sensitive(path: str, method: str) -> bool:
     return (
         suffix.startswith("/governance/approvals")
         or suffix.startswith("/governance/settings")
-        or suffix.startswith(("/payment", "/storage", "/mail", "/wallets", "/service-fee"))
-        or (suffix.startswith("/users") and (method == "PATCH" or suffix.endswith(("/reset-password", "/balance", "/adjust-balance", "/adjust-deposit"))))
+        or suffix.startswith(("/payment", "/storage", "/mail", "/wallets", "/service-fee",
+                              "/deposit/settings", "/withdrawal-rule", "/withdrawal-category"))
+        or (suffix.startswith("/users") and (method == "PATCH" or suffix.endswith(("/reset-password", "/status", "/balance", "/adjust-balance", "/adjust-deposit"))))
         or (suffix.startswith("/orders") and not suffix.endswith("/assign"))
         or suffix.startswith("/after-sales")
-        or (suffix.startswith("/withdrawals") and ("mark-paid" in suffix or "import-receipt" in suffix))
+        or (suffix.startswith("/withdrawals") and ("mark-paid" in suffix or "import-receipt" in suffix or "export.xls" in suffix or suffix.endswith("/review")))
     )
 
 
@@ -128,6 +135,15 @@ async def authorize_admin_business(user, path: str, method: str, sid: str) -> No
     """业务路由的 CurrentUser 也必须遵守后台岗位，不能凭 ADMIN 绕过。"""
     suffix = _normalize_path(path).removeprefix(settings.API_V1_PREFIX)
     if method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return
+    if method == "POST" and re.fullmatch(r"/services/[^/]+/order", suffix):
+        if admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
+            raise HTTPException(403, "当前管理员岗位没有发单权限")
+        await require_reauth(user, sid)
+        return
+    if method == "POST" and suffix in ("/uploads/presign", "/uploads/commit"):
+        if admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):
+            raise HTTPException(403, "当前管理员岗位没有此操作权限")
         return
     if suffix in ("/orders", "/orders/", "/orders/create", "/orders/analyze"):
         if admin_role(user) not in ("SUPER_ADMIN", "OPERATOR"):

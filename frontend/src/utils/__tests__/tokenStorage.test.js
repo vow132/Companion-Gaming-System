@@ -119,8 +119,8 @@ describe('新标签页向已登录的标签页借令牌', () => {
   })
 })
 
-function refreshToken(sid, gen, sub = '5') {
-  return `jwt.${btoa(JSON.stringify({ type: 'refresh', sub, sid, gen, ver: 0 }))}.test`
+function refreshToken(sid, gen, sub = '5', ver = 0) {
+  return `jwt.${btoa(JSON.stringify({ type: 'refresh', sub, sid, gen, ver }))}.test`
 }
 
 describe('跨标签页同步轮换令牌', () => {
@@ -132,6 +132,24 @@ describe('跨标签页同步轮换令牌', () => {
     writeStoredTokens('new-access', refreshToken('session-a', 1), true)
     const result = await findRefreshedTokens(original)
     expect(result.access).toBe('new-access')
+  })
+
+  it('改密码递增 ver（gen 不变）时也按 (ver, gen) 字典序识别并同步新令牌', async () => {
+    const original = refreshToken('session-a', 2, '5', 0)
+    const nextVersion = refreshToken('session-a', 2, '5', 1)
+    expect(isNewerRefresh(original, nextVersion)).toBe(true)
+    expect(isNewerRefresh(nextVersion, refreshToken('session-a', 9, '5', 0))).toBe(false)
+
+    writeStoredTokens('ver1-access', nextVersion, false)
+    const stop = startTokenSharing()
+    const peer = new BroadcastChannel('gbp-auth')
+    otherTabs.push(peer)
+    const replies = []
+    peer.onmessage = ({ data }) => replies.push(data)
+    peer.postMessage({ type: 'rotation-request', sub: '5', sid: 'session-a', ver: 0, gen: 2 })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(replies).toEqual([{ type: 'rotation', access: 'ver1-access', refresh: nextVersion }])
+    stop()
   })
 
   it('未勾选记住登录时恢复另一个标签页已刷新的令牌，不将令牌持久化', async () => {

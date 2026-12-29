@@ -813,6 +813,7 @@ class ProductService:
                 .where(and_(*filters))
                 .group_by(User.id, User.username, User.avatar_url)
                 .order_by(func.sum(paid).desc())
+                .limit(500)
             )
         ).all()
         return rows

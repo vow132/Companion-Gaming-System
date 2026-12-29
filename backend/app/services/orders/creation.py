@@ -494,6 +494,14 @@ class OrderCreationMixin:
         )
 
         is_admin_buyer = current_user.role == UserRole.ADMIN
+        if is_admin_buyer:
+            from app.services.admin_security import admin_role
+
+            if admin_role(current_user) not in ("SUPER_ADMIN", "OPERATOR"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="当前管理员岗位没有发单权限",
+                )
         price = payload.price if is_admin_buyer else None
         if price is None:
             # 按单计价的服务卡固定 1 单；按小时计价按预估时长

@@ -256,6 +256,17 @@ def _claim_settlement_start(claim: OrderClaim, mode: str) -> datetime | None:
     return None
 
 
+def _order_delay_baseline_due(
+    claim: OrderClaim, order: Order | Any | None
+) -> datetime | None:
+    if claim.delivered_at is None:
+        return None
+    order_hours = order_payout_delay_hours(order)
+    if order_hours is None:
+        return None
+    return _as_utc(claim.delivered_at) + timedelta(hours=order_hours)
+
+
 def resolve_unsettled_settlement_due(
     claim: OrderClaim,
     tier: DepositTier | None,
@@ -288,9 +299,15 @@ def resolve_unsettled_settlement_due(
             return min(existing_due, candidate)
         return existing_due if existing_due is not None else candidate
 
-    # ORDER_DELAY / NULL（legacy）：按当前有效来源重算。
-    candidate = _candidate_due_from_sources(claim, tier, setting, order, None)
-    return candidate
+    if existing_mode == SETTLEMENT_MODE_ORDER_DELAY:
+        baseline_due = _order_delay_baseline_due(claim, order)
+        candidate = _candidate_due_from_sources(claim, tier, setting, order, None)
+        if baseline_due is not None and candidate is not None:
+            return min(baseline_due, candidate)
+        return baseline_due if baseline_due is not None else candidate
+
+    # NULL（legacy）：按当前有效来源重算。
+    return _candidate_due_from_sources(claim, tier, setting, order, None)
 
 
 def _candidate_due_from_sources(
@@ -304,12 +321,7 @@ def _candidate_due_from_sources(
     plan = plan_settlement_terms(tier, order, setting)
     if plan.mode == SETTLEMENT_MODE_ORDER_DELAY:
         # 走订单时效：起点固定是交付时间（订单时效语义就是"交付后到时"）。
-        if claim.delivered_at is None:
-            return None
-        order_hours = order_payout_delay_hours(order)
-        if order_hours is None:
-            return None
-        return _as_utc(claim.delivered_at) + timedelta(hours=order_hours)
+        return _order_delay_baseline_due(claim, order)
 
     hours = plan.hours
     if hours is None:
@@ -352,12 +364,7 @@ def claim_effective_due(
     if not claim_awaits_settlement(claim):
         return None
     if claim.settlement_mode_snapshot == SETTLEMENT_MODE_ORDER_DELAY:
-        if claim.delivered_at is None:
-            return None
-        order_hours = order_payout_delay_hours(order)
-        if order_hours is None:
-            return None
-        return _as_utc(claim.delivered_at) + timedelta(hours=order_hours)
+        return _order_delay_baseline_due(claim, order)
     return _as_utc(claim.settlement_due_at) if claim.settlement_due_at else None
 
 
@@ -418,6 +425,16 @@ def _refresh_claim_settlement_terms(
             changed = True
         return changed
 
+    if existing_mode == SETTLEMENT_MODE_ORDER_DELAY:
+        baseline_due = _order_delay_baseline_due(claim, order)
+        candidate = _candidate_due_from_sources(claim, tier, setting, order, None)
+        if candidate is None or (baseline_due is not None and candidate >= baseline_due):
+            return False
+        claim.settle_hours_snapshot = next_hours
+        claim.settlement_mode_snapshot = plan.mode
+        claim.settlement_due_at = candidate
+        return True
+
     old_hours = claim.settle_hours_snapshot
     old_due = _as_utc(claim.settlement_due_at) if claim.settlement_due_at else None
 
@@ -438,14 +455,7 @@ def _refresh_claim_settlement_terms(
     if next_hours is not None and old_hours != next_hours:
         claim.settle_hours_snapshot = next_hours
         changed = True
-    # mode 必须与小时数同源：档位一旦给出时长，该名额就是「按档位计时」，
-    # 快照的 mode 要跟着改，否则会留下「mode=ORDER_DELAY（按订单算）却带固定
-    # 小时数与到期时间」的自相矛盾快照 —— 这种行在保证金总开关关闭后会被
-    # 调度器的 _marker_due 按订单时效重算，到期时间凭空变长。
-    # （此处 next_hours 非 None 已保证 plan.mode 是快照模式，不会是 ORDER_DELAY）
-    if next_hours is not None and existing_mode != plan.mode:
-        claim.settlement_mode_snapshot = plan.mode
-        changed = True
+    # 已有快照模式保持不变，避免全局模式变更把 AFTER_DELIVERY 误覆写为 AFTER_APPROVAL。
     if old_due != new_due:
         claim.settlement_due_at = new_due
         changed = True

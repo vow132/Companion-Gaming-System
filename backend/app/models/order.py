@@ -435,10 +435,13 @@ class Order(Base):
 
     @property
     def escrow_amount(self) -> Decimal | None:
-        """发布人托管总额：非管理员发布时 = price × max_claims，管理员发布（平台单）无托管。"""
-        publisher = self.user
-        if publisher is None or publisher.role == UserRole.ADMIN:
+        """发布人托管总额：优先按创建快照 requires_escrow 判定，历史缺失值回落到发布人角色。"""
+        if self.requires_escrow is False:
             return None
+        if self.requires_escrow is None:
+            publisher = self.user
+            if publisher is None or publisher.role == UserRole.ADMIN:
+                return None
         return Decimal(str(self.price)) * int(self.max_claims)
 
 

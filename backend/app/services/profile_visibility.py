@@ -30,15 +30,20 @@ def profile_access_condition(viewer: User | None = None):
 
 
 async def public_profile_ids(db, candidates: list[int]) -> set[int]:
-    if not candidates:
+    unique_ids = sorted({int(uid) for uid in candidates if uid is not None})
+    if not unique_ids:
         return set()
-    return set(
-        (
-            await db.scalars(
-                select(User.id).where(
-                    User.id.in_(candidates),
-                    public_profile_condition(),
+    visible: set[int] = set()
+    for offset in range(0, len(unique_ids), 500):
+        chunk = unique_ids[offset:offset + 500]
+        visible.update(
+            (
+                await db.scalars(
+                    select(User.id).where(
+                        User.id.in_(chunk),
+                        public_profile_condition(),
+                    )
                 )
-            )
-        ).all()
-    )
+            ).all()
+        )
+    return visible

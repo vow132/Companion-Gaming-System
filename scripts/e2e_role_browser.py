@@ -166,8 +166,15 @@ async def check_role_journey(
                 has=admin.get_by_role("heading", name=re.compile(rf"^#{batch_id}\s"))
             )
             await expect(card.get_by_text("待导出付款文件", exact=True)).to_be_visible()
+            await card.get_by_role("button", name="导出付款文件").click()
+            reauth_dialog = admin.get_by_role("dialog", name="验证管理员身份")
+            await expect(reauth_dialog).to_be_visible()
+            await reauth_dialog.locator("input[type=password]").fill(
+                admin_password if admin_password is not None else admin_account[1]
+            )
             async with admin.expect_download():
-                await card.get_by_role("button", name="导出付款文件").click()
+                await reauth_dialog.get_by_role("button", name="验证并继续", exact=True).click()
+            await expect(reauth_dialog).to_be_hidden()
             await expect(card.get_by_text("待导入回执", exact=True)).to_be_visible()
             imports = []
             admin.on("request", lambda req: imports.append(req.url) if req.url.endswith("/import-receipt") else None)

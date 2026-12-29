@@ -40,7 +40,7 @@ AdminUser = Annotated[User, Depends(get_current_admin)]
 
 
 class InviteRecoveryRequest(BaseModel):
-    amount: Decimal = Field(gt=0)
+    amount: Decimal = Field(gt=0, allow_inf_nan=False, max_digits=12, decimal_places=2)
 
 
 @router.get("/invite/recovery")
