@@ -36,7 +36,7 @@ async def _touch_active_user(user_id: int) -> None:
 async def list_notifications(
     db: DatabaseSession,
     current_user: CurrentUser,
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1, le=200),
     page_size: int = Query(default=20, ge=1, le=100),
     unread_only: bool = Query(default=False),
 ) -> NotificationListResponse:

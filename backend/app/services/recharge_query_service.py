@@ -489,6 +489,9 @@ async def sync_pending_recharges(
         .limit(max_rows)
     )
     orders = list(result.scalars().all())
+    candidates = [
+        (order, order.id, order.trade_no, order.gateway_id) for order in orders
+    ]
 
     summary = {
         "scanned": len(orders),
@@ -502,43 +505,70 @@ async def sync_pending_recharges(
         "skipped_reasons": {},
     }
 
-    # 同一轮里同网关的订单很多，网关配置没必要每条都查一次
-    gateway_cache: dict[int | None, PaymentGateway | None] = {}
+    # 同一轮里同网关的订单很多，网关配置没必要每条都查一次；
+    # 跨 commit/rollback 只保存标量元组，避免异步 SQLAlchemy 触发 MissingGreenlet。
+    gateway_states: dict[int | None, tuple[int | None, bool] | None] = {}
+    for _, _, _, gateway_id in candidates:
+        if gateway_id not in gateway_states:
+            try:
+                gw = await _load_gateway(db, gateway_id)
+                gateway_states[gateway_id] = (gw.id, bool(gw.enabled)) if gw is not None else None
+            except Exception:
+                logger.exception("Failed to load gateway_id=%s during recharge sync", gateway_id)
+                gateway_states[gateway_id] = None
+
+    if hasattr(db, "commit"):
+        await db.commit()
 
     def _skip(reason: str) -> None:
         summary["skipped"] += 1
         reasons = summary["skipped_reasons"]
         reasons[reason] = reasons.get(reason, 0) + 1
 
-    for order in orders:
+    needs_reload = False
+    for order, order_id, trade_no, gateway_id in candidates:
         try:
-            gateway_id = order.gateway_id
-            if gateway_id not in gateway_cache:
-                gateway_cache[gateway_id] = await _load_gateway(db, gateway_id)
-
-            gateway = gateway_cache[gateway_id]
-            if gateway is None:
+            gw_state = gateway_states.get(gateway_id)
+            if gw_state is None:
                 logger.info(
                     "Skip recharge sync (no gateway): trade_no=%s gateway_id=%s",
-                    order.trade_no,
+                    trade_no,
                     gateway_id,
                 )
                 _skip("gateway_missing")
                 continue
-            if not gateway.enabled:
+            gw_id, gw_enabled = gw_state
+            if not gw_enabled:
                 logger.info(
                     "Skip recharge sync (gateway disabled): trade_no=%s gateway=%s",
-                    order.trade_no,
-                    gateway.id,
+                    trade_no,
+                    gw_id,
                 )
                 _skip("gateway_disabled")
                 continue
 
+            if needs_reload and order_id is not None and hasattr(db, "get"):
+                order = await db.get(RechargeOrder, order_id)
+                if order is None or order.status != RechargeStatus.PENDING:
+                    if hasattr(db, "rollback"):
+                        await db.rollback()
+                    continue
+
             query_result = await sync_recharge_order(db, order)
+            if query_result.outcome is QueryOutcome.PAID:
+                if hasattr(db, "commit"):
+                    await db.commit()
+                    needs_reload = True
+            elif hasattr(db, "rollback"):
+                await db.rollback()
+                needs_reload = True
         except Exception:
-            # 单条异常（网关查询 / 上游 / DB 抖动）不得中断整轮扫描
+            # 单条异常（网关查询 / 上游 / DB 抖动）不得中断整轮扫描或污染已提交补单
+            if hasattr(db, "rollback"):
+                await db.rollback()
+                needs_reload = True
             logger.exception(
-                "Recharge sync failed for trade_no=%s", order.trade_no
+                "Recharge sync failed for trade_no=%s", trade_no
             )
             summary["errors"] += 1
             continue

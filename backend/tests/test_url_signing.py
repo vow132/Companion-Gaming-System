@@ -404,12 +404,15 @@ async def test_payload_signing_handles_empty_and_none(db_session, cos_mode, fake
 # =============================================================================
 
 
-async def _make_user(db, *, username: str, role: UserRole = UserRole.USER) -> User:
+async def _make_user(
+    db, *, username: str, role: UserRole = UserRole.USER, admin_role: str | None = None
+) -> User:
     user = User(
         email=f"{username}@example.com",
         username=username,
         hashed_password=_TEST_PASSWORD_HASH,
         role=role,
+        admin_role=admin_role if admin_role is not None else ("SUPER_ADMIN" if role == UserRole.ADMIN else None),
         is_active=True,
         is_verified=True,
         can_publish=True,

@@ -84,9 +84,13 @@ class LeaderboardService:
         )
         if start_utc is not None:
             query = query.where(OrderClaim.created_at >= start_utc)
+        first_claim_expr = func.min(OrderClaim.created_at)
+        bounded_query = query.order_by(
+            amount_expr.desc(), first_claim_expr.asc(), OrderClaim.booster_id.asc()
+        ).limit(500)
 
         async def _compute() -> list:
-            rows = (await self.db.execute(query)).all()
+            rows = (await self.db.execute(bounded_query)).all()
             return sorted(
                 rows,
                 key=lambda row: (
@@ -117,9 +121,11 @@ class LeaderboardService:
         me = LeaderboardMe()
         # Own statistics remain private; visible users share the displayed ranks.
         me_ranked = [row for row in ranked if row.user_id in visible_ids or row.user_id == current_user.id]
+        found_me = False
         for index, row in enumerate(me_ranked):
             if row.user_id != current_user.id:
                 continue
+            found_me = True
             my_amount = round(float(row.amount or 0), 2)
             gap = None
             if index > 0:
@@ -131,6 +137,27 @@ class LeaderboardService:
                 gap_to_previous=gap,
             )
             break
+
+        if not found_me and current_user.role != UserRole.ADMIN:
+            my_query = (
+                select(func.coalesce(func.sum(Order.price), 0))
+                .select_from(OrderClaim)
+                .join(Order, OrderClaim.order_id == Order.id)
+                .where(
+                    OrderClaim.booster_id == current_user.id,
+                    OrderClaim.status != ClaimLifecycleStatus.CANCELLED,
+                    Order.status != OrderStatus.CANCELLED,
+                )
+            )
+            if start_utc is not None:
+                my_query = my_query.where(OrderClaim.created_at >= start_utc)
+            my_total = round(float((await self.db.scalar(my_query)) or 0), 2)
+            if my_total > 0:
+                gap = None
+                if public_ranked:
+                    tail_amount = round(float(public_ranked[-1].amount or 0), 2)
+                    gap = round(max(tail_amount - my_total, 0.0), 2)
+                me = LeaderboardMe(rank=None, amount=my_total, gap_to_previous=gap)
 
         return LeaderboardResponse(period=period, items=items, me=me)
 

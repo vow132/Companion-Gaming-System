@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import exists, insert, select
+from sqlalchemy import and_, exists, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
@@ -168,8 +168,16 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
                 User.can_accept.is_(True),
                 ~exists(
                     select(PublisherBlacklist.id).where(
-                        PublisherBlacklist.publisher_id == job.publisher_id,
-                        PublisherBlacklist.blocked_user_id == User.id,
+                        or_(
+                            and_(
+                                PublisherBlacklist.publisher_id == job.publisher_id,
+                                PublisherBlacklist.blocked_user_id == User.id,
+                            ),
+                            and_(
+                                PublisherBlacklist.publisher_id == User.id,
+                                PublisherBlacklist.blocked_user_id == job.publisher_id,
+                            ),
+                        )
                     )
                 ),
             ]

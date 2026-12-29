@@ -80,7 +80,7 @@ async def test_withdrawal_fee_snapshot_and_net_payout(
     # 已入批次的提现禁止手工 mark-paid，须先导出再导入渠道回执完成打款结算。
     assert (await client.post(f"/admin/withdrawals/{data['id']}/mark-paid",
                               json={"payment_reference": "fee-reconciliation"}, headers=headers)).status_code == 409
-    export_resp = await client.get(
+    export_resp = await client.post(
         f"/admin/withdrawals/payout-batches/{batch['id']}/export.xls",
         headers=headers,
     )

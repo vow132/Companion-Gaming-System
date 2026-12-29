@@ -42,4 +42,12 @@ describe('admin module permissions', () => {
     expect(resolveAdminTab('wallet-adjust', operator)).toBe('dashboard')
     expect(resolveAdminTab('storage', operator)).toBe('dashboard')
   })
+  it('uses POST for stateful payout export and recognizes x-admin-reauth headers on binary errors', async () => {
+    const { readFileSync } = await import('node:fs')
+    const payoutSource = readFileSync(new URL('../../stores/withdrawalPayout.js', import.meta.url), 'utf8')
+    const apiSource = readFileSync(new URL('../api.js', import.meta.url), 'utf8')
+    expect(payoutSource).toMatch(/api\.post\(`\/admin\/withdrawals\/payout-batches\/\$\{id\}\/export\.xls`/)
+    expect(apiSource).toContain("x-admin-reauth")
+    expect(apiSource).toContain('instanceof ArrayBuffer')
+  })
 })

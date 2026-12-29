@@ -189,9 +189,8 @@ async def _recharge_sync_loop() -> None:
 
     async def _sync() -> dict:
         async with async_session_factory() as session:
-            result = await sync_pending_recharges(session)
-            await session.commit()
-            return result
+            # sync_pending_recharges 内部已按单提交/回滚，避免跨上游 HTTP 持锁。
+            return await sync_pending_recharges(session)
 
     while True:
         await asyncio.sleep(RECHARGE_SYNC_INTERVAL_SECONDS)

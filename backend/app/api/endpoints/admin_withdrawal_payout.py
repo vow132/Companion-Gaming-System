@@ -171,7 +171,7 @@ async def get_payout_batch(
     return PayoutBatchDetailResponse.model_validate(detail)
 
 
-@router.get(
+@router.post(
     "/withdrawals/payout-batches/{batch_id}/export.xls",
     summary="导出批量转账文件",
     description="导出渠道批量转账上传文件（.xls，含渠道模板表头）。",

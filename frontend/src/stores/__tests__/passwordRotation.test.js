@@ -72,16 +72,27 @@ describe('改密码后本设备保持登录（令牌轮换）', () => {
     const store = useAuthStore()
     // 勾选「免登录」的设备：令牌在 localStorage，轮换后仍写回 localStorage
     store.setTokens('old-access', 'old-refresh', true)
-    apiPost.mockResolvedValueOnce(changePasswordResponse())
+    const nextRefresh = `jwt.${btoa(JSON.stringify({ type: 'refresh', sub: '1', sid: 's1', gen: 0, ver: 1 }))}.test`
+    const peer = typeof BroadcastChannel === 'function' ? new BroadcastChannel('gbp-auth') : null
+    const messages = []
+    if (peer) peer.onmessage = ({ data }) => messages.push(data)
+    apiPost.mockResolvedValueOnce(changePasswordResponse({ refresh_token: nextRefresh }))
 
     const result = await store.changePassword('OldPass123', 'NewPass123')
+    if (peer) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      peer.close()
+    }
 
     expect(result).toEqual({ success: true })
     expect(store.accessToken).toBe('new-access')
-    expect(store.refreshToken).toBe('new-refresh')
+    expect(store.refreshToken).toBe(nextRefresh)
     // access 只存内存；refresh 轮换后写回 localStorage
     expect(localStorage.getItem('access_token')).toBeNull()
-    expect(localStorage.getItem('refresh_token')).toBe('new-refresh')
+    expect(localStorage.getItem('refresh_token')).toBe(nextRefresh)
+    if (peer) {
+      expect(messages).toContainEqual({ type: 'rotation', access: 'new-access', refresh: nextRefresh })
+    }
   })
 
   it('改密码成功后同步刷新用户信息（角色/昵称可能随响应变化）', async () => {

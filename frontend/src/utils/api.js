@@ -119,7 +119,14 @@ export function refreshAccessToken(authStore) {
 // 后端 422 验证失败返回 { detail, errors: [{field, message}] }，把 errors 的
 // 具体原因合并成一句可读文案；其余错误沿用 detail。所有 store/页面统一受益。
 function readableApiError(error) {
-  const data = error.response?.data
+  let data = error.response?.data
+  if (typeof ArrayBuffer !== 'undefined' && data instanceof ArrayBuffer) {
+    try {
+      data = JSON.parse(new TextDecoder('utf-8').decode(new Uint8Array(data)))
+    } catch {
+      data = null
+    }
+  }
   const messages = []
 
   if (Array.isArray(data?.errors)) {
@@ -200,8 +207,11 @@ api.interceptors.response.use(
       return api(originalRequest)
     }
 
+    const reauthHeader = error.response?.headers?.get?.('x-admin-reauth')
+      ?? error.response?.headers?.['x-admin-reauth']
+      ?? error.response?.headers?.['X-Admin-Reauth']
     if (error.response?.status === 403 && originalRequest && !originalRequest._adminReauthed
-      && authStore.isAdmin && error.response?.data?.detail === '请先验证管理员密码') {
+      && authStore.isAdmin && (reauthHeader === 'required' || error.response?.data?.detail === '请先验证管理员密码')) {
       originalRequest._adminReauthed = true
       const approved = await requestAdminReauth(password => api.post('/admin/security/reauth', { password }))
       if (approved && originalRequest.authGeneration === authStore.sessionGeneration) return api(originalRequest)

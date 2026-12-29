@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.singleton_rows import get_or_create_singleton
 from app.core.config import settings as app_settings
+from app.core.security import escape_like
 from app.models.notification import NotificationType
 from app.models.payment_gateway import PaymentGateway
 from app.models.payment_setting import PAY_METHOD_NAMES, PaymentSetting
@@ -371,7 +372,7 @@ async def list_all_recharges(
             ) from err
 
     if query and query.strip():
-        term = f"%{query.strip()}%"
+        term = f"%{escape_like(query.strip())}%"
         # 用户名/邮箱在 users 表，走子查询避免 join 干扰分页计数
         user_ids = select(User.id).where(
             or_(User.username.ilike(term), User.email.ilike(term))
@@ -501,6 +502,9 @@ async def admin_update_status(
             )
 
         # PENDING / FAILED → SUCCESS：入账
+        from app.services.fund_approval_service import enforce_fund_review
+
+        await enforce_fund_review(db, "RECHARGE", order.id, amount)
         wallet = await wallet_service.get_or_create_wallet(order.user_id)
         await wallet_service.credit(
             wallet,
@@ -533,6 +537,9 @@ async def admin_update_status(
 
         if current == RechargeStatus.SUCCESS:
             # 已入账 → 必须冲正扣回（余额不足会 400，不做负数/截断）
+            from app.services.fund_approval_service import enforce_fund_review
+
+            await enforce_fund_review(db, "RECHARGE", order.id, amount)
             await wallet_service.reverse_recharge(
                 order,
                 operator_id=operator.id,

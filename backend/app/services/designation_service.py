@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException, status
-from sqlalchemy import case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import escape_like
@@ -64,11 +64,19 @@ def _candidate_filters() -> tuple:
 
 
 def _blacklisted_expr(viewer_id: int):
-    """当前发布人是否拉黑了该候选（用于候选人标记，不做静默过滤）。"""
+    """任一方将对方拉黑时均标记为黑名单关系（用于候选人标记，不做静默过滤）。"""
     return exists(
         select(PublisherBlacklist.id).where(
-            PublisherBlacklist.publisher_id == viewer_id,
-            PublisherBlacklist.blocked_user_id == User.id,
+            or_(
+                and_(
+                    PublisherBlacklist.publisher_id == viewer_id,
+                    PublisherBlacklist.blocked_user_id == User.id,
+                ),
+                and_(
+                    PublisherBlacklist.publisher_id == User.id,
+                    PublisherBlacklist.blocked_user_id == viewer_id,
+                ),
+            )
         )
     )
 

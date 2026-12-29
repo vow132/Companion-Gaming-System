@@ -85,8 +85,16 @@ def _visibility_filters(viewer: Viewer, now: datetime) -> list:
         product_clause,
         ~exists(
             select(PublisherBlacklist.id).where(
-                PublisherBlacklist.publisher_id == OrderBroadcast.publisher_id,
-                PublisherBlacklist.blocked_user_id == user.id,
+                or_(
+                    and_(
+                        PublisherBlacklist.publisher_id == OrderBroadcast.publisher_id,
+                        PublisherBlacklist.blocked_user_id == user.id,
+                    ),
+                    and_(
+                        PublisherBlacklist.publisher_id == user.id,
+                        PublisherBlacklist.blocked_user_id == OrderBroadcast.publisher_id,
+                    ),
+                )
             )
         ),
     ]

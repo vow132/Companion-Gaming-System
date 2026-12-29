@@ -91,6 +91,19 @@ class OrderCancellationMixin:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="订单已被接取，请联系客服处理",
                 )
+            has_claim = await self._db.scalar(
+                select(OrderClaim.id)
+                .where(
+                    OrderClaim.order_id == order.id,
+                    OrderClaim.status != ClaimLifecycleStatus.CANCELLED,
+                )
+                .limit(1)
+            )
+            if int(order.claimed_count or 0) > 0 or has_claim is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="订单已被接取，请联系客服处理",
+                )
 
         return await self._cancel_order_locked(order, reason="订单取消，托管解冻")
 
@@ -1010,6 +1023,7 @@ class OrderCancellationMixin:
                     claim.dispute_resolution = reason[:500]
 
         order.claim_status = ClaimStatus.CLOSED
+        order.pre_dispute_status = None
         order.game_password = None
 
         if (

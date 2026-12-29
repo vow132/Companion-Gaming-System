@@ -38,6 +38,7 @@ from app.services.file_service import _validate_and_normalize_image
 from app.services.order_attachments import lock_order_for_attachment
 from app.services.order_service import get_order_service
 from app.services.fund_lock_service import lock_claim_media_users
+from app.services.url_signing import sign_urls_in_payload
 
 router = APIRouter(prefix="/uploads", tags=["直传"])
 
@@ -260,7 +261,7 @@ async def commit_upload(
     items = [model.model_validate(item) for item in getattr(owner, field) or []]
     for item in items:
         if item.url.rsplit(".", 1)[0] == final_stem:
-            return item
+            return await sign_urls_in_payload(db, item, current_user)
     if len(items) >= _MAX_ATTACHMENTS:
         raise HTTPException(400, "最多上传5张图片")
 
@@ -311,4 +312,4 @@ async def commit_upload(
     reservation.committed = True
     await db.flush()
     await storage_service.delete_for_config(key, config)
-    return item
+    return await sign_urls_in_payload(db, item, current_user)

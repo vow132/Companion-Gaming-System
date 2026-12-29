@@ -322,7 +322,8 @@ async def test_commit_appends_attachment(
 
     detail = await client.get(f"/orders/{order['id']}", headers=auth_header(publisher))
     assert detail.status_code == 200, detail.text
-    assert any(a["url"].split("?")[0] == item["url"] for a in detail.json()["attachments"] or [])
+    assert "signature=" in item["url"]
+    assert any(a["url"].split("?")[0] == item["url"].split("?")[0] for a in detail.json()["attachments"] or [])
 
 
 async def test_commit_rejects_non_image_content(
@@ -458,7 +459,11 @@ async def test_commit_retry_is_idempotent_and_keeps_replay_reservation(client, p
     first = await client.post("/uploads/commit", json=body, headers=auth_header(publisher))
     second = await client.post("/uploads/commit", json=body, headers=auth_header(publisher))
     assert first.status_code == second.status_code == 200
-    assert first.json() == second.json()
+    assert "signature=" in first.json()["url"]
+    assert "signature=" in second.json()["url"]
+    assert {**first.json(), "url": first.json()["url"].split("?")[0]} == {
+        **second.json(), "url": second.json()["url"].split("?")[0]
+    }
     row = await db_session.get(DirectUpload, key)
     assert row is not None and row.committed
     assert row.cleanup_after > row.expires_at
@@ -730,7 +735,11 @@ async def test_delivery_commits_and_accept_preserve_each_multi_slot_claim(
         by_user = {claim.booster_id: claim for claim in claims}
         attachments = by_user[booster_user["user"]["id"]].delivery_attachments
         assert len(attachments) == 2
-        assert {item["url"] for item in attachments} == {responses[0].json()["url"], responses[1].json()["url"]}
+        assert all("signature=" in r.json()["url"] for r in responses[:2])
+        assert {item["url"] for item in attachments} == {
+            responses[0].json()["url"].split("?")[0],
+            responses[1].json()["url"].split("?")[0],
+        }
         assert not by_user[registered_user["user"]["id"]].delivery_attachments
     finally:
         first_may_continue.set()

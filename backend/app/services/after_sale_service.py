@@ -31,7 +31,7 @@ from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from fastapi import HTTPException, status
+from fastapi import HTTPException, status as http_status
 from sqlalchemy import func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -109,13 +109,13 @@ def _validate_image_url(url: str, *, user_id: int) -> str:
     prefix = _image_url_prefix(user_id)
     if not url.startswith(prefix) or len(url) <= len(prefix):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="售后凭证图片路径无效",
         )
     filename = url[len(prefix):]
     if "/" in filename or "\\" in filename or filename in {".", ".."}:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="售后凭证图片路径无效",
         )
     return url
@@ -127,7 +127,7 @@ def _normalize_images(images: list[str] | None, *, user_id: int) -> list[str]:
         return []
     if len(images) > _MAX_IMAGES:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail=f"售后凭证最多上传{_MAX_IMAGES}张图片",
         )
     normalized: list[str] = []
@@ -512,12 +512,12 @@ async def create_after_sale(
     """
     if requester.id != order.user_id:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
+            status_code=http_status.HTTP_403_FORBIDDEN,
             detail="只有订单发布者可以申请售后",
         )
     if order.status not in (OrderStatus.COMPLETED, OrderStatus.CANCELLED):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="仅已完成或已取消的订单可以申请售后",
         )
     claims = (await db.execute(select(OrderClaim.booster_id, OrderClaim.status).where(
@@ -541,18 +541,18 @@ async def create_after_sale(
     reason_text = (reason or "").strip()
     if len(reason_text) < 5:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="售后原因至少 5 个字",
         )
     amount_value = _to_decimal(amount).quantize(_CENT, rounding=ROUND_HALF_UP)
     if amount_value < _ZERO:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="售后金额不能为负数",
         )
     if amount_value > _to_decimal(order.price):
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="售后金额不能超过订单派单价",
         )
     # 用了优惠券的订单：老板实际只付了「派单价 - 本名额分摊的优惠」，平台补贴
@@ -574,7 +574,7 @@ async def create_after_sale(
     )
     if pending_result.scalar_one_or_none() is not None:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=http_status.HTTP_409_CONFLICT,
             detail="该订单已有待处理的售后申请",
         )
     # 一单只允许通过一笔售后：既有 APPROVED 说明该单已裁定扣划过，
@@ -592,7 +592,7 @@ async def create_after_sale(
     )
     if approved_result.scalar_one_or_none() is not None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="该订单已有已裁定通过的售后申请，不能再次发起",
         )
 
@@ -672,7 +672,7 @@ async def list_my_after_sales(
             status_value = AfterSaleStatus(status.strip().upper())
         except ValueError:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=http_status.HTTP_400_BAD_REQUEST,
                 detail="售后状态参数无效",
             )
         query = query.where(OrderAfterSale.status == status_value)
@@ -710,7 +710,7 @@ async def admin_list_after_sales(
             conditions.append(OrderAfterSale.status == AfterSaleStatus(status.strip().upper()))
         except ValueError:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=http_status.HTTP_400_BAD_REQUEST,
                 detail="售后状态参数无效",
             )
     if order_id is not None:
@@ -784,18 +784,18 @@ async def review_after_sale(
     ensure_after_sale_review_permission(admin, action)
     if after_sale.status != AfterSaleStatus.PENDING:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=http_status.HTTP_409_CONFLICT,
             detail="该售后申请已处理",
         )
     if action not in _STATUS_BY_ACTION:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="操作仅支持 approve、reject 或 close",
         )
     decision_reason = (reason or "").strip()[:500] or None
     if action != "approve" and decision_reason is None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail=f"{'驳回' if action == 'reject' else '关闭'}售后申请必须填写原因",
         )
 
@@ -809,7 +809,7 @@ async def review_after_sale(
         )
         if settled_amount < _ZERO or (requested > _ZERO and settled_amount == _ZERO) or settled_amount > requested:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=http_status.HTTP_400_BAD_REQUEST,
                 detail="裁定扣款金额不能超过售后申请金额",
             )
         if settled_amount < requested:
@@ -832,7 +832,7 @@ async def review_after_sale(
         )
         if other_approved.scalar_one_or_none() is not None:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
+                status_code=http_status.HTTP_400_BAD_REQUEST,
                 detail="该订单已有已通过的售后申请，不能重复裁定",
             )
 
@@ -1053,7 +1053,7 @@ async def settle_approved_funds(
             shortfall,
         )
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail={
                 "code": "after_sale_insufficient_funds",
                 "message": (
@@ -1091,7 +1091,7 @@ async def settle_approved_funds(
             after_sale.booster_id,
         )
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=http_status.HTTP_409_CONFLICT,
             detail="该售后申请已结算，请刷新后确认",
         )
 
@@ -1198,12 +1198,12 @@ async def withdraw_after_sale(
     """
     if user.id != after_sale.requester_id:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
+            status_code=http_status.HTTP_403_FORBIDDEN,
             detail="只有售后申请发布者可以撤回售后",
         )
     if after_sale.status != AfterSaleStatus.PENDING:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=http_status.HTTP_409_CONFLICT,
             detail="该售后申请已处理，无法撤回",
         )
 
@@ -1244,12 +1244,12 @@ async def accept_after_sale_as_booster(
     """
     if booster.id != after_sale.booster_id:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
+            status_code=http_status.HTTP_403_FORBIDDEN,
             detail="只有该订单的打手可以执行此操作",
         )
     if after_sale.status != AfterSaleStatus.PENDING:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=http_status.HTTP_409_CONFLICT,
             detail="该售后申请已处理",
         )
     # 一单一裁：同管理员 approve 的权威兜底（create 侧已拦多数场景）。
@@ -1266,7 +1266,7 @@ async def accept_after_sale_as_booster(
     )
     if other_approved.scalar_one_or_none() is not None:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="该订单已有已通过的售后申请，不能重复裁定",
         )
 

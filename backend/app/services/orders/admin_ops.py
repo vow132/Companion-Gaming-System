@@ -41,6 +41,19 @@ class OrderAdminMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="只有待接单的订单才能修改",
             )
+        has_claim = await self._db.scalar(
+            select(OrderClaim.id)
+            .where(
+                OrderClaim.order_id == order.id,
+                OrderClaim.status != ClaimLifecycleStatus.CANCELLED,
+            )
+            .limit(1)
+        )
+        if int(order.claimed_count or 0) > 0 or has_claim is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="订单已有接单记录，不能修改",
+            )
 
         # Access control
         if user.role != UserRole.ADMIN and order.user_id != user.id:
@@ -67,8 +80,17 @@ class OrderAdminMixin:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="指定派单只能保留 1 个接单名额",
             )
-        if any(update_data[k] is None for k in ("price", "max_claims") if k in update_data):
-            raise HTTPException(422, "价格和名额不能为空")
+        non_nullable_fields = (
+            "price",
+            "max_claims",
+            "game_name",
+            "current_rank",
+            "target_rank",
+            "require_delivery_image",
+            "priority",
+        )
+        if any(update_data[k] is None for k in non_nullable_fields if k in update_data):
+            raise HTTPException(422, "必填字段不能为空")
         new_price = update_data.get("price", order.price)
         new_limit = update_data.get("max_claims", order.max_claims)
         if (new_price, new_limit) != (order.price, order.max_claims):
@@ -147,6 +169,28 @@ class OrderAdminMixin:
             )
             update_data.pop("service_fee_enabled", None)
 
+        if "payout_delay_days" in update_data or "payout_delay_hours" in update_data:
+            from app.schemas.order import DEFAULT_PAYOUT_DELAY_DAYS
+
+            merged_days = (
+                update_data["payout_delay_days"]
+                if "payout_delay_days" in update_data
+                else order.payout_delay_days
+            )
+            merged_hours = (
+                update_data["payout_delay_hours"]
+                if "payout_delay_hours" in update_data
+                else order.payout_delay_hours
+            )
+            if merged_days is None and merged_hours is None:
+                update_data["payout_delay_days"] = DEFAULT_PAYOUT_DELAY_DAYS
+                update_data["payout_delay_hours"] = 0
+            elif (merged_days or 0) <= 0 and (merged_hours or 0) <= 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"到账时效需至少设置天数或小时数中的一项（不填按默认 {DEFAULT_PAYOUT_DELAY_DAYS} 天）",
+                )
+
         for field, value in update_data.items():
             if hasattr(order, field):
                 setattr(order, field, value)
@@ -216,14 +260,18 @@ class OrderAdminMixin:
                 detail="只有已取消或争议中的订单才能退款",
             )
 
-        order.payment_status = PaymentStatus.REFUNDED
-        # 退款路径：发布人当前持有的托管一并退回
-        released = await self.release_all_escrow(order, reason="订单退款，托管解冻")
-        if released > _ZERO:
-            logger.info(
-                "Order %s refunded, released escrow %s back to publisher %s",
-                order.id, released, order.user_id,
-            )
+        if order.status == OrderStatus.DISPUTED:
+            order = await self._cancel_order_locked(order, reason="订单退款，托管解冻")
+            order.payment_status = PaymentStatus.REFUNDED
+        else:
+            order.payment_status = PaymentStatus.REFUNDED
+            # 退款路径：发布人当前持有的托管一并退回
+            released = await self.release_all_escrow(order, reason="订单退款，托管解冻")
+            if released > _ZERO:
+                logger.info(
+                    "Order %s refunded, released escrow %s back to publisher %s",
+                    order.id, released, order.user_id,
+                )
         await self._db.flush()
         await self._db.refresh(order)
         return order

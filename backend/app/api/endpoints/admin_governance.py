@@ -27,11 +27,12 @@ class GovernanceSettings(BaseModel):
 
 class FundRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["BALANCE", "DEPOSIT", "WITHDRAWAL", "PAYOUT_BATCH"]
+    action: Literal["BALANCE", "DEPOSIT", "WITHDRAWAL", "PAYOUT_BATCH", "RECHARGE"]
     target_id: int = Field(ge=1)
     amount: Decimal = Field(max_digits=12, decimal_places=2)
     reason: str = Field(min_length=3, max_length=255)
     payment_reference: str | None = Field(default=None, min_length=1, max_length=128)
+    status: Literal["SUCCESS", "FAILED"] | None = None
 
 
 class ReviewRequest(BaseModel):
@@ -85,9 +86,13 @@ async def submit_approval(payload: FundRequest, db: DatabaseSession, admin: Admi
                            request_key: str | None = Header(None, alias="Idempotency-Key", max_length=64)):
     if payload.action == "WITHDRAWAL" and not payload.payment_reference:
         raise HTTPException(400, "请填写打款凭证号")
+    if payload.action == "RECHARGE" and not payload.status:
+        raise HTTPException(400, "请选择目标支付状态")
     details = {"reason": payload.reason}
     if payload.action == "WITHDRAWAL":
         details = {"payment_reference": payload.payment_reference}
+    elif payload.action == "RECHARGE":
+        details = {"status": payload.status, "reason": payload.reason}
     row = await fund_approval_service.submit_fund_approval(db, admin, payload.action, payload.target_id,
                                                           payload.amount, details, request_key)
     return fund_approval_service.approval_response(row)

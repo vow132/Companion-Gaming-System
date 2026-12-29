@@ -11,6 +11,7 @@ from sqlalchemy.dialects.mysql import insert
 
 from app.models.admin_audit import AdminAuditLog
 from app.models.admin_governance import AdminGovernanceSetting, FundApproval
+from app.models.recharge import RechargeOrder, RechargeStatus
 from app.models.user import User, UserRole
 from app.models.wallet import WalletTransactionType
 from app.models.withdrawal import WithdrawalRequest, WithdrawalStatus
@@ -59,14 +60,29 @@ async def submit_fund_approval(db, admin, action: str, target_id: int, amount: D
                                payload: dict, request_key: str | None = None) -> FundApproval:
     ensure_finance(admin)
     amount = Decimal(amount).quantize(Decimal("0.01"))
-    if not amount.is_finite() or (amount == 0 and action != "PAYOUT_BATCH"):
+    if not amount.is_finite() or (amount == 0 and action not in ("PAYOUT_BATCH", "RECHARGE")):
         raise HTTPException(400, "调整金额必须为有效非零数值")
-    if action not in ("BALANCE", "DEPOSIT", "WITHDRAWAL", "PAYOUT_BATCH"):
+    if action not in ("BALANCE", "DEPOSIT", "WITHDRAWAL", "PAYOUT_BATCH", "RECHARGE"):
         raise HTTPException(400, "不支持的复核操作")
     if request_key is not None:
         key = hashlib.sha256(f"{admin.id}:{request_key}".encode()).hexdigest()
         previous = await db.scalar(select(FundApproval).where(FundApproval.request_key == key))
         if previous is not None:
+            if action == "RECHARGE":
+                incoming_status = (payload.get("status") or "").strip().upper()
+                incoming_reason = (payload.get("reason") or "").strip()
+                prev_reason = str(previous.payload.get("reason") or "")
+                reason_matches = incoming_reason == prev_reason or (
+                    not incoming_reason and prev_reason.startswith("人工改判充值单 ")
+                )
+                if (
+                    previous.action != "RECHARGE"
+                    or previous.target_id != target_id
+                    or previous.payload.get("status") != incoming_status
+                    or not reason_matches
+                ):
+                    raise HTTPException(409, "同一请求编号不能用于不同的资金操作")
+                return previous
             comparable = {"reason": previous.payload.get("reason")} if action == "PAYOUT_BATCH" else previous.payload
             if (previous.action, previous.target_id, comparable) != (action, target_id, payload) or (
                 action in ("BALANCE", "DEPOSIT") and previous.amount != amount
@@ -90,6 +106,24 @@ async def submit_fund_approval(db, admin, action: str, target_id: int, amount: D
         if withdrawal.status != WithdrawalStatus.APPROVED or withdrawal.in_transit_at is not None:
             raise HTTPException(409, "仅未进入渠道代付的已审核提现可提交复核")
         amount = withdrawal.amount
+    elif action == "RECHARGE":
+        recharge = await db.get(RechargeOrder, target_id)
+        if recharge is None:
+            raise HTTPException(404, "支付记录不存在")
+        target_status = (payload.get("status") or "").strip().upper()
+        if target_status not in ("SUCCESS", "FAILED"):
+            raise HTTPException(400, "只能改为成功或失败")
+        valid_transition = (
+            (target_status == "SUCCESS" and recharge.status in (RechargeStatus.PENDING, RechargeStatus.FAILED))
+            or (target_status == "FAILED" and recharge.status == RechargeStatus.SUCCESS)
+        )
+        if not valid_transition:
+            raise HTTPException(409, "该支付记录当前状态无需大额资金复核")
+        amount = Decimal(str(recharge.amount)).quantize(Decimal("0.01"))
+        payload = {
+            "status": target_status,
+            "reason": (payload.get("reason") or "").strip() or f"人工改判充值单 {recharge.trade_no} 为 {target_status}",
+        }
     elif await db.get(User, target_id) is None:
         raise HTTPException(404, "用户不存在")
     canonical = json.dumps([action, target_id, str(amount), payload], sort_keys=True, ensure_ascii=False)
@@ -139,6 +173,11 @@ async def review_fund_approval(db, admin, approval_id: int, approve: bool, reaso
         if withdrawal is None:
             raise HTTPException(404, "提现记录不存在")
         user_ids.add(withdrawal.user_id)
+    elif row.action == "RECHARGE":
+        recharge = await db.get(RechargeOrder, row.target_id)
+        if recharge is None:
+            raise HTTPException(404, "支付记录不存在")
+        user_ids.add(recharge.user_id)
     elif row.action == "PAYOUT_BATCH":
         user_ids.update((await db.scalars(select(WithdrawalRequest.user_id).where(
             WithdrawalRequest.payout_batch_id == row.target_id))).all())
@@ -184,6 +223,25 @@ async def review_fund_approval(db, admin, approval_id: int, approve: bool, reaso
                     raise HTTPException(409, "提现金额已变化，请重新提交复核")
                 await wallet_service.mark_withdrawal_paid(row.target_id, admin,
                                                          payment_reference=row.payload["payment_reference"])
+            elif row.action == "RECHARGE":
+                from app.services import recharge_service
+
+                recharge = await db.get(RechargeOrder, row.target_id)
+                if recharge is None:
+                    raise HTTPException(404, "支付记录不存在")
+                if Decimal(str(recharge.amount)).quantize(Decimal("0.01")) != row.amount:
+                    raise HTTPException(409, "充值金额已变化，请重新提交复核")
+                updated, delta = await recharge_service.admin_update_status(
+                    db,
+                    recharge_id=row.target_id,
+                    target_status=row.payload["status"],
+                    operator=admin,
+                    reason=row.payload.get("reason"),
+                )
+                if delta != 0:
+                    await recharge_service.notify_recharge_updated(
+                        db, order=updated, delta=delta, reason=row.payload.get("reason")
+                    )
             else:
                 batch = await db.get(WithdrawalPayoutBatch, row.target_id)
                 items = (await db.scalars(select(WithdrawalRequest).where(

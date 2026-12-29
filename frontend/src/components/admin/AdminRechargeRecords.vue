@@ -170,6 +170,16 @@ async function submitDecision() {
     return
   }
 
+  if (result.data?.approval_id) {
+    notice.value = {
+      type: 'success',
+      text: result.data.message || '已提交资金双人复核，等待另一位管理员处理',
+    }
+    decision.value = null
+    await load(pagination.value.page)
+    return
+  }
+
   notice.value = {
     type: 'success',
     text:

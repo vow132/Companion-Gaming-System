@@ -688,9 +688,20 @@ async def authorize_url(db, user: User | None, url: str) -> bool:
         return await db.scalar(select(BoosterApplicationHistory.id).where(
             BoosterApplicationHistory.user_id == user.id, BoosterApplicationHistory.proof_url == url).limit(1)) is not None or (
             await db.scalar(select(User.id).where(User.id == user.id, User.booster_application_proof_url == url)) is not None)
-    if _is_admin(user):
-        return True
     kind, owner_id = _owner_from_path(url)
+    if _is_admin(user):
+        from app.services.admin_security import admin_role
+
+        role = admin_role(user)
+        if role == "SUPER_ADMIN":
+            return True
+        if kind == "withdrawal":
+            return role == "FINANCE"
+        if kind == "after_sale" or key.startswith(("orders/", "deliveries/")):
+            return role in ("OPERATOR", "FINANCE", "SUPPORT")
+        if key.startswith("chat/"):
+            return role == "SUPPORT" or await _authorize_chat_image(db, user, url)
+        return False
     if owner_id is not None:
         if owner_id == user.id:
             return True

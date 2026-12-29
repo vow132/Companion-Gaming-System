@@ -138,7 +138,7 @@ export const useWithdrawalPayoutStore = defineStore('withdrawalPayout', () => {
     error.value = ''
 
     try {
-      const response = await api.get(`/admin/withdrawals/payout-batches/${id}/export.xls`, {
+      const response = await api.post(`/admin/withdrawals/payout-batches/${id}/export.xls`, null, {
         responseType: 'arraybuffer',
       })
       const blob = new Blob([response.data], { type: EXPORT_MIME_TYPE })

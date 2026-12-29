@@ -13,6 +13,7 @@ import { normalizeLogoutReason, reasonFromError } from '@/utils/authReason'
 import { clearPrivateSession } from '@/utils/privateSession'
 import { beginSessionRotation, resetSessionRotation } from '@/utils/sessionRotation'
 import {
+  announceRefresh,
   borrowSessionTokens,
   clearStoredTokens,
   readStoredTokens,
@@ -401,6 +402,7 @@ export const useAuthStore = defineStore('auth', () => {
       const { access_token, refresh_token, user: userData } = response.data
       if (access_token && refresh_token) {
         setTokens(access_token, refresh_token)
+        announceRefresh(access_token, refresh_token)
       }
       if (userData) {
         setUser(userData)

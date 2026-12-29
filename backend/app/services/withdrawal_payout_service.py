@@ -701,16 +701,20 @@ class WithdrawalPayoutService:
         for item in exportable:
             if item.in_transit_at is None:
                 item.in_transit_at = now
-        from app.models.admin_audit import AdminAuditLog
+        reason = f"导出渠道付款文件，批次 #{batch.id}，共 {len(exportable)} 笔"
+        if (audit := self._db.info.get("admin_audit")) is not None:
+            audit.reason = reason
+        else:
+            from app.models.admin_audit import AdminAuditLog
 
-        self._db.add(
-            AdminAuditLog(
-                actor_id=admin_id,
-                method="GET",
-                path=f"/admin/withdrawals/payout-batches/{batch.id}/export.xls",
-                reason=f"导出渠道付款文件，批次 #{batch.id}，共 {len(exportable)} 笔",
+            self._db.add(
+                AdminAuditLog(
+                    actor_id=admin_id,
+                    method="POST",
+                    path=f"/admin/withdrawals/payout-batches/{batch.id}/export.xls",
+                    reason=reason,
+                )
             )
-        )
         await self._db.flush()
         return payload, filename
 

@@ -115,24 +115,34 @@ async def test_admin_settings_keeps_key_when_omitted(
 ):
     await _configure(client, admin_user)
 
-    # 留空 epay_key 再保存一次：密钥应保持不变
+    # 仅改非网关端点/商户号字段且留空 epay_key：密钥应保持不变
     resp = await client.put(
         "/admin/payment/settings",
-        json=_settings_payload(epay_key=None, epay_id="2002"),
+        json=_settings_payload(epay_key=None, min_amount=5),
         headers=auth_header(admin_user),
     )
     assert resp.status_code == 200
     assert resp.json()["has_key"] is True
-    assert resp.json()["epay_id"] == "2002"
+    assert resp.json()["epay_id"] == EPAY_ID
+    assert Decimal(str(resp.json()["min_amount"])) == Decimal("5.00")
 
     # 空字符串同样表示不修改
     resp = await client.put(
         "/admin/payment/settings",
-        json=_settings_payload(epay_key="", epay_id="2002"),
+        json=_settings_payload(epay_key="", wxpay_enabled=False),
         headers=auth_header(admin_user),
     )
     assert resp.status_code == 200
     assert resp.json()["has_key"] is True
+    assert resp.json()["wxpay_enabled"] is False
+
+    # 改商户号但留空密钥必须拒绝（防 SSRF/密钥外泄）
+    rejected = await client.put(
+        "/admin/payment/settings",
+        json=_settings_payload(epay_key=None, epay_id="2002"),
+        headers=auth_header(admin_user),
+    )
+    assert rejected.status_code == 400
 
 
 async def test_admin_settings_has_no_callback_address_field(

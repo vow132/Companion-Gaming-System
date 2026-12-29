@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.api.deps import CurrentUser, DatabaseSession
 from app.api.rate_limit import enforce_key_limit, enforce_user_limit
 from app.core.client_ip import client_ip_from_request
+from app.core.post_commit import run_after_commit
 from app.core.security import token_session_version, verify_token
 from app.db import session as db_session_module
 from app.models.chat import Conversation, ConversationParticipant, Message
@@ -243,20 +244,25 @@ async def _broadcast_new_message(
     db,
     message: Message,
     exclude_user_id: int | None = None,
-) -> None:
-    """广播新消息事件（COS 模式下图片地址已改写为预签名 URL）。"""
-    signed_messages = await _serialize_messages_for_client(db, [message])
-    await get_connection_manager().send_to_conversation(
-        conversation_id=message.conversation_id,
-        data=_build_ws_event(
-            "new_message",
-            {
-                "conversation_id": message.conversation_id,
-                "message": signed_messages[0].model_dump(mode="json"),
-            },
-        ),
-        exclude_user_id=exclude_user_id,
+) -> ChatMessageResponse:
+    """序列化并签名后登记在事务提交后广播新消息事件。"""
+    signed_message = (await _serialize_messages_for_client(db, [message]))[0]
+    conversation_id = message.conversation_id
+    payload = _build_ws_event(
+        "new_message",
+        {
+            "conversation_id": conversation_id,
+            "message": signed_message.model_dump(mode="json"),
+        },
     )
+    await run_after_commit(
+        lambda: get_connection_manager().send_to_conversation(
+            conversation_id=conversation_id,
+            data=payload,
+            exclude_user_id=exclude_user_id,
+        )
+    )
+    return signed_message
 
 
 @dataclass(frozen=True)
@@ -821,12 +827,11 @@ async def send_message(
         current_user=current_user,
         content=payload.content,
     )
-    await _broadcast_new_message(
+    return await _broadcast_new_message(
         db,
         message=message,
         exclude_user_id=current_user.id,
     )
-    return (await _serialize_messages_for_client(db, [message]))[0]
 
 
 @router.post(
@@ -849,12 +854,11 @@ async def upload_image(
         current_user=current_user,
         file=file,
     )
-    await _broadcast_new_message(
+    return await _broadcast_new_message(
         db,
         message=message,
         exclude_user_id=current_user.id,
     )
-    return (await _serialize_messages_for_client(db, [message]))[0]
 
 
 @router.post(
@@ -875,17 +879,21 @@ async def mark_conversation_read(
         current_user=current_user,
         last_read_message_id=payload.last_read_message_id,
     )
-    await get_connection_manager().send_to_conversation(
-        conversation_id=conversation_id,
-        data=_build_ws_event(
-            "message_read",
-            {
-                "conversation_id": conversation_id,
-                "user_id": current_user.id,
-                "last_read_message_id": last_read_message_id,
-            },
-        ),
-        exclude_user_id=current_user.id,
+    read_event = _build_ws_event(
+        "message_read",
+        {
+            "conversation_id": conversation_id,
+            "user_id": current_user.id,
+            "last_read_message_id": last_read_message_id,
+        },
+    )
+    actor_id = current_user.id
+    await run_after_commit(
+        lambda: get_connection_manager().send_to_conversation(
+            conversation_id=conversation_id,
+            data=read_event,
+            exclude_user_id=actor_id,
+        )
     )
     return MessageResponse(message="已更新会话已读状态", success=True)
 
@@ -906,17 +914,22 @@ async def recall_message(
         message_id=message_id,
         current_user=current_user,
     )
-    await get_connection_manager().send_to_conversation(
-        conversation_id=message.conversation_id,
-        data=_build_ws_event(
-            "message_recalled",
-            {
-                "conversation_id": message.conversation_id,
-                "message_id": message.id,
-                "recalled_by": current_user.id,
-            },
-        ),
-        exclude_user_id=current_user.id,
+    conv_id = message.conversation_id
+    recalled_event = _build_ws_event(
+        "message_recalled",
+        {
+            "conversation_id": conv_id,
+            "message_id": message.id,
+            "recalled_by": current_user.id,
+        },
+    )
+    actor_id = current_user.id
+    await run_after_commit(
+        lambda: get_connection_manager().send_to_conversation(
+            conversation_id=conv_id,
+            data=recalled_event,
+            exclude_user_id=actor_id,
+        )
     )
     return MessageResponse(message="消息已撤回", success=True)
 
@@ -967,23 +980,26 @@ async def invite_admin(
             "admin_id": admin.id,
         },
     )
+    admin_brief = ChatUserBrief.model_validate(admin)
     admin_joined_event = _build_ws_event(
         "admin_joined",
         {
             "conversation_id": conversation_id,
-            "admin": ChatUserBrief.model_validate(admin).model_dump(mode="json"),
+            "admin": admin_brief.model_dump(mode="json"),
         },
     )
-    # send_to_conversation 已包含管理员（刚被添加为参与者），无需单独推送
-    await connection_manager.send_to_conversation(
-        conversation_id=conversation_id,
-        data=admin_joined_event,
+    # 事务提交后再推送，确保新会话连接能看到刚插入的管理员参与记录。
+    await run_after_commit(
+        lambda: connection_manager.send_to_conversation(
+            conversation_id=conversation_id,
+            data=admin_joined_event,
+        )
     )
     await _broadcast_new_message(db, system_message)
     return InviteAdminResponse(
         message="管理员已加入会话",
         success=True,
-        admin=ChatUserBrief.model_validate(admin),
+        admin=admin_brief,
     )
 
 
